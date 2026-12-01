@@ -172,6 +172,33 @@ lane = 384-lane index, this chain's slots at `lane_base + 4·slot + row`; `vis_b
 in `fixtures/viscap_plan_20261005/` (`make_smoke.py`, `smoke_check.py`: seeded lanes light up
 only in their own chain's rows).
 
+## Rows capture (the `--gpu-rows` form, 2026-12-01)
+
+Under `--gpu-rows` a GPU half has one tiles array and one control-block array for all its chains
+(`gnss<g>_rows_tiles_buf`, `gnss<g>_rows_ctl_buf`), and `--vis-capture` is refused. `--rows-capture
+GPUS` (manifest `rows-capture: "0"`, a comma list of halves, quoted) puts the same gate on that
+pair: `gnss<g>_rowscap_gate` (clock = the first control block's `seq0`, byte 16), two staging
+buffers without a metadata pool, and two writers under `<record_dir>/rowscap`:
+
+    <node>_gnss<g>_rowstiles_NNNNNNN.raw   int32 [n_rec][Fg_total][n_tile][16][16][2]
+    <node>_gnss<g>_rowsctl_NNNNNNN.raw     every row's FrameHdr | winstart | PrnCtl | energy, end to end
+
+What it holds: per 10.49 ms record and comb channel, each chain's replica lanes (P and P_HEAD per
+slot) against every live antenna, i.e. the per-antenna prompt rows the lanes are averaged from,
+for every chain of the half at once; no antenna-antenna block. cx43 GPU 0 (17 chains, 73 channel
+slots, 128 antenna columns): 19.1 MB + 1.7 MB per frame, 0.5 GB/s while a window is open, 90 GB
+per 3 minutes. Nothing is written until a window is armed, and the gate never waits on the
+writers.
+
+    scripts/gnss/viscap.py status --gates gnss0_rowscap_gate --nodes cx43
+    scripts/gnss/viscap.py arm --gates gnss0_rowscap_gate --nodes cx43 --start-in 30 --duration 180
+    scripts/gnss/rowscap_read.py DIR --node cx43 --gpu 0 --config <the config as it ran> --info
+    scripts/gnss/rowscap_read.py DIR --node cx43 --gpu 0 --config ... --chain gps_l5 --out gps_l5.npz
+
+`rowscap_read.py` finds a chain's channels and control block from the config's `gnss_rows` and
+writes the P lane as `row[record, channel, slot, antenna]` with the slot -> PRN map and record
+times. `test_rowscap_read.py` plants values at the offsets `gnssEplAssemble.cpp` reads.
+
 ## Not done / decisions left open
 
 - Cadence below 10.49 ms: chain-wide change, not offered.

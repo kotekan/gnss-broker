@@ -421,7 +421,8 @@ def test_search_band():
         and s.get("nh_search") is True
         and "nh_sync" not in s
         and s.get("in_buf") == "agg_merged_bds_b3i_buf",
-        "bds_b3i_search on its own comb at B3I's carrier, PRN 58, nh_search (rc %d)" % rc,
+        "bds_b3i_search on its own comb at B3I's carrier, PRN 58, nh_search (rc %d)"
+        % rc,
     )
     lobe = set(range(6442, 6548))  # 1268.52 +- 10.23 MHz, the 195.3125 kHz grid
     check(
@@ -1086,6 +1087,104 @@ def test_rec_offsets_are_the_stages():
         not bad,
         "rec_offsets tiles a frame as gnss::RecDir does (patterns not found or rows "
         "differing: %s)" % bad,
+    )
+
+
+def test_rows_capture_needs_gpu_rows():
+    """--rows-capture is refused without --gpu-rows, and with a GPU half that is not 0 or 1,
+    before anything is probed."""
+    with fleet(FakeFleet(None)) as fake:
+        exc, _, _ = run_main(["--base", BASE, "--node", "cx19", "--rows-capture", "0"])
+        exc_g, _, _ = run_main(
+            [
+                "--base",
+                BASE,
+                "--node",
+                "cx19",
+                "--fold-epl",
+                "--gpu-rows",
+                "--rows-capture",
+                "2",
+            ]
+        )
+    check(
+        exc is not None and "--gpu-rows" in exc,
+        "--rows-capture alone is refused naming --gpu-rows (%r)" % (exc,),
+    )
+    check(
+        exc_g is not None and "--rows-capture" in exc_g,
+        "--rows-capture 2 is refused (%r)" % (exc_g,),
+    )
+    check(not fake.urls, "the refusals probe nothing")
+
+
+def test_rows_capture_form():
+    """--rows-capture 0 adds, to GPU 0 alone, one gate over the half's shared tiles and
+    control-block arrays (clock: the first control block's seq0), a staging buffer of each
+    array's size and a writer per array, and changes no other block."""
+    if kotekan_src.SRC is None:
+        print("  [SKIP] node config: no kotekan tree to render the base from")
+        return
+    hosts = ["--fold-epl", "--gpu-rows", "--inject-host", "--record-host"]
+    exc, plain = _lane_transfer_node(flags=hosts)
+    exc_c, cap = _lane_transfer_node(flags=hosts + ["--rows-capture", "0"])
+    check(
+        exc is None and exc_c is None,
+        "the node configs generate (%s, %s)" % (exc, exc_c),
+    )
+    if None in (plain, cap):
+        return
+    added = sorted(set(cap) - set(plain))
+    check(
+        added
+        == [
+            "gnss0_rowscap_ctl_buf",
+            "gnss0_rowscap_ctl_sink",
+            "gnss0_rowscap_gate",
+            "gnss0_rowscap_tiles_buf",
+            "gnss0_rowscap_tiles_sink",
+        ],
+        "five blocks are added, on GPU 0 only (%s)" % (added,),
+    )
+    check(
+        all(cap[k] == plain[k] for k in plain),
+        "no other block changes: %s" % ([k for k in plain if cap[k] != plain[k]],),
+    )
+    gate = cap["gnss0_rowscap_gate"]
+    check(
+        gate["kotekan_stage"] == "FrameWindowGate"
+        and gate["in_bufs"] == ["gnss0_rows_tiles_buf", "gnss0_rows_ctl_buf"]
+        and gate["out_bufs"] == ["gnss0_rowscap_tiles_buf", "gnss0_rowscap_ctl_buf"]
+        and (gate["clock_buf"], gate["clock_source"], gate["clock_offset"])
+        == (1, "frame", 16),
+        "the gate takes the two arrays in step, its clock the control array's seq0 (%s)"
+        % (gate,),
+    )
+    check(
+        all(
+            cap["gnss0_rowscap_%s_buf" % k]["frame_size"]
+            == cap["gnss0_rows_%s_buf" % k]["frame_size"]
+            for k in ("tiles", "ctl")
+        ),
+        "each staging buffer has its array's frame size",
+    )
+    check(
+        not any(
+            "metadata_pool" in cap["gnss0_rowscap_%s_buf" % k] for k in ("tiles", "ctl")
+        ),
+        "and no metadata pool, so an open window takes nothing from gnss_pool",
+    )
+    sinks = [cap["gnss0_rowscap_%s_sink" % k] for k in ("tiles", "ctl")]
+    check(
+        [s["in_buf"] for s in sinks]
+        == ["gnss0_rowscap_tiles_buf", "gnss0_rowscap_ctl_buf"]
+        and [s["file_name"] for s in sinks]
+        == ["cx51_gnss0_rowstiles", "cx51_gnss0_rowsctl"]
+        and all(
+            s["base_dir"].endswith("/rowscap") and s["create_base_dir"] for s in sinks
+        ),
+        "a writer per array under <record_dir>/rowscap (%s)"
+        % ([s["file_name"] for s in sinks],),
     )
 
 

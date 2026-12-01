@@ -2109,6 +2109,68 @@ def gpu_rows_form(blocks, merged, injects, corr, outputs, out_buffers, pres, gpu
         }
 
 
+def rows_capture_gpus(args):
+    """The GPU halves --rows-capture names: [] without the flag."""
+    v = getattr(args, "rows_capture", None)
+    if v is None:
+        return []
+    return sorted({int(x) for x in str(v).split(",") if x.strip()})
+
+
+def rows_capture_form(blocks, cap_blocks, args, gpu, node, record_dir, sink_core):
+    """--rows-capture: a REST-armed FrameWindowGate beside the record assemblers on the GPU
+    half's shared tiles and control-block arrays (gpu_rows_form), and two rawFileWrites under
+    <record_dir>/rowscap. The tiles are every chain's antenna x replica correlations per
+    10.49 ms record ([Tc][Fg_total][Tile][16][16][2] int32, its P and P_HEAD lanes against each
+    live antenna on each of its comb channels), the control array each chain's slot -> PRN map
+    and NCO state for those records. The gate reads its clock from the first row's
+    FrameHdr.seq0 (byte 16 of the control array), copies a frame pair only inside an armed
+    window and never waits on the writers, so nothing is written, and the assemblers see no
+    change, until scripts/gnss/viscap.py --gates gnss<g>_rowscap_gate arms one. Read the files
+    with scripts/gnss/rowscap_read.py."""
+    pre_g = f"gnss{gpu}_"
+    src = [f"{pre_g}rows_tiles_buf", f"{pre_g}rows_ctl_buf"]
+    staged = [f"{pre_g}rowscap_tiles_buf", f"{pre_g}rowscap_ctl_buf"]
+    # No metadata pool on the staging buffers: the gate then copies none, so an open window
+    # takes nothing from gnss_pool; every time the reader needs is in the control array.
+    for a, b in zip(src, staged):
+        cap_blocks[b] = {
+            "kotekan_buffer": "standard",
+            "num_frames": args.rows_capture_depth,
+            "frame_size": blocks[a]["frame_size"],
+        }
+    cap_blocks[f"{pre_g}rowscap_gate"] = {
+        "kotekan_stage": "FrameWindowGate",
+        "in_bufs": src,
+        "out_bufs": staged,
+        "clock_buf": 1,
+        "clock_source": "frame",
+        "clock_offset": 16,
+        "cpu_affinity": [sink_core],
+    }
+    sink = {
+        "kotekan_stage": "rawFileWrite",
+        "base_dir": record_dir + "/rowscap",
+        "file_ext": "raw",
+        "prefix_hostname": False,
+        "num_frames_per_file": args.rows_capture_frames_per_file,
+        "allow_ndarray": True,
+        "continue_numbering": True,
+        "create_base_dir": True,
+        "cpu_affinity": [sink_core],
+    }
+    for b, kind in zip(staged, ("rowstiles", "rowsctl")):
+        cap_blocks[f"{pre_g}rowscap_{kind[4:]}_sink"] = dict(
+            sink, in_buf=b, file_name=f"{node}_gnss{gpu}_{kind}"
+        )
+    mb = sum(blocks[a]["frame_size"] for a in src) / 1e6
+    print(
+        f"  gpu{gpu}: rows capture, {mb:.1f} MB per frame "
+        f"({mb * 3.2e9 / (16384 * 8192) :.0f} MB/s while a window is armed)",
+        file=sys.stderr,
+    )
+
+
 # The keys a chain's injector keeps in its row of a hosted cudaGnssInject (--inject-host): those
 # cudaGnssChordTrackState requires in every row, then those a row may set. Every other key is
 # the same on every chain of a half and sits once on the host.
@@ -2709,6 +2771,16 @@ def merge_n2dual_gpu(blocks, cfg, args, node, gpu, chains, spds):
     corr["gnss_gathers"] = names
     if args.gpu_rows:
         gpu_rows_form(blocks, merged, injects, corr, outputs, out_buffers, pres, gpu)
+        if gpu in rows_capture_gpus(args):
+            rows_capture_form(
+                blocks,
+                cap_blocks,
+                args,
+                gpu,
+                node,
+                args.record_dir or rt["record_dir"],
+                GPU_VARS[gpu][0]["cores"]["sink"],
+            )
     if args.inject_host:
         inject_host_form(injects, gpu)
     if args.record_host:
@@ -4039,6 +4111,36 @@ def main():
         help="frames of slack between the gate and each writer (default 8)",
     )
     ap.add_argument(
+        "--rows-capture",
+        nargs="?",
+        const="0,1",
+        default=None,
+        metavar="GPUS",
+        dest="rows_capture",
+        help="with --gpu-rows: gate these GPU halves' shared tiles and control-block arrays "
+        "(comma list of 0 and 1; bare flag = both) to rawFileWrites under "
+        "<record_dir>/rowscap: every chain's antenna x replica correlations per 10.49 ms "
+        "record. Nothing is written until scripts/gnss/viscap.py --gates "
+        "gnss<g>_rowscap_gate arms a window; about 0.5 GB/s per half while one is open. "
+        "Read with scripts/gnss/rowscap_read.py.",
+    )
+    ap.add_argument(
+        "--rows-capture-frames-per-file",
+        type=int,
+        default=24,
+        metavar="N",
+        dest="rows_capture_frames_per_file",
+        help="frames per --rows-capture file (default 24, ~1 s at 41.94 ms frames)",
+    )
+    ap.add_argument(
+        "--rows-capture-depth",
+        type=int,
+        default=8,
+        metavar="N",
+        dest="rows_capture_depth",
+        help="frames of slack between the --rows-capture gate and each writer (default 8)",
+    )
+    ap.add_argument(
         "--beam-dump-freq-ids",
         default="",
         metavar="RANGES",
@@ -4933,6 +5035,21 @@ def main():
             "--gpu-rows refuses --vis-capture: its gate and reader take a chain's own control "
             "blocks"
         )
+    if args.rows_capture is not None:
+        if not args.gpu_rows:
+            raise SystemExit(
+                "--rows-capture requires --gpu-rows: it gates the half's shared tiles and "
+                "control-block arrays"
+            )
+        try:
+            bad = [g for g in rows_capture_gpus(args) if g not in (0, 1)]
+        except ValueError:
+            bad = [args.rows_capture]
+        if bad or not rows_capture_gpus(args):
+            raise SystemExit(
+                "--rows-capture: a comma list of GPU halves 0 and 1 (%r)"
+                % (args.rows_capture,)
+            )
     args.bds3s_prns = [int(p) for p in args.bds3s_prns.split(",") if p.strip()]
     if any(not 1 <= p <= 63 for p in args.bds3s_prns):
         raise SystemExit("--bds3s-prns: BeiDou PRNs are 1..63")
