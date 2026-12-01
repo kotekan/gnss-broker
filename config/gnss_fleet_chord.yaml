@@ -943,7 +943,11 @@ nodes:
     cx19: {n2-project: "off"}
     cx27: {}
     cx42: {}
-    cx43: {}
+    # rows-capture: a REST-armed gate on GPU 0's shared tiles and control-block arrays (every
+    # chain's antenna x replica correlations per 10.49 ms record) for the multipath fringe-rate
+    # measurement (KV, 2026-12-01). Inert until scripts/gnss/viscap.py --gates gnss0_rowscap_gate
+    # arms a window; 0.5 GB/s to /tmp/gnss/rowscap while one is open. Quoted: a bare 0 is omitted.
+    cx43: {rows-capture: "0"}
     cx44: {}
     # #190 canary, second attempt (the first, 10-20 12:16-12:27Z, relaunched every ~3 min: the
     # assembler slot was already at ~99% on the fleet binary at 96 elements, the elem
