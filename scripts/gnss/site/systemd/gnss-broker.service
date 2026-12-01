@@ -32,9 +32,9 @@ ExecStart=/home/kvand/gnss/kotekan/scripts/gnss/site/run_component.sh broker
 Restart=on-failure
 RestartSec=5
 # No swap on this box, so a leak must hit a cgroup limit and restart one unit rather than let
-# the kernel pick a victim. 3G is several times the broker's steady state.
+# the kernel pick a victim. 8G of the VM's 64G is well above the broker's working size.
 MemoryAccounting=yes
-MemoryMax=3G
+MemoryMax=8G
 LimitNOFILE=65536
 StandardOutput=append:/var/tmp/gnss-logs/broker.log
 StandardError=inherit
