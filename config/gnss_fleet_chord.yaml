@@ -236,6 +236,10 @@ common:
     # elements). Lanes only since 2026-11-05 (KV): the eigen path on the residual covered for
     # what the lanes miss and cannot be reconstructed offline. lanes+residual restores it.
     n2-project-source: lanes
+    # The noise model (KV 2026-12-01, docs/CHORD_GPU_PROJECTION.md section 8): each live block is written
+    # as P (V - N) P + N, N each station's auto and each dish's X-Y product, learned on the node; the
+    # basis and mean-projector records are version 2 and carry N. cx43 canary 17:32Z 12-01, then the fleet.
+    n2-project-noise-model: true
     n2-project-lanes-max: 72
     elem-dir-publish: all
     # A bright pass takes the other satellites' tracker lock, so their lanes stopped: in the
@@ -947,9 +951,7 @@ nodes:
     # chain's antenna x replica correlations per 10.49 ms record) for the multipath fringe-rate
     # measurement (KV, 2026-12-01). Inert until scripts/gnss/viscap.py --gates gnss0_rowscap_gate
     # arms a window; 0.5 GB/s to /tmp/gnss/rowscap while one is open. Quoted: a bare 0 is omitted.
-    # n2-project-noise-model: the N2 projection's noise model (P (V - N) P + N, KV 2026-12-01),
-    # canary on cx43's two GPUs; the fleet takes it in common once cx43 has run clean.
-    cx43: {rows-capture: "0", n2-project-noise-model: true}
+    cx43: {rows-capture: "0"}
     cx44: {}
     # #190 canary, second attempt (the first, 10-20 12:16-12:27Z, relaunched every ~3 min: the
     # assembler slot was already at ~99% on the fleet binary at 96 elements, the elem
