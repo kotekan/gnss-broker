@@ -1194,6 +1194,43 @@ def n2_project_gpus(args):
     return gpus
 
 
+def basis_record_bytes(n, k, n_slots, n_int=1, n_pairs=None):
+    """GnssN2Project's basis record (GnssN2Project.hpp): version 1, or version 2 with the noise
+    model's n_pairs."""
+    head, slot = 64 + 4 * n, 16 + 8 * k * n
+    if n_pairs is not None:
+        head += 4 + 8 * n_pairs
+        slot += 4 * n + 8 * n_pairs
+    return head + n_int * n_slots * slot
+
+
+def proj_mean_bytes(n, n_slots, n_pairs=None):
+    """N2Accumulate's mean-projector record (N2Accumulate.hpp): version 1, or version 2 with the
+    noise model's n_pairs."""
+    head, slot = 64 + 4 * n, 16 + 4 * n * (n + 1)
+    if n_pairs is not None:
+        head += 4 + 8 * n_pairs
+        slot += 4 * n + 8 * n_pairs + 8
+    return head + n_slots * slot
+
+
+def noise_model_pairs(stage):
+    """--n2-project-noise-model: the stations that share a dish, from the tracker elements'
+    positions (element e is station tracker_stations[e]), as [[input, input], ...]."""
+    pos, st = stage["elem_positions_enu"], set(stage["stations"])
+    dish = {}
+    for e, inp in enumerate(stage["tracker_stations"]):
+        if inp in st:
+            dish.setdefault(
+                tuple(round(x, 3) for x in pos[3 * e : 3 * e + 3]), []
+            ).append(inp)
+    if any(len(v) > 2 for v in dish.values()):
+        raise SystemExit(
+            "--n2-project-noise-model: more than two stations at one position"
+        )
+    return sorted(sorted(v) for v in dish.values() if len(v) == 2)
+
+
 def n2_project_on_gpu(out, gpu, stage, corr, n_live, proj_mean):
     """--n2-project-gpu for one GPU (docs/CHORD_GPU_PROJECTION.md): cudaGnssN2Project in the
     stock run_n2k after cudaCorrelator projects the live channels in place, so N2Accumulate keeps
@@ -1210,7 +1247,10 @@ def n2_project_on_gpu(out, gpu, stage, corr, n_live, proj_mean):
         )
     n = len(stage["stations"])
     k = int(stage["k_lanes_max"])
-    rec_bytes = 64 + 4 * n + n_live * (16 + 8 * k * n)
+    pairs = stage["noise_model_pairs"] if stage.get("noise_model") else None
+    rec_bytes = basis_record_bytes(
+        n, k, n_live, 1, None if pairs is None else len(pairs)
+    )
     live_bytes = 64 + (4 * n_live + 63) // 64 * 64 + 2 * n_live * 36 * 16 * 16 * 2 * 4
     numa = {"numa_node": out[corr]["numa_node"]} if "numa_node" in out[corr] else {}
     lane, live = "gnss%d_lane_basis" % gpu, "gnss%d_n2live" % gpu
@@ -1235,6 +1275,7 @@ def n2_project_on_gpu(out, gpu, stage, corr, n_live, proj_mean):
             "in_basis_buf": "host_lane_basis",
             "live_buf": "host_n2live",
             "gpu_mem_basis": "gnss_n2proj_basis",
+            **({} if pairs is None else {"noise_model_pairs": pairs}),
         },
     )
     run["in_buffers"]["host_lane_basis"] = lane
@@ -4552,6 +4593,22 @@ def main():
         "the lanes on 127 stations want one",
     )
     ap.add_argument(
+        "--n2-project-noise-model",
+        action="store_true",
+        help="GnssN2Project keeps a model N of each live block's noise (each station's auto and "
+        "the product of the two inputs of each dish, learned from its own projected blocks) and "
+        "writes the block as P (V - N) P + N, so the lanes' movement within an N2 bin leaves no "
+        "noise hole; the model goes into the basis and mean-projector records (version 2). "
+        "Needs --n2-project-source lanes, --proj-mean and --fleet-lanes",
+    )
+    ap.add_argument(
+        "--n2-project-noise-tau-s",
+        type=float,
+        default=10.0,
+        metavar="S",
+        help="the noise model's time constant (default %(default)s s)",
+    )
+    ap.add_argument(
         "--n2-project-gpu",
         type=str,
         default="",
@@ -5596,6 +5653,20 @@ def main():
                     raise SystemExit("--lane-resteer needs --fleet-lanes")
                 elif args.lane_inst_phase:
                     raise SystemExit("--lane-inst-phase needs --fleet-lanes")
+                if args.n2_project_noise_model:
+                    if (
+                        args.n2_project_source != "lanes"
+                        or not args.proj_mean
+                        or "elem_positions_enu" not in _stage
+                    ):
+                        raise SystemExit(
+                            "--n2-project-noise-model needs --n2-project-source lanes, "
+                            "--proj-mean (the model is recorded with the mean projector) and "
+                            "--fleet-lanes (the elements' positions give the dish pairs)"
+                        )
+                    _stage["noise_model"] = True
+                    _stage["noise_model_tau_s"] = float(args.n2_project_noise_tau_s)
+                    _stage["noise_model_pairs"] = noise_model_pairs(_stage)
                 _missing = sorted(
                     set(_stage["tracker_stations"])
                     - set(_st)
@@ -5686,18 +5757,23 @@ def main():
                 _nint = int(out.get("samples_per_data_set", 8192)) // int(
                     out.get("sub_integration_ntime", 8192)
                 )
+                _np = (
+                    len(_stage["noise_model_pairs"])
+                    if _stage.get("noise_model")
+                    else None
+                )
                 _pb, _pm = "gnss%d_proj_basis" % _gpu, "gnss%d_proj_mean" % _gpu
                 out[_pb] = {
                     "kotekan_buffer": "standard",
                     "num_frames": out[_corr]["num_frames"],
-                    "frame_size": 64 + 4 * _n + _nint * _nch * (16 + 8 * _k * _n),
+                    "frame_size": basis_record_bytes(_n, _k, _nch, _nint, _np),
                 }
                 if "numa_node" in out[_corr]:
                     out[_pb]["numa_node"] = out[_corr]["numa_node"]
                 out[_pm] = {
                     "kotekan_buffer": "standard",
                     "num_frames": 4,
-                    "frame_size": 64 + 4 * _n + _nch * (16 + 4 * _n * (_n + 1)),
+                    "frame_size": proj_mean_bytes(_n, _nch, _np),
                 }
                 _stage["basis_buf"] = _pb
                 out["n2_accumulate"]["accum_%d" % _gpu]["in_proj_basis_buf"] = _pb

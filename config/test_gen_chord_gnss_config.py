@@ -2240,6 +2240,79 @@ def test_lane_inst_phase():
     )
 
 
+def test_n2_project_noise_model():
+    """--n2-project-noise-model: both GPUs' stages model the autos and the pair of inputs on each
+    dish (from the elements' positions), the records are version 2 and sized for it on the GPU
+    path (gpu0: the command takes the same pairs) and on the CPU path (gpu1); refused without
+    --proj-mean or --fleet-lanes."""
+    if kotekan_src.SRC is None:
+        print("  [SKIP] node config: no kotekan tree to render the base from")
+        return
+    on = ["--n2-project-source", "lanes", "--proj-mean", "--fleet-lanes"]
+    nm = ["--n2-project-noise-model", "--n2-project-noise-tau-s", "12"]
+    exc, cfg = _lane_transfer_node(flags=on + nm + ["--n2-project-gpu", "0"])
+    check(exc is None, "the node config generates (%s)" % exc)
+    if exc is not None:
+        return
+    off = node_cfg()["nodes"]["cx51"]["gpu_offsets_mod16"]
+    for gpu in (0, 1):
+        p = cfg["gnss_n2_project"]["proj_%d" % gpu]
+        st, pairs = p["stations"], p.get("noise_model_pairs", [])
+        pos = p["elem_positions_enu"]
+        at = {
+            inp: tuple(pos[3 * e : 3 * e + 3])
+            for e, inp in enumerate(p["tracker_stations"])
+        }
+        n, k = len(st), p["k_lanes_max"]
+        n_live = len([f for f in p["live_freq_ids"] if f % 16 == off[gpu]])
+        n_p = len(pairs)
+        rec = 64 + 4 * n + 4 + 8 * n_p + n_live * (16 + 8 * k * n + 4 * n + 8 * n_p)
+        mean = (
+            64
+            + 4 * n
+            + 4
+            + 8 * n_p
+            + n_live * (16 + 4 * n * (n + 1) + 4 * n + 8 * n_p + 8)
+        )
+        check(
+            p.get("noise_model") is True
+            and p["noise_model_tau_s"] == 12.0
+            and 2 * n_p >= n - 2
+            and all(a < b and a in st and b in st and at[a] == at[b] for a, b in pairs)
+            and len({x for pr in pairs for x in pr}) == 2 * n_p
+            and cfg["gnss%d_proj_basis" % gpu]["frame_size"] == rec
+            and cfg["gnss%d_proj_mean" % gpu]["frame_size"] == mean,
+            "gpu%d: %d dish pairs among %d stations, records sized for version 2"
+            % (gpu, n_p, n),
+        )
+    cmd = cfg["run_n2k"]["gpu_0"]["commands"][1]
+    p0 = cfg["gnss_n2_project"]["proj_0"]
+    check(
+        cmd["name"] == "cudaGnssN2Project"
+        and cmd["noise_model_pairs"] == p0["noise_model_pairs"]
+        and cfg["gnss0_lane_basis"]["frame_size"]
+        == cfg["gnss0_proj_basis"]["frame_size"],
+        "gpu0's command takes the stage's pairs and its records are the stage's size",
+    )
+    sys.path.insert(0, os.path.join(ROOT, "scripts", "gnss"))
+    import stock_parity
+
+    _, undeclared = stock_parity.classify(
+        stock_parity.differences(stock_parity.render_stock(), cfg)
+    )
+    mine = [u for u in undeclared if u[1].startswith(("run_n2k", "n2_accumulate"))]
+    check(
+        not mine,
+        "stock_parity declares the run_n2k and N2Accumulate changes (%s)" % mine,
+    )
+    for missing in ("--proj-mean", "--fleet-lanes"):
+        exc, _ = _lane_transfer_node(flags=[f for f in on if f != missing] + nm)
+        check(
+            exc is not None and "--n2-project-noise-model needs" in exc,
+            "--n2-project-noise-model without %s refused (%s)" % (missing, exc),
+        )
+
+
 def test_n2_project_gpu():
     """--n2-project-gpu 0: GPU 0's projection runs in its run_n2k (cudaGnssN2Project after the
     stock cudaCorrelator, the applied record copied out to N2Accumulate, which reads the stock
