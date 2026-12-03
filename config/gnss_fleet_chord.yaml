@@ -951,7 +951,10 @@ nodes:
     # chain's antenna x replica correlations per 10.49 ms record) for the multipath fringe-rate
     # measurement (KV, 2026-12-01). Inert until scripts/gnss/viscap.py --gates gnss0_rowscap_gate
     # arms a window; 0.5 GB/s to /tmp/gnss/rowscap while one is open. Quoted: a bare 0 is omitted.
-    cx43: {rows-capture: "0"}
+    # 2026-12-03 (KV: in-channel lane tests): cx43 dumps EVERY frame (41.9 ms) while its lanedump gates are
+    # armed, for the LEO lag and every-frame cadence tests (fixtures/lane_refine_1203); ~8 MB per GPU per frame,
+    # ~23 GB per node per armed minute. Nothing is written unless a gate is armed (no cron arms them).
+    cx43: {rows-capture: "0", lane-dump-period-s: 0.04}
     cx44: {}
     # #190 canary, second attempt (the first, 10-20 12:16-12:27Z, relaunched every ~3 min: the
     # assembler slot was already at ~99% on the fleet binary at 96 elements, the elem
