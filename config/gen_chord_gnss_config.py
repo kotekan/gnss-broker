@@ -4609,6 +4609,31 @@ def main():
         help="the noise model's time constant (default %(default)s s)",
     )
     ap.add_argument(
+        "--n2-project-lane-inchannel",
+        action="store_true",
+        help="GnssN2Project re-measures each transferred lane (xfer) in its own channel, from the "
+        "raw block less the noise model, by its cross-hand products, where its own cross-hand "
+        "power is detected (z > --n2-project-lane-inchannel-z-min), held to the carried lane at "
+        "--n2-project-lane-inchannel-anchor noise edges; native lanes are never touched "
+        "(fixtures/lane_refine_1203, z8a3). Needs --n2-project-noise-model",
+    )
+    ap.add_argument(
+        "--n2-project-lane-inchannel-z-min",
+        type=float,
+        default=8.0,
+        metavar="Z",
+        help="the in-channel update's detection threshold, sigma of the lane-matched cross-hand "
+        "power (default %(default)s)",
+    )
+    ap.add_argument(
+        "--n2-project-lane-inchannel-anchor",
+        type=float,
+        default=3.0,
+        metavar="A",
+        help="the in-channel update's anchor to the carried lane, in single-frame noise edges "
+        "(default %(default)s)",
+    )
+    ap.add_argument(
         "--n2-project-gpu",
         type=str,
         default="",
@@ -5667,6 +5692,17 @@ def main():
                     _stage["noise_model"] = True
                     _stage["noise_model_tau_s"] = float(args.n2_project_noise_tau_s)
                     _stage["noise_model_pairs"] = noise_model_pairs(_stage)
+                if args.n2_project_lane_inchannel:
+                    if not args.n2_project_noise_model:
+                        raise SystemExit(
+                            "--n2-project-lane-inchannel needs --n2-project-noise-model (the "
+                            "lanes are measured on the block less the noise model)"
+                        )
+                    _stage["lane_inchannel"] = True
+                    _stage["lane_inchannel_z_min"] = float(args.n2_project_lane_inchannel_z_min)
+                    _stage["lane_inchannel_anchor"] = float(
+                        args.n2_project_lane_inchannel_anchor
+                    )
                 _missing = sorted(
                     set(_stage["tracker_stations"])
                     - set(_st)

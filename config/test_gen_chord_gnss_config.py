@@ -2313,6 +2313,44 @@ def test_n2_project_noise_model():
         )
 
 
+def test_n2_project_lane_inchannel():
+    """--n2-project-lane-inchannel: both GPUs' stages take lane_inchannel with the threshold and the
+    anchor given; refused without --n2-project-noise-model; absent, no key is written."""
+    if kotekan_src.SRC is None:
+        print("  [SKIP] node config: no kotekan tree to render the base from")
+        return
+    on = ["--n2-project-source", "lanes", "--proj-mean", "--fleet-lanes", "--n2-project-noise-model"]
+    ic = ["--n2-project-lane-inchannel", "--n2-project-lane-inchannel-z-min", "9",
+          "--n2-project-lane-inchannel-anchor", "2.5"]
+    exc, cfg = _lane_transfer_node(flags=on + ic)
+    check(exc is None, "the node config generates (%s)" % exc)
+    if exc is not None:
+        return
+    for gpu in (0, 1):
+        p = cfg["gnss_n2_project"]["proj_%d" % gpu]
+        check(
+            p.get("lane_inchannel") is True
+            and p["lane_inchannel_z_min"] == 9.0
+            and p["lane_inchannel_anchor"] == 2.5,
+            "gpu%d: lane_inchannel with z_min 9 and anchor 2.5" % gpu,
+        )
+    exc, cfg = _lane_transfer_node(flags=on)
+    check(
+        exc is None
+        and not any(
+            k.startswith("lane_inchannel")
+            for gpu in (0, 1)
+            for k in cfg["gnss_n2_project"]["proj_%d" % gpu]
+        ),
+        "without the flag no lane_inchannel key is written",
+    )
+    exc, _ = _lane_transfer_node(flags=on[:-1] + ic)
+    check(
+        exc is not None and "--n2-project-lane-inchannel needs" in exc,
+        "--n2-project-lane-inchannel without the noise model refused (%s)" % exc,
+    )
+
+
 def test_n2_project_gpu():
     """--n2-project-gpu 0: GPU 0's projection runs in its run_n2k (cudaGnssN2Project after the
     stock cudaCorrelator, the applied record copied out to N2Accumulate, which reads the stock
