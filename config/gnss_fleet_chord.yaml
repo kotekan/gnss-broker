@@ -985,7 +985,10 @@ nodes:
     # ~23 GB per node per armed minute. Nothing is written unless a gate is armed (no cron arms them).
     # 2026-12-04 (KV): cx43 canary of the in-channel lane update: transfers measured in their own channel where
     # z > 8, anchored at 3 noise edges (GnssN2Project lane_inchannel; off on every other node).
-    cx43: {rows-capture: "0", lane-dump-period-s: 0.04, n2-project-lane-inchannel: true}
+    # 2026-12-04 (KV, via coord): + source protection on top of it: the in-channel update keeps the bright sources
+    # the lane relay lists (protect_sources.py: Sun, Moon, Tau A, IC 443, 3C 409 above 6.7 Jy apparent) as the
+    # carried lanes did (GnssN2Project lane_protect; fixtures/lane_refine_1203 taua_nodeprot).
+    cx43: {rows-capture: "0", lane-dump-period-s: 0.04, n2-project-lane-inchannel: true, n2-project-lane-protect: true}
     cx44: {}
     # #190 canary, second attempt (the first, 10-20 12:16-12:27Z, relaunched every ~3 min: the
     # assembler slot was already at ~99% on the fleet binary at 96 elements, the elem

@@ -178,8 +178,10 @@ gnss_component() {
         # files, the generated configs and the nodes' REST and nothing else, so it can never
         # touch the control path; if it dies the nodes fall back to their local lanes.
         # GNSS_LANE_INST_PHASE: the instrumental phase table the relay sends along (#246).
+        # --protect: the bright sources (protect_sources.py) go to the GPUs whose config has
+        # lane_protect (none without the manifest's n2-project-lane-protect): inert elsewhere.
         GNSS_EXEC=("$GNSS_VENV/bin/python" -u "$GNSS_K/scripts/gnss/site/lane_relay.py" run
-                   --status "$GNSS_OBS_OUT/lane_relay"
+                   --status "$GNSS_OBS_OUT/lane_relay" --protect
                    ${GNSS_LANE_INST_PHASE:+--inst-phase "$GNSS_LANE_INST_PHASE"})
         ;;
 
