@@ -19,7 +19,12 @@
        the step table goes along too, when it changes and every PHASE_REPOST_S; while the
        steps since the table's start are not measured an empty one clears it on the nodes,
        which fall back to the pooled delays. --to limits the receivers (a canary), --from the
-       sources.
+       sources. With --protect, every set_lanes to a GPU whose config has lane_protect also
+       carries "protect": the bright sources protect_sources.py lists now (Sun, Moon, Tau A,
+       IC 443, 3C 409 while their apparent flux reaches --protect-cut-jy), each a line of sight
+       and its rate, so GnssN2Project's in-channel update leaves them as the carried lanes did.
+       [] when none is listed (it clears the node's); omitted when the list cannot be made (the
+       node's ages out after fleet_lane_max_age_s).
   show One cycle, printed: per GPU what it serves and what it would receive. Nothing posted.
 
 Reads config/gnss_fleet_chord.yaml (fleet-lane-transfer), config/chord_gnss_node.yaml
@@ -49,6 +54,7 @@ sys.path.insert(0, os.path.join(K, "python", "scripts", "gnss"))
 import gnss_fleet  # noqa: E402
 import fengine_steps  # noqa: E402
 import inst_phase_table  # noqa: E402
+import protect_sources  # noqa: E402
 from gnss_broker import node_api  # noqa: E402
 
 FLEET = "config/gnss_fleet_chord.yaml"
@@ -145,6 +151,8 @@ class Gpu:
         self.name = "%s/%d" % (node, gpu)
         self.source = stage.get("source", "eigen") != "eigen"
         self.receiver = bool(stage.get("fleet_lanes", False))
+        # lane_protect: its set_lanes carries the protected sources (--protect)
+        self.protect = bool(stage.get("lane_protect", False))
         live = stage.get("live_freq_ids", []) or []
         self.live = sorted(int(f) for f in live if int(f) % 16 == offset)
         self.base = "http://%s:%d/gnss_n2_project/proj_%d" % (node, PORT, gpu)
@@ -268,6 +276,16 @@ class Relay:
         )
         self.phase_why = ""
         self.phase_sent = {}  # receiver name -> (table key, monotonic time of the post)
+        # --protect: the sources (protect_sources.py), this cycle's set_lanes "protect" field
+        # (None = not made: the field is left out) and why each source is in or out
+        self.psrc = None
+        if getattr(a, "protect", False):
+            self.psrc = (
+                protect_sources.load_sources(a.protect_sources)
+                if a.protect_sources
+                else protect_sources.SOURCES
+            )
+        self.protect, self.protect_why, self.protect_names = None, [], None
         self.pool = concurrent.futures.ThreadPoolExecutor(max(4, 2 * len(self.units)))
         log(
             "lane relay: %d GPU(s), %d source(s), %d receiver(s); transfers %s"
@@ -282,6 +300,16 @@ class Relay:
                 or "(none: nothing will be posted)",
             )
         )
+        if self.psrc is not None:
+            log(
+                "lane relay: protecting %s above %.1f Jy apparent, to %s"
+                % (
+                    ", ".join(s["name"] for s in self.psrc),
+                    a.protect_cut_jy,
+                    ", ".join(u.name for u in self.units if u.receiver and u.protect)
+                    or "(no lane_protect GPU: nothing will carry it)",
+                )
+            )
         if self.bright:
             log(
                 "lane relay: %.0f dB above the band median also to %s"
@@ -398,7 +426,52 @@ class Relay:
                             keep.discard((tag, prn))
         return keep
 
-    def body_for(self, u, best, inst, bright=(), phase=None, keep=None):
+    def make_protect(self, t=None):
+        """This cycle's "protect" field, or None (left out) when it cannot be made: no
+        common boresight declared (config/pointings.yaml), or the ephemeris failed."""
+        # no --protect (or a Relay built by hand)
+        if getattr(self, "psrc", None) is None:
+            return None
+        t = time.time() if t is None else t
+        try:
+            import gnss_transit_arcs
+
+            bore = gnss_transit_arcs.boresight_at(t)
+            if bore is None:
+                self.rl(
+                    "protect", "protect: no common boresight declared now", ERR_EVERY_S
+                )
+                self.protect_why = []
+                return None
+            listing = protect_sources.listing(
+                t,
+                protect_sources.boresight_enu(*bore),
+                self.a.protect_cut_jy,
+                self.psrc,
+            )
+        except Exception as e:  # noqa: BLE001 -- never let the list stop the lanes
+            self.rl("protect", "protect: %s: %s" % (type(e).__name__, e), ERR_EVERY_S)
+            self.protect_why = []
+            return None
+        self.protect_why = [w for _, w in listing]
+        out = [it for items, _ in listing for it in items]
+        names = sorted(w["name"] for items, w in listing if items)
+        if names != self.protect_names:
+            log(
+                "protect: %s"
+                % (
+                    ", ".join(
+                        "%s (%.0f Jy apparent)" % (w["name"], w["app_jy"])
+                        for items, w in listing
+                        if items
+                    )
+                    or "none listed"
+                )
+            )
+            self.protect_names = names
+        return out
+
+    def body_for(self, u, best, inst, bright=(), phase=None, keep=None, protect=None):
         lanes = []
         for (tag, prn), (L, src) in sorted(best.items()):
             fids = []
@@ -432,6 +505,8 @@ class Relay:
             body["inst_delay_ns"] = inst
         if phase is not None:
             body["inst_phase"] = phase
+        if protect is not None and u.protect:
+            body["protect"] = protect
         return body
 
     def cycle(self, post=True):
@@ -462,11 +537,17 @@ class Relay:
                         "no instrumental phase table: %s" % self.phase_why,
                         ERR_EVERY_S,
                     )
+        self.protect = self.make_protect()
         rx_status = {}
         if post:
             keep = self.nearest(best)
             jobs = [
-                (u, self.body_for(u, best, inst, bright, self.phase_due(u), keep))
+                (
+                    u,
+                    self.body_for(
+                        u, best, inst, bright, self.phase_due(u), keep, self.protect
+                    ),
+                )
                 for u in self.units
                 if u.receiver
             ]
@@ -510,6 +591,13 @@ class Relay:
                 "made_frame0": self.phase.get("made_frame0"),
                 "knots": len(self.phase.get("fids", [])),
                 "why_none": self.phase_why,
+            },
+            "protect": None
+            if getattr(self, "psrc", None) is None
+            else {
+                # None: not made (left out); []: nothing listed (cleared)
+                "sent": self.protect and [p["name"] for p in self.protect],
+                "sources": self.protect_why,
             },
         }
         return status
@@ -621,6 +709,22 @@ def main():
     ap.add_argument("--steps", default=fengine_steps.TABLE, help="the step table")
     ap.add_argument(
         "--frame0", default=inst_phase_table.FRAME0, help="the F-engine starts"
+    )
+    ap.add_argument(
+        "--protect",
+        action="store_true",
+        help="send the protected sources (protect_sources.py) to lane_protect GPUs",
+    )
+    ap.add_argument(
+        "--protect-cut-jy",
+        type=float,
+        default=protect_sources.CUT_JY,
+        help="list a source while its apparent flux reaches this (default %(default)s Jy)",
+    )
+    ap.add_argument(
+        "--protect-sources",
+        default="",
+        help="JSON source list in protect_sources.SOURCES's form (default the built-in five)",
     )
     ap.add_argument("--status", help="directory for current.json")
     ap.add_argument("--once", action="store_true", help="run: one cycle")

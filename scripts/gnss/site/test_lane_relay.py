@@ -385,6 +385,56 @@ def test_inst_phase():
     check(r.phase_due(u) == r.phase, "but is after PHASE_REPOST_S")
 
 
+def test_protect():
+    """--protect: the listed sources go to lane_protect GPUs only; [] clears when none is
+    listed; the field is left out when the list cannot be made."""
+    r = lane_relay.Relay.__new__(lane_relay.Relay)
+    r.a = types.SimpleNamespace(protect=True, protect_sources="", protect_cut_jy=6.7)
+    r.rl = lane_relay.RateLimited()
+    r.psrc = lane_relay.protect_sources.SOURCES
+    r.protect, r.protect_why, r.protect_names = None, [], None
+    t_tr = 1796201390.0  # 2026-12-02 08:49:50Z, Tau A's transit
+    got = r.make_protect(t_tr)
+    check(
+        got is not None and [p["name"] for p in got] == ["Tau A"],
+        "at Tau A's transit (night) the list is Tau A (%s)"
+        % (got and [p["name"] for p in got]),
+    )
+    check(
+        {w["name"] for w in r.protect_why} == {s["name"] for s in r.psrc},
+        "every source's reading is kept for the status",
+    )
+    rx, other = _Unit("cx43/0", [6000]), _Unit("cx44/0", [6000])
+    rx.protect, other.protect = True, False
+    check(
+        r.body_for(rx, {}, None, protect=got).get("protect") == got,
+        "a lane_protect GPU gets it",
+    )
+    check(
+        "protect" not in r.body_for(other, {}, None, protect=got),
+        "another GPU does not",
+    )
+    check(
+        "protect" not in r.body_for(rx, {}, None, protect=None),
+        "None (not made) leaves the field out: the node's list ages out",
+    )
+    quiet = r.make_protect(t_tr + 6 * 3600.0)  # 14:50Z: the Sun down, Tau A set
+    check(quiet == [], "nothing listed -> [] (clears the node's list)")
+    check(
+        r.body_for(rx, {}, None, protect=quiet).get("protect") == [], "and [] is sent"
+    )
+    saved = lane_relay.protect_sources.listing
+    lane_relay.protect_sources.listing = lambda *x: (_ for _ in ()).throw(
+        RuntimeError("boom")
+    )
+    try:
+        check(r.make_protect(t_tr) is None, "an ephemeris error leaves the field out")
+    finally:
+        lane_relay.protect_sources.listing = saved
+    r.psrc = None
+    check(r.make_protect(t_tr) is None, "without --protect nothing is made")
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:
