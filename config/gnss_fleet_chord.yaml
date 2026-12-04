@@ -996,10 +996,12 @@ nodes:
     # common since the fleet cycle of the 12-04/05 night.
     # 2026-12-04 (KV): cx43 also deflates the native lanes as whole vectors before the transfers step
     # (~1.5x the in-channel compute), so its projection stages get a third worker each: cpu 11 (core 11,
-    # 3 % / 8 % on 12-04) on NUMA node 0 and cpu 52 (core 20, 2 % / 0 %) on node 1, clear of the DPDK
-    # pollers' cores 5-7 and 21-23. The rest of the fleet follows if cx43's frame_ms holds.
+    # 3 % / 8 % on 12-04; n2_subset_0's) on NUMA node 0 and cpu 29 (core 29, 1 % / 23 %; n2_subset_1's)
+    # on node 1. Not cpus 4-7, 20-23, 36-39, 52-55: the nodes' isolcpus, which the scheduler never
+    # balances a multi-cpu thread onto (cpu 52 sat idle at 0 % on 12-04 21:2xZ while proj_1's three
+    # threads shared cpus 19/51). The rest of the fleet follows if cx43's frame_ms holds.
     cx43: {rows-capture: "0", lane-dump-period-s: 0.04, n2-project-lane-inchannel-native-deflate: true,
-           n2-project-cpus: "15+47+11,19+51+52"}
+           n2-project-cpus: "15+47+11,19+51+29"}
     cx44: {}
     # #190 canary, second attempt (the first, 10-20 12:16-12:27Z, relaunched every ~3 min: the
     # assembler slot was already at ~99% on the fleet binary at 96 elements, the elem
