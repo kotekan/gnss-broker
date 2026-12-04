@@ -2381,6 +2381,42 @@ def test_n2_project_lane_protect():
     )
 
 
+def test_n2_project_lane_inchannel_deflate():
+    """--n2-project-lane-inchannel-native-deflate / -full-deflate: both GPUs' stages take the keys;
+    refused without the in-channel update; absent, no key is written."""
+    if kotekan_src.SRC is None:
+        print("  [SKIP] node config: no kotekan tree to render the base from")
+        return
+    on = ["--n2-project-source", "lanes", "--proj-mean", "--fleet-lanes", "--n2-project-noise-model",
+          "--n2-project-lane-inchannel"]
+    both = ["--n2-project-lane-inchannel-native-deflate", "--n2-project-lane-inchannel-full-deflate"]
+    exc, cfg = _lane_transfer_node(flags=on + both)
+    check(exc is None, "the node config generates (%s)" % exc)
+    if exc is not None:
+        return
+    check(
+        all(
+            cfg["gnss_n2_project"]["proj_%d" % g].get("lane_inchannel_native_deflate") is True
+            and cfg["gnss_n2_project"]["proj_%d" % g].get("lane_inchannel_full_deflate") is True
+            for g in (0, 1)
+        ),
+        "both GPUs: lane_inchannel_native_deflate and lane_inchannel_full_deflate",
+    )
+    exc, cfg = _lane_transfer_node(flags=on)
+    check(
+        exc is None
+        and not any(
+            k.endswith("_deflate") for g in (0, 1) for k in cfg["gnss_n2_project"]["proj_%d" % g]
+        ),
+        "without the flags no deflate key is written",
+    )
+    exc, _ = _lane_transfer_node(flags=on[:-1] + both[:1])
+    check(
+        exc is not None and "needs --n2-project-lane-inchannel" in exc,
+        "native deflate without the in-channel update refused (%s)" % exc,
+    )
+
+
 def test_n2_project_gpu():
     """--n2-project-gpu 0: GPU 0's projection runs in its run_n2k (cudaGnssN2Project after the
     stock cudaCorrelator, the applied record copied out to N2Accumulate, which reads the stock

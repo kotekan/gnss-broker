@@ -4638,6 +4638,21 @@ def main():
         "(default %(default)s)",
     )
     ap.add_argument(
+        "--n2-project-lane-inchannel-native-deflate",
+        action="store_true",
+        help="the in-channel update takes the lanes that are not transfers (native, fleet) out of "
+        "the block and the pointers as FULL vectors before the transfers are measured "
+        "(GnssN2Project lane_inchannel_native_deflate; fixtures/lane_refine_1203 defl_test6.py). "
+        "Needs --n2-project-lane-inchannel",
+    )
+    ap.add_argument(
+        "--n2-project-lane-inchannel-full-deflate",
+        action="store_true",
+        help="the in-channel update takes each measured transfer out as a FULL vector, not by its "
+        "X and Y halves (GnssN2Project lane_inchannel_full_deflate). Needs "
+        "--n2-project-lane-inchannel",
+    )
+    ap.add_argument(
         "--n2-project-lane-protect",
         action="store_true",
         help="GnssN2Project keeps the bright sources the lane relay posts with set_lanes "
@@ -5721,6 +5736,16 @@ def main():
                     _stage["lane_inchannel_anchor"] = float(
                         args.n2_project_lane_inchannel_anchor
                     )
+                for _flag, _key in (
+                    ("n2_project_lane_inchannel_native_deflate", "lane_inchannel_native_deflate"),
+                    ("n2_project_lane_inchannel_full_deflate", "lane_inchannel_full_deflate"),
+                ):
+                    if getattr(args, _flag):
+                        if not args.n2_project_lane_inchannel:
+                            raise SystemExit(
+                                "--%s needs --n2-project-lane-inchannel" % _flag.replace("_", "-")
+                            )
+                        _stage[_key] = True
                 if args.n2_project_lane_protect:
                     if not (args.n2_project_lane_inchannel and args.fleet_lanes):
                         raise SystemExit(
