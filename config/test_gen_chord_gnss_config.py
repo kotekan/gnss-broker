@@ -2351,6 +2351,36 @@ def test_n2_project_lane_inchannel():
     )
 
 
+
+def test_n2_project_lane_protect():
+    """--n2-project-lane-protect: both GPUs' stages take lane_protect; refused without the
+    in-channel update or the fleet lanes; absent, no key is written."""
+    if kotekan_src.SRC is None:
+        print("  [SKIP] node config: no kotekan tree to render the base from")
+        return
+    on = ["--n2-project-source", "lanes", "--proj-mean", "--fleet-lanes", "--n2-project-noise-model",
+          "--n2-project-lane-inchannel"]
+    exc, cfg = _lane_transfer_node(flags=on + ["--n2-project-lane-protect"])
+    check(exc is None, "the node config generates (%s)" % exc)
+    if exc is not None:
+        return
+    check(
+        all(cfg["gnss_n2_project"]["proj_%d" % g].get("lane_protect") is True for g in (0, 1)),
+        "both GPUs: lane_protect",
+    )
+    exc, cfg = _lane_transfer_node(flags=on)
+    check(
+        exc is None
+        and not any("lane_protect" in cfg["gnss_n2_project"]["proj_%d" % g] for g in (0, 1)),
+        "without the flag no lane_protect key is written",
+    )
+    exc, _ = _lane_transfer_node(flags=on[:-1] + ["--n2-project-lane-protect"])
+    check(
+        exc is not None and "--n2-project-lane-protect needs" in exc,
+        "--n2-project-lane-protect without the in-channel update refused (%s)" % exc,
+    )
+
+
 def test_n2_project_gpu():
     """--n2-project-gpu 0: GPU 0's projection runs in its run_n2k (cudaGnssN2Project after the
     stock cudaCorrelator, the applied record copied out to N2Accumulate, which reads the stock

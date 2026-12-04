@@ -4638,6 +4638,16 @@ def main():
         "(default %(default)s)",
     )
     ap.add_argument(
+        "--n2-project-lane-protect",
+        action="store_true",
+        help="GnssN2Project keeps the bright sources the lane relay posts with set_lanes "
+        "(\"protect\": scripts/gnss/site/protect_sources.py; lane_relay.py --protect) out of the "
+        "in-channel update: each updated lane is projected off the part of a source's direction "
+        "the carried basis leaves alone, so the update takes no more of it than the carried "
+        "lanes did (fixtures/lane_refine_1203, pz8a3). Needs --n2-project-lane-inchannel and "
+        "--fleet-lanes",
+    )
+    ap.add_argument(
         "--n2-project-gpu",
         type=str,
         default="",
@@ -5711,6 +5721,14 @@ def main():
                     _stage["lane_inchannel_anchor"] = float(
                         args.n2_project_lane_inchannel_anchor
                     )
+                if args.n2_project_lane_protect:
+                    if not (args.n2_project_lane_inchannel and args.fleet_lanes):
+                        raise SystemExit(
+                            "--n2-project-lane-protect needs --n2-project-lane-inchannel and "
+                            "--fleet-lanes (it acts on the in-channel update; the sources arrive "
+                            "with set_lanes)"
+                        )
+                    _stage["lane_protect"] = True
                 _missing = sorted(
                     set(_stage["tracker_stations"])
                     - set(_st)
