@@ -93,7 +93,12 @@ common:
     # num_workers 2. The single-thread stage ran at 87-95% of its core and its stalls tripped the capture
     # (11-25 "stream is out of step"). Needs a binary with 14face496. The pair is a whole physical core
     # per NUMA node outside the runtime pools (15/47 and 19/51 read 0 % on cx27/43/44/51 on 10-24).
-    n2-project-cpus: "15+47,19+51"
+    # 12-04/05 night (KV): a third worker per GPU for the native-lane deflation (~1.5x the in-channel
+    # compute): cpu 11 on NUMA node 0 and cpu 29 on node 1, n2_subset_0/1's cores, 0-2 % on all seven
+    # projecting nodes (siblings 43 / 61 at 5-25 %). Not cpus 4-7, 20-23, 36-39, 52-55: the nodes' isolcpus,
+    # which the scheduler never balances a multi-cpu thread onto (cx43's cpu 52 sat at 0 % on 12-04 21:2xZ
+    # while proj_1's three threads shared 19/51 and overran the frame).
+    n2-project-cpus: "15+47+11,19+51+29"
     # The mean projector record (N2Accumulate out_proj_mean_buf, /tmp/gnss/projmean, ~18 GB/node/day): per 21 s bin and
     # projected channel, the lane projector averaged over the frames the accumulator took. Nodes with n2-project only.
     # Needs a binary with 93bc715f1 (builds/fleet-745aebb92-cu135); install at a node_up cycle only.
@@ -247,8 +252,12 @@ common:
     # in the complement of the full vectors of those measured before it (lane_inchannel_successive +
     # lane_inchannel_full_deflate: lanes cannot be drawn to a brighter neighbour; B3 and E6 clean deeper);
     # the bright sources the lane relay lists (protect_sources.py) kept as the carried lanes kept them.
+    # Native deflation (12-04/05 night, KV, after cx43's 21:20-23:07Z run): the native lanes' full vectors
+    # are taken out before the transfers step (L5 main 6.7 -> 4.0 x radiometer, E6 upper 12.5 -> 3.6, B3I
+    # 78 -> 44 against the halves step on cx43); ~1.5x the in-channel compute, hence the third worker above.
     n2-project-lane-inchannel: true
     n2-project-lane-inchannel-full-deflate: true
+    n2-project-lane-inchannel-native-deflate: true
     n2-project-lane-protect: true
     elem-dir-publish: all
     # A bright pass takes the other satellites' tracker lock, so their lanes stopped: in the
@@ -994,14 +1003,8 @@ nodes:
     # ~23 GB per node per armed minute. Nothing is written unless a gate is armed (no cron arms them).
     # 2026-12-04: cx43 carried the in-channel update and protection as canaries (12:47Z, 20:32Z); both are in
     # common since the fleet cycle of the 12-04/05 night.
-    # 2026-12-04 (KV): cx43 also deflates the native lanes as whole vectors before the transfers step
-    # (~1.5x the in-channel compute), so its projection stages get a third worker each: cpu 11 (core 11,
-    # 3 % / 8 % on 12-04; n2_subset_0's) on NUMA node 0 and cpu 29 (core 29, 1 % / 23 %; n2_subset_1's)
-    # on node 1. Not cpus 4-7, 20-23, 36-39, 52-55: the nodes' isolcpus, which the scheduler never
-    # balances a multi-cpu thread onto (cpu 52 sat idle at 0 % on 12-04 21:2xZ while proj_1's three
-    # threads shared cpus 19/51). The rest of the fleet follows if cx43's frame_ms holds.
-    cx43: {rows-capture: "0", lane-dump-period-s: 0.04, n2-project-lane-inchannel-native-deflate: true,
-           n2-project-cpus: "15+47+11,19+51+29"}
+    # cx43 ran the native deflation on three workers first (12-04 21:12Z, cores fixed 22:06Z); now common.
+    cx43: {rows-capture: "0", lane-dump-period-s: 0.04}
     cx44: {}
     # #190 canary, second attempt (the first, 10-20 12:16-12:27Z, relaunched every ~3 min: the
     # assembler slot was already at ~99% on the fleet binary at 96 elements, the elem
