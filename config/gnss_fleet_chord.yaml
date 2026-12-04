@@ -241,6 +241,15 @@ common:
     # basis and mean-projector records are version 2 and carry N. cx43 canary 17:32Z 12-01, then the fleet.
     n2-project-noise-model: true
     n2-project-lanes-max: 72
+    # The in-channel lane update (KV 2026-12-04: the whole fleet, after the cx43 canaries of 12:47Z and
+    # 20:32Z; fixtures/lane_refine_1203): each transferred lane measured again in its own channel from the
+    # cross-hand products of V - N where detected (z > 8, anchored at 3 noise edges), strongest first, each
+    # in the complement of the full vectors of those measured before it (lane_inchannel_successive +
+    # lane_inchannel_full_deflate: lanes cannot be drawn to a brighter neighbour; B3 and E6 clean deeper);
+    # the bright sources the lane relay lists (protect_sources.py) kept as the carried lanes kept them.
+    n2-project-lane-inchannel: true
+    n2-project-lane-inchannel-full-deflate: true
+    n2-project-lane-protect: true
     elem-dir-publish: all
     # A bright pass takes the other satellites' tracker lock, so their lanes stopped: in the
     # 10-30/31 recv1 files the exactly-nulled directions fell from ~20 to 2-3 at G13 (0.03 deg)
@@ -983,12 +992,9 @@ nodes:
     # 2026-12-03 (KV: in-channel lane tests): cx43 dumps EVERY frame (41.9 ms) while its lanedump gates are
     # armed, for the LEO lag and every-frame cadence tests (fixtures/lane_refine_1203); ~8 MB per GPU per frame,
     # ~23 GB per node per armed minute. Nothing is written unless a gate is armed (no cron arms them).
-    # 2026-12-04 (KV): cx43 canary of the in-channel lane update: transfers measured in their own channel where
-    # z > 8, anchored at 3 noise edges (GnssN2Project lane_inchannel; off on every other node).
-    # 2026-12-04 (KV, via coord): + source protection on top of it: the in-channel update keeps the bright sources
-    # the lane relay lists (protect_sources.py: Sun, Moon, Tau A, IC 443, 3C 409 above 6.7 Jy apparent) as the
-    # carried lanes did (GnssN2Project lane_protect; fixtures/lane_refine_1203 taua_nodeprot).
-    cx43: {rows-capture: "0", lane-dump-period-s: 0.04, n2-project-lane-inchannel: true, n2-project-lane-protect: true}
+    # 2026-12-04: cx43 carried the in-channel update and protection as canaries (12:47Z, 20:32Z); both are in
+    # common since the fleet cycle of the 12-04/05 night.
+    cx43: {rows-capture: "0", lane-dump-period-s: 0.04}
     cx44: {}
     # #190 canary, second attempt (the first, 10-20 12:16-12:27Z, relaunched every ~3 min: the
     # assembler slot was already at ~99% on the fleet binary at 96 elements, the elem
