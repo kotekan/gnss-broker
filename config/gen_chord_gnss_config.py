@@ -18,7 +18,7 @@ telemetry-gather and beam-cube-archiver instances instead of a node config.
 The production science pipeline (correlator, RFI, eigen) runs unchanged beside the GNSS
 branch. Its bufferSend legs are dropped unless --n2-send, which keeps the N2 legs and the
 bad-feed-mask legs and stamps their endpoint (default 10.222.0.51); --n2-send-legs picks which
-N2 legs.
+N2 legs. The baseband legs are always kept, unchanged.
 
     --rest-port N   A node config defaults to runtime.rest_port from the node table
                     (12048): our kotekan replaces production's on these nodes, and
@@ -4084,7 +4084,7 @@ def main():
         "--n2-send-legs picks which) and its bad-feed mask legs (--n2-send-port-mask), "
         "and stamps --n2-send-ip and the ports into each leg rather than inheriting the "
         "base's, so the destination can be read in the generated file. Without this "
-        "flag every bufferSend leg of the base is dropped. drop_frames defaults to true, "
+        "flag every bufferSend leg of the base but the baseband legs is dropped. drop_frames defaults to true, "
         "so a slow or absent receiver loses frames instead of backpressuring the GPU "
         "chain. The default endpoint is the receiver the stock nodes send to, so the "
         "frames land in shared science storage beside theirs: turn it on deliberately.",
@@ -5525,6 +5525,10 @@ def main():
                     "%s(%s -> %s:%d)"
                     % (key, leg.get("buf"), leg["server_ip"], leg["server_port"])
                 )
+            continue
+        if key.startswith("buffer_send_baseband"):
+            # The triggered baseband dumps go to the baseband receiver as on a stock node; the
+            # leg sends only when a dump is triggered.
             continue
         if key.startswith("buffer_send"):
             del out[key]
