@@ -983,7 +983,9 @@ nodes:
     # 2026-12-03 (KV: in-channel lane tests): cx43 dumps EVERY frame (41.9 ms) while its lanedump gates are
     # armed, for the LEO lag and every-frame cadence tests (fixtures/lane_refine_1203); ~8 MB per GPU per frame,
     # ~23 GB per node per armed minute. Nothing is written unless a gate is armed (no cron arms them).
-    cx43: {rows-capture: "0", lane-dump-period-s: 0.04}
+    # 2026-12-04 (KV): cx43 canary of the in-channel lane update: transfers measured in their own channel where
+    # z > 8, anchored at 3 noise edges (GnssN2Project lane_inchannel; off on every other node).
+    cx43: {rows-capture: "0", lane-dump-period-s: 0.04, n2-project-lane-inchannel: true}
     cx44: {}
     # #190 canary, second attempt (the first, 10-20 12:16-12:27Z, relaunched every ~3 min: the
     # assembler slot was already at ~99% on the fleet binary at 96 elements, the elem
