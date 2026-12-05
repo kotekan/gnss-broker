@@ -307,11 +307,12 @@ class TestDcbSource(unittest.TestCase):
         for sig, code in (("gps_l1ca", "C1C"), ("gps_l5", "C5Q"), ("gps_l2c", "C2L")):
             v = self.m.signal_bias_s(tab, "G", 1, sig)
             self.assertAlmostEqual(v, datum - b[code], places=18, msg=sig)
-        e = {"C1C": 2.0e-9, "C5Q": -3.5e-9, "C7Q": 1.25e-9}
+        e = {"C1C": 2.0e-9, "C5Q": -3.5e-9, "C7Q": 1.25e-9, "C6C": -0.8e-9}
         tab = {
             ("E", 7): {
                 ("C1C", "C5Q"): e["C1C"] - e["C5Q"],
                 ("C1C", "C7Q"): e["C1C"] - e["C7Q"],
+                ("C1C", "C6C"): e["C1C"] - e["C6C"],
             }
         }
         for inav, g, x in ((False, g15, "C5Q"), (True, g17, "C7Q")):
@@ -320,6 +321,7 @@ class TestDcbSource(unittest.TestCase):
                 ("gal_e1c", "C1C"),
                 ("gal_e5a", "C5Q"),
                 ("gal_e5b", "C7Q"),
+                ("gal_e6", "C6C"),
             ):
                 v = self.m.signal_bias_s(tab, "E", 7, sig, gal_inav=inav)
                 self.assertAlmostEqual(v, datum - e[code], places=18, msg=(sig, inav))
@@ -345,6 +347,21 @@ class TestDcbSource(unittest.TestCase):
         self.assertAlmostEqual(
             group_delay_s(c, "bds_b1i", self.tab), +10 * NS, places=18
         )
+
+    def test_galileo_e6_pairs(self):
+        """E6 takes the product's C1C-C6C, or C1X-C6X when that is all it has, and keeps the
+        broadcast term (none for E6) for a satellite with neither."""
+        e = dict(sys="E", prn=7, tgd=0.0, iodc=0.0, l2_codes=0)
+        d15, d16 = -4e-9, 1.5e-9
+        want = d15 / (GAMMA_E1E5A - 1.0) + d16
+        for pair in (("C1C", "C6C"), ("C1X", "C6X")):
+            tab = {("E", 7): {("C1C", "C5Q"): d15, pair: d16}}
+            self.assertAlmostEqual(
+                group_delay_s(e, "gal_e6", tab), want, places=18, msg=pair
+            )
+        tab = {("E", 7): {("C1C", "C5Q"): d15}}
+        self.assertIsNone(self.m.signal_bias_s(tab, "E", 7, "gal_e6"))
+        self.assertEqual(group_delay_s(e, "gal_e6", tab), 0.0)
 
     def test_dcb_overrides_the_broadcast_term(self):
         e = dict(sys="C", prn=26, tgd=0.0, iodc=-4.3 * NS, l2_codes=0)

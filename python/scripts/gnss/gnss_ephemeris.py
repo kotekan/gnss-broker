@@ -785,7 +785,7 @@ def group_delay_s(e, signal, dcb=None):
     ICD identity t_E1 = t_IF_a - BGD_a = t_IF_b - BGD_b, so a record-type change does not step
     the satellite's clock by the BGD difference.
 
-    Returns 0.0 for a signal not handled below (Galileo E6 and GLONASS L2OC among them) and
+    Returns 0.0 for a signal not handled below (GLONASS L2OC, and Galileo E6 with no DCBs) and
     when the term is unavailable rather than guessing, notably BeiDou B2a and B1C, whose
     TGD_B2ap and TGD_B1Cp are in B-CNAV2 and B-CNAV1 and absent from RINEX 3 (which carries
     only TGD1 B1I/B3I and TGD2 B2I/B3I).
@@ -807,11 +807,11 @@ def group_delay_s(e, signal, dcb=None):
             )
         return 0.0
     # Measured DCBs (gnss_dcb.signal_bias_s) take precedence when loaded. They cover GPS L1 C/A,
-    # L5 and L2C, Galileo E1, E5a and E5b and BeiDou B1I, B2a and B2b (B2a's broadcast term is
-    # not in RINEX 3 at all) and return None otherwise, so a missing pair falls through to the
-    # broadcast term for that satellite alone. The product is zero-mean per constellation, so it
-    # carries the per-satellite spread and no constellation-common level; only the broadcast term
-    # has one.
+    # L5 and L2C, Galileo E1, E5a, E5b and E6 and BeiDou B1I, B2a and B2b (the broadcast terms of
+    # B2a and E6 are not in RINEX 3 at all) and return None otherwise, so a missing pair falls
+    # through to the broadcast term for that satellite alone. The product is zero-mean per
+    # constellation, so it carries the per-satellite spread and no constellation-common level;
+    # only the broadcast term has one.
     if dcb:
         try:
             import gnss_dcb as _dcbmod

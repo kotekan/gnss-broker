@@ -241,8 +241,8 @@ def signal_bias_s(dcb, sysc, prn, signal, gal_inav=False):
     """Seconds to add to the broadcast clock for `signal`, from measured DCBs; None if the
     needed pairs are absent (the caller falls back to the broadcast TGD/BGD).
 
-    Covers GPS L1 C/A, L5 and L2C, Galileo E1, E5a and E5b and BeiDou B1I, B2a and B2b; any
-    other signal returns None. Every case is (datum - our signal), the datum being the
+    Covers GPS L1 C/A, L5 and L2C, Galileo E1, E5a, E5b and E6 and BeiDou B1I, B2a and B2b;
+    any other signal returns None. Every case is (datum - our signal), the datum being the
     combination the broadcast clock is fitted to. With DSB(a,b) = b_a - b_b, the
     ionosphere-free identity behind GPS and Galileo:
         b_IF(1,2) - b_X = DSB(1,X) + DSB(1,2)/(gamma_12 - 1)
@@ -312,6 +312,17 @@ def signal_bias_s(dcb, sysc, prn, signal, gal_inav=False):
             d = d17 if gal_inav else d15
             g = GAMMA_E1E5B if gal_inav else GAMMA_E1E5A
             return None if d is None else d / (g - 1.0)
+        if "e6" in sig:
+            # E6 is in neither datum, so it is a cross-band case with y = E6:
+            #   datum - b_6  =  d1x / (g_x - 1) + d16
+            d16 = _dsb(tab, "C1C", "C6C")
+            if d16 is None:
+                d16 = _dsb(tab, "C1X", "C6X")
+            d = d17 if gal_inav else d15
+            g = GAMMA_E1E5B if gal_inav else GAMMA_E1E5A
+            if d is None or d16 is None:
+                return None
+            return d / (g - 1.0) + d16
         return None
     if sysc == "C":
         # datum = B3I (C6I). B2a is C5P (pilot), C5X or C5D; B2b is C7D or C7Z; B1I is C2I.
