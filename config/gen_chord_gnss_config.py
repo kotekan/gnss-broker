@@ -36,6 +36,7 @@ import math
 import os
 import re
 import shlex
+import socket
 import sys
 import textwrap
 import time
@@ -2152,6 +2153,131 @@ def gpu_rows_form(blocks, merged, injects, corr, outputs, out_buffers, pres, gpu
         }
 
 
+# The mirror row's chain id in the row tag: outside the chains table's ids (gnss_chain_table.py).
+MIRROR_CHAIN_ID = 1000
+MIRROR_N_PRN = 32  # gnssMirrorPack.hpp MIRROR_N_PRN: GPS PRN slots, two lanes each
+MIRROR_ROT_CHAN = (
+    8  # gnssGpuChain.hpp MAX_ROT_CHAN: a LANES_PROMPT row's channels at most
+)
+
+
+def mirror_form(blocks, merged, injects, corr, pres, gpu, args, node, cfg):
+    """--mirror-relay: the mirror row on this half's channels of --mirror-freq-ids, after the
+    chains' rows (gnss_rows' last, so the hosted injector's control span never covers it).
+    Its channels join the comb, its row the shared tiles and control arrays (every record
+    row's fg_total follows), and it gets cudaGnssMirrorInject (returned, for the commands
+    after the injectors) and GnssMirrorLanes (lib/stages/gnss/GnssMirrorLanes.hpp) on the
+    first record row's core. Returns (command, freq_ids), or (None, []) when no channel of
+    the band is on this GPU."""
+    lo, hi = args.mirror_freq_ids
+    off = cfg["nodes"][node]["gpu_offsets_mod16"][gpu]
+    pairs = gpu_pairs_for(
+        cfg, node, gpu, [f for f in range(lo, hi + 1) if f % 16 == off]
+    )
+    if not pairs:
+        return None, []
+    if len(pairs) > MIRROR_ROT_CHAN:
+        raise SystemExit(
+            f"gnss{gpu}: --mirror-freq-ids puts {len(pairs)} channels on this GPU; a mirror "
+            f"row carries at most {MIRROR_ROT_CHAN}"
+        )
+    fids, chans = [f for f, _ in pairs], [i for _, i in pairs]
+    rows = merged["gnss_rows"]
+    lanes = rows[0]["lanes"]
+    if lanes != 2 * MIRROR_N_PRN:
+        raise SystemExit(
+            f"gnss{gpu}: the rows gather {lanes} lanes per channel; the mirror row needs "
+            f"{2 * MIRROR_N_PRN} (--epl-from-prompt)"
+        )
+    base = 0
+    while any(
+        set(r["channels"]) & set(chans)
+        and r["lane_base"] < base + lanes
+        and base < r["lane_base"] + r["lanes"]
+        for r in rows
+    ):
+        base += LANE_STEP
+    if base + lanes > DUAL_SYNTH_LANES:
+        raise SystemExit(f"gnss{gpu}: no free synth lanes for the mirror row")
+    pre_g = f"gnss{gpu}_"
+    tiles_buf, ctl_buf = f"{pre_g}rows_tiles_buf", f"{pre_g}rows_ctl_buf"
+    fg = sum(len(r["channels"]) for r in rows)
+    ctl = sum(r["ctl_bytes"] for r in rows)
+    ctl_bytes = (
+        48
+        + 8 * 16
+        + prnctl_bytes() * 16 * MIRROR_N_PRN
+        + 8 * 4 * MIRROR_N_PRN * 16 * len(chans)
+    )
+    row = {
+        "name": f"{pre_g}gps_l2py",
+        "chain": "gps_l2py",
+        "chain_id": MIRROR_CHAIN_ID,
+        "row": len(rows),
+        "channels": chans,
+        "lane_base": base,
+        "lanes": lanes,
+        "fg_offset": fg,
+        "ctl_offset": ctl,
+        "ctl_bytes": ctl_bytes,
+        "n_prn": MIRROR_N_PRN,
+    }
+    rows.append(row)
+    per_chan = blocks[tiles_buf]["frame_size"] // fg
+    blocks[tiles_buf]["frame_size"] = per_chan * (fg + len(chans))
+    blocks[ctl_buf]["frame_size"] = ctl + ctl_bytes
+    for b in blocks.values():
+        if isinstance(b, dict) and b.get("tiles_buf") == tiles_buf and "fg_total" in b:
+            b["fg_total"] = fg + len(chans)
+    comb = sorted(set(corr["gnss_local_channels"]) | set(chans))
+    corr["gnss_local_channels"] = comb
+    for inj in injects:
+        inj["gnss_synth_channels"] = comb
+    first_asm = blocks[f"{pres[0]['pre']}n2assemble"]
+    cmd = {
+        "name": "cudaGnssMirrorInject",
+        "gnss_row": row,
+        "gnss_synth_name": injects[0]["gnss_synth_name"],
+        "synth_lane_pitch": injects[0]["synth_lane_pitch"],
+        "gnss_synth_channels": comb,
+        "gnss_rows_ctl_name": merged["gnss_rows_ctl_name"],
+        "channel_ids": fids,
+        "hops_per_record": HOPS_PER_RECORD,
+        "fft_length": int(cfg["fengine"]["fft_length"]),
+    }
+    for k in (
+        "buffer_depth",
+        "num_times",
+        "num_elements",
+        "num_local_freq",
+        "voltage_name",
+    ):
+        if k in injects[0]:
+            cmd[k] = injects[0][k]
+    blocks[f"{pre_g}gps_l2py_lanes"] = {
+        "kotekan_stage": "GnssMirrorLanes",
+        "tiles_buf": tiles_buf,
+        "ctl_buf": ctl_buf,
+        "gnss_row": row,
+        "fg_total": fg + len(chans),
+        "num_elements": 128,
+        "num_live_elements": first_asm["n_elements"],
+        "hops_per_record": HOPS_PER_RECORD,
+        "fft_len": int(cfg["fengine"]["fft_length"]),
+        "channel_ids": fids,
+        "elem_positions_enu": first_asm["elem_positions_enu"],
+        "elem_steer_sign": first_asm["elem_steer_sign"],
+        "reference_element": first_asm["reference_element"],
+        "cpu_affinity": first_asm["cpu_affinity"],
+    }
+    print(
+        f"  gpu{gpu}: mirror row on {len(chans)} channels ({fids[0]}..{fids[-1]}), lanes "
+        f"[{base}, {base + lanes}), comb {len(comb)} channels",
+        file=sys.stderr,
+    )
+    return cmd, fids
+
+
 def rows_capture_gpus(args):
     """The GPU halves --rows-capture names: [] without the flag."""
     v = getattr(args, "rows_capture", None)
@@ -2813,8 +2939,13 @@ def merge_n2dual_gpu(blocks, cfg, args, node, gpu, chains, spds):
         )
 
     corr["gnss_gathers"] = names
+    mirror_cmd = None
     if args.gpu_rows:
         gpu_rows_form(blocks, merged, injects, corr, outputs, out_buffers, pres, gpu)
+        if args.mirror_relay:
+            mirror_cmd, _ = mirror_form(
+                blocks, merged, injects, corr, pres, gpu, args, node, cfg
+            )
         if gpu in rows_capture_gpus(args):
             rows_capture_form(
                 blocks,
@@ -2827,6 +2958,8 @@ def merge_n2dual_gpu(blocks, cfg, args, node, gpu, chains, spds):
             )
     if args.inject_host:
         inject_host_form(injects, gpu)
+    if mirror_cmd is not None:
+        injects.append(mirror_cmd)
     if args.record_host:
         record_host_form(blocks, pres, gpu)
     if args.combine_host:
@@ -4155,6 +4288,34 @@ def main():
         help="frames of slack between the gate and each writer (default 8)",
     )
     ap.add_argument(
+        "--mirror-relay",
+        default=None,
+        metavar="HOST",
+        help="with --gpu-rows: the mirror row, GPS L2 P(Y) lanes from the independent "
+        "receiver's mirror stream (scripts/gnss/site/mirror_relay.py at HOST, an IPv4 address): "
+        "a GnssMirrorRecv per node, and per GPU half with channels of --mirror-freq-ids a "
+        "cudaGnssMirrorInject and a GnssMirrorLanes, its channels on the comb.",
+    )
+    ap.add_argument(
+        "--mirror-freq-ids",
+        default="6233:6338",
+        metavar="LO:HI",
+        help="the mirror row's freq_ids, inclusive (6233:6338: GPS L2 P(Y)'s main lobe, "
+        "1227.6 +- 10.23 MHz)",
+    )
+    ap.add_argument(
+        "--mirror-tau-ns",
+        type=int,
+        default=14820,
+        help="the array's receiver clock, ns (the broker's PVT; 14820 on 2026-12-04)",
+    )
+    ap.add_argument(
+        "--mirror-ports",
+        default="12092,12093",
+        metavar="MIRR,MPHS",
+        help="the relay's node ports (12092,12093)",
+    )
+    ap.add_argument(
         "--rows-capture",
         nargs="?",
         const="0,1",
@@ -5141,6 +5302,27 @@ def main():
             "--half-rec-buf requires --record-host, --combine-host and --telem-pack-host: the "
             "record buffer's writers and readers are the rows of those hosts"
         )
+    if args.mirror_relay:
+        if not args.gpu_rows:
+            raise SystemExit(
+                "--mirror-relay requires --gpu-rows: the mirror row is a row of the half's "
+                "tiles and control-block arrays"
+            )
+        try:
+            socket.inet_aton(args.mirror_relay)
+            _lo, _hi = (int(x) for x in args.mirror_freq_ids.split(":"))
+            _mp = [int(x) for x in args.mirror_ports.split(",")]
+        except (OSError, ValueError):
+            raise SystemExit(
+                "--mirror-relay an IPv4 address, --mirror-freq-ids LO:HI, --mirror-ports "
+                "MIRR,MPHS (%r, %r, %r)"
+                % (args.mirror_relay, args.mirror_freq_ids, args.mirror_ports)
+            )
+        if _hi < _lo or len(_mp) != 2:
+            raise SystemExit(
+                "--mirror-freq-ids LO:HI with LO <= HI, --mirror-ports MIRR,MPHS"
+            )
+        args.mirror_freq_ids = (_lo, _hi)
     if args.gpu_rows and args.vis_capture:
         raise SystemExit(
             "--gpu-rows refuses --vis-capture: its gate and reader take a chain's own control "
@@ -5995,6 +6177,27 @@ def main():
             out.get("samples_per_data_set", 8192),
         )
         out.update(blocks)
+    if args.mirror_relay:
+        _mfids = sorted(
+            f
+            for g in (0, 1)
+            for f in out.get("gnss%d_gps_l2py_lanes" % g, {}).get("channel_ids", [])
+        )
+        if _mfids:
+            _mport, _pport = (int(x) for x in args.mirror_ports.split(","))
+            out["gnss_mirror_recv"] = {
+                "kotekan_stage": "GnssMirrorRecv",
+                "relay_host": args.mirror_relay,
+                "mirr_port": _mport,
+                "mphs_port": _pport,
+                "freq_ids": _mfids,
+                "tau_ns": args.mirror_tau_ns,
+                "cpu_affinity": (
+                    out["gnss0_gps_l2py_lanes"]["cpu_affinity"]
+                    if "gnss0_gps_l2py_lanes" in out
+                    else out["gnss1_gps_l2py_lanes"]["cpu_affinity"]
+                ),
+            }
     # --lane-serve: the named chains' channels on each GPU, from its records block (built
     # after the projection stages), less the ones the stage projects.
     for _gpu in (0, 1):

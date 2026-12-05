@@ -1118,6 +1118,131 @@ def test_rows_capture_needs_gpu_rows():
     check(not fake.urls, "the refusals probe nothing")
 
 
+def test_mirror_form():
+    """--mirror-relay appends, on each GPU half, the mirror row (GPS PRN slots on 64 lanes) on
+    its channels of 6233-6338 after the chains' rows, puts them on the comb, grows the shared
+    tiles and control arrays and every record row's fg_total, runs cudaGnssMirrorInject after
+    the hosted injector and before the correlator, and adds GnssMirrorLanes per half and one
+    GnssMirrorRecv over both halves' channels; nothing else changes. Refused without
+    --gpu-rows."""
+    if kotekan_src.SRC is None:
+        print("  [SKIP] node config: no kotekan tree to render the base from")
+        return
+    hosts = [
+        "--fold-epl",
+        "--gpu-rows",
+        "--inject-host",
+        "--record-host",
+        "--epl-from-prompt",
+    ]
+    mirror = ["--mirror-relay", "10.1.2.3"]
+    exc, plain = _lane_transfer_node(flags=hosts)
+    exc_m, mir = _lane_transfer_node(flags=hosts + mirror)
+    check(
+        exc is None and exc_m is None,
+        "the node configs generate (%s, %s)" % (exc, exc_m),
+    )
+    if None in (plain, mir):
+        return
+    added = sorted(set(mir) - set(plain))
+    check(
+        added == ["gnss0_gps_l2py_lanes", "gnss1_gps_l2py_lanes", "gnss_mirror_recv"],
+        "three blocks are added (%s)" % (added,),
+    )
+    changed = sorted(k for k in plain if mir[k] != plain[k])
+    want = sorted(
+        "gnss%d_%s" % (g_, k)
+        for g_ in (0, 1)
+        for k in ("n2dual", "rows_tiles_buf", "rows_ctl_buf", "records")
+    )
+    check(
+        changed == want,
+        "only the halves' process, arrays and record hosts change (%s)" % changed,
+    )
+    fids_all = []
+    for gpu in (0, 1):
+        proc = mir["gnss%d_n2dual" % gpu]
+        rows = proc["gnss_rows"]
+        r = rows[-1]
+        lanes = mir["gnss%d_gps_l2py_lanes" % gpu]
+        fids = lanes["channel_ids"]
+        fids_all += fids
+        check(
+            r["name"] == "gnss%d_gps_l2py" % gpu
+            and r["chain_id"] == g.MIRROR_CHAIN_ID
+            and (r["n_prn"], r["lanes"]) == (32, 64)
+            and rows[:-1] == plain["gnss%d_n2dual" % gpu]["gnss_rows"]
+            and 1 <= len(r["channels"]) <= 8
+            and all(6233 <= f <= 6338 for f in fids)
+            and len(fids) == len(r["channels"]),
+            "gpu%d: the mirror row is the last, after the chains' unchanged rows (%s)"
+            % (gpu, r),
+        )
+        cmds = [c["name"] for c in proc["commands"]]
+        i = cmds.index("cudaGnssMirrorInject")
+        check(
+            cmds[i - 1] == "cudaGnssInject" and cmds[i + 1] == "cudaCorrelatorDual",
+            "gpu%d: the mirror injector runs after the hosted injector, before the "
+            "correlator (%s)" % (gpu, cmds),
+        )
+        inj = next(c for c in proc["commands"] if c["name"] == "cudaGnssInject")
+        corr = next(c for c in proc["commands"] if c["name"] == "cudaCorrelatorDual")
+        mcmd = proc["commands"][i]
+        comb = corr["gnss_local_channels"]
+        check(
+            set(r["channels"]) <= set(comb)
+            and comb == inj["gnss_synth_channels"] == mcmd["gnss_synth_channels"]
+            and comb
+            == sorted(
+                set(plain["gnss%d_n2dual" % gpu]["commands"][0]["gnss_synth_channels"])
+                | set(r["channels"])
+            ),
+            "gpu%d: its channels join the comb, one comb for every command" % gpu,
+        )
+        fg = sum(len(x["channels"]) for x in rows)
+        check(
+            mir["gnss%d_rows_ctl_buf" % gpu]["frame_size"]
+            == sum(x["ctl_bytes"] for x in rows)
+            and mir["gnss%d_rows_tiles_buf" % gpu]["frame_size"]
+            * (fg - len(r["channels"]))
+            == plain["gnss%d_rows_tiles_buf" % gpu]["frame_size"] * fg
+            and lanes["fg_total"] == fg
+            and all(
+                row_["fg_total"] == fg
+                for row_ in mir["gnss%d_records" % gpu].get("chains", {}).values()
+                if "fg_total" in row_
+            )
+            + (mir["gnss%d_records" % gpu].get("fg_total", fg) == fg),
+            "gpu%d: the arrays and every record row's fg_total take the row" % gpu,
+        )
+        check(
+            mcmd["gnss_row"] == r == lanes["gnss_row"]
+            and mcmd["channel_ids"] == fids
+            and lanes["tiles_buf"] == "gnss%d_rows_tiles_buf" % gpu
+            and lanes["ctl_buf"] == "gnss%d_rows_ctl_buf" % gpu,
+            "gpu%d: the injector and the lanes stage read the same row" % gpu,
+        )
+    recv = mir["gnss_mirror_recv"]
+    check(
+        recv["kotekan_stage"] == "GnssMirrorRecv"
+        and recv["relay_host"] == "10.1.2.3"
+        and recv["freq_ids"] == sorted(fids_all)
+        and (recv["mirr_port"], recv["mphs_port"], recv["tau_ns"])
+        == (12092, 12093, 14820),
+        "one receiver over both halves' channels (%s)" % (recv,),
+    )
+    exc_r, _ = _lane_transfer_node(flags=mirror)
+    check(
+        exc_r is not None and "--gpu-rows" in exc_r,
+        "--mirror-relay alone is refused naming --gpu-rows (%r)" % (exc_r,),
+    )
+    exc_l, _ = _lane_transfer_node(flags=hosts[:-1] + mirror)
+    check(
+        exc_l is not None and "64" in exc_l,
+        "and on rows of four lanes per slot (%r)" % (exc_l,),
+    )
+
+
 def test_rows_capture_form():
     """--rows-capture 0 adds, to GPU 0 alone, one gate over the half's shared tiles and
     control-block arrays (clock: the first control block's seq0), a staging buffer of each
