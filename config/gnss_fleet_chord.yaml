@@ -292,9 +292,11 @@ common:
     # channel the whitened top-eigenvector beam over the 128 inputs, written only while the
     # pass scheduler (scripts/gnss/beam_dump_sched.py) arms the gnss<g>_beamdump_gate around
     # a DIGUI pass. The channels cover both lobes: 1202 (E5b/L3 neighbourhood) and B3
-    # (1258-1284); each GPU keeps its own mod-16 share, so a stitchable band needs the whole
-    # fleet. ~16 GB fleet-wide per 80 s pass under <record_dir>/beamdump on each node.
-    beam-dump-freq-ids: "6122-6185,6395-6594"
+    # (1258-1284), and the main lobe of the 1176.45 MHz, 2.046 Mcps signal of CentiSpace-1
+    # Group 05 (6013-6034, code unknown; its passes come in by --extra-elements); each GPU
+    # keeps its own mod-16 share, so a stitchable band needs the whole fleet. ~17 GB
+    # fleet-wide per 80 s pass under <record_dir>/beamdump on each node.
+    beam-dump-freq-ids: "6013-6034,6122-6185,6395-6594"
     # The eigen beam (the covariance and power iterations, ~3.7 ms of each frame per GPU)
     # is formed only for the frames a gate passes: off | gated | always.
     beam-dump-eig-mode: gated
