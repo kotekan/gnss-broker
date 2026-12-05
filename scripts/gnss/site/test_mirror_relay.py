@@ -138,6 +138,27 @@ class Relay(unittest.TestCase):
         snd.close()
         n1.close()
 
+    def test_new_sender_replaces_the_old(self):
+        n1 = self.node()
+        self.wait_nodes(1)
+        port = int(self.a.listen_mirr.rsplit(":", 1)[1])
+        old = socket.create_connection(("127.0.0.1", port))
+        old.sendall(R.mirr_bytes(10**18, 6180, 2, 5, 0))
+        got = R.read_record(n1, R.MIRR_MAGIC)
+        self.assertEqual(struct.unpack_from("<I", got, 12)[0], 0)
+        new = socket.create_connection(("127.0.0.1", port))
+        time.sleep(0.2)
+        # the old sender's later records are not relayed: its connection is shut
+        try:
+            old.sendall(R.mirr_bytes(10**18, 6180, 2, 5, 99))
+        except OSError:
+            pass
+        new.sendall(R.mirr_bytes(10**18, 6180, 2, 5, 1))
+        got = R.read_record(n1, R.MIRR_MAGIC)
+        self.assertEqual(struct.unpack_from("<I", got, 12)[0], 1)
+        for c in (old, new, n1):
+            c.close()
+
     def test_bad_magic_closes_the_sender(self):
         snd = socket.create_connection(
             ("127.0.0.1", int(self.a.listen_mirr.rsplit(":", 1)[1]))
