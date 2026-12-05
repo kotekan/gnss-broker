@@ -100,6 +100,7 @@ def windows(a, t0, t1):
             print("extra elements %s: missing, skipped" % path)
             continue
         args.elements = path
+        args.name_filter = ""  # an extra file is read whole
         _, more, _, _, _ = gp.compute(args, t0, t1)
         for p in more:
             p["pad"] = a.extra_pad_s
