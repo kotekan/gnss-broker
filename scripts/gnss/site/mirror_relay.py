@@ -172,7 +172,13 @@ class Stream:
             with self.lock:
                 old, self.sender = self.sender, conn
             if old is not None:
-                old.close()  # a new sender replaces the old
+                # A new sender replaces the old; shutdown wakes its reader's recv, which a
+                # close from this thread does not.
+                try:
+                    old.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                old.close()
             log("%s: sender %s:%d connected" % (self.name, peer[0], peer[1]))
             threading.Thread(target=self.read_sender, args=(conn,), daemon=True).start()
 
