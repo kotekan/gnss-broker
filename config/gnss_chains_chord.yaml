@@ -717,7 +717,7 @@ chains:
   # (cs-table below, guowang's job), not BRDC. Model-primary with no detectors. Up ~7 h a day
   # with passes of a few minutes, and bright: 670-920 % of the system noise on cx19 at 1.7-4.1
   # deg from boresight, 1-3 % in the far sidelobes. Every satellite the table holds is armed
-  # (12 codes into 14 slots), not only those near the boresight, so the projection gets their
+  # (12 codes and 4 probes, 16 slots), not only those near the boresight, so the projection gets their
   # lanes wherever they are. The probes are codes no satellite here sends (PRNs 1-4).
     cs_1176:
         signal: cs_1176

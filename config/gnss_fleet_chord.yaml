@@ -984,14 +984,14 @@ chains:
     # family, two per satellite at one code phase, in quadrature, within ~1 dB, no data seen (the
     # gx10, 2026-12-06); each code is a pilot slot of its own, PRN = G2 shift + 1. Main lobe
     # 1174.40-1178.50 MHz, 6013-6034, inside the L5 projection. Pairs: 69583 53/1368, 69588
-    # 239/1696, 69584 456/1965, 69636 462/1524, 69587 1437/226; 69582's to come (the broker arms
-    # it live from the table: slot 4 and the spare probes hold room). PRNs 1-4 (shifts 0-3) are
-    # codes no satellite here sends: the dark probes. Seeded from a TLE table with the code epoch
+    # 239/1696, 69584 456/1965, 69636 462/1524, 69587 1437/226, 69582 25/1365 (the leader, found
+    # 12-06 04:0xZ). PRNs 1-4 (shifts 0-3) are codes no satellite here sends: the dark probes,
+    # four so that presence keeps its three while one is reassigned. Seeded from a TLE table with the code epoch
     # in clk_s, as gw_1202. DLL spacing as B1I's: the fleet covers the whole main lobe.
     - id: 23
       key: cs_1176
       descriptor: CS_1176
-      prns: 53,1368,239,1696,456,1965,462,1524,1437,226,1,2,3,4
+      prns: 53,1368,239,1696,456,1965,462,1524,1437,226,25,1365,1,2,3,4
       dll-spacing-chips: 0.5
       telem-rows: 16
       proj-sys: G
