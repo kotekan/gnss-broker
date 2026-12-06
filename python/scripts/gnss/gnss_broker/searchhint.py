@@ -13,7 +13,7 @@ so the error sustains itself. See `clockbias.py`.
 """
 
 from gnss_broker.transport import _post, _log, _log_rl, axis_now, now_utc_s
-from gnss_broker.clockhealth import dr_solve_healthy
+from gnss_broker.clockhealth import dr_solve_healthy, nh_joint_settled
 from gnss_broker.deadreckon import dr_owns_unhinted
 
 # A PRN no orbit source predicts (ctx.unpredicted) is searched over the whole MEO Doppler range
@@ -149,6 +149,29 @@ def stage_narrow_search(ctx):
                         "from these detections",
                         every_s=120.0,
                     )
+                # Nor while the NH joint fit (--nh-joint apply), the same offset as a time, is
+                # not settled (clockhealth.nh_joint_settled): the satellites dispute the overlay
+                # period, or it moved within nh_joint_settle_s. An offset learned then narrows
+                # the search onto alignments that exclude the true one, and what the search
+                # finds there confirms it. The offset in force is dropped too, with its
+                # samples, so the search widens (its hints lapse after hint_ttl_s) and the
+                # next offset is learned from unhinted detections.
+                _nhj_on = getattr(ctx.args, "nh_joint", "off") == "apply"
+                if _nhj_on and not nh_joint_settled(
+                    getattr(ctx, "cpt", None),
+                    getattr(getattr(ctx, "drp", None), "now_w", None),
+                    getattr(ctx.args, "nh_joint_settle_s", 60.0),
+                ):
+                    _learn = False
+                    del ctx.nho.off_hist[:]
+                    if ctx.nho.offset[0] is not None:
+                        _log(
+                            "nh hint DROPPED: the NH joint fit is not settled (the "
+                            "satellites dispute the overlay period, or it moved) -- "
+                            "offset %d dropped so the search scans every alignment"
+                            % ctx.nho.offset[0]
+                        )
+                        ctx.nho.offset[0] = None
                 for _p, (_nh, _rh) in ctx.nho.seen.items() if _learn else ():
                     if (
                         _p not in ctx.pred

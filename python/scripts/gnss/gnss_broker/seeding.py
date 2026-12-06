@@ -31,7 +31,7 @@ import statistics
 from gnss_broker.signals import prn_carrier_hz
 from gnss_broker.sky import C_LIGHT
 from gnss_broker.transport import _log, _log_rl, axis_now
-from gnss_broker.clockhealth import dr_solve_healthy
+from gnss_broker.clockhealth import dr_solve_healthy, nh_joint_settled
 from gnss_broker.deadreckon import _in_transit_cone
 from gnss_broker.seed import Seed
 from gnss_broker.fits import (
@@ -153,12 +153,17 @@ def _nh_joint_consensus(ctx, now):
         ),
         every_s=60.0,
     )
-    if len(inl) >= a.nh_joint_min_prns and w_in >= 0.6 * w_tot:
+    if not (len(inl) >= a.nh_joint_min_prns and w_in >= 0.6 * w_tot):
+        # The standing votes dispute the offset: whatever was resolved is not settled.
+        ctx.cpt.nh_ok_since = None
+    else:
         prev = ctx.cpt.nh_common
         moved = (
             prev is None
             or abs(((dstar - prev[0] + LLc / 2) % LLc) - LLc / 2) > 0.5 * ctx.code_len
         )
+        if moved or ctx.cpt.nh_ok_since is None:
+            ctx.cpt.nh_ok_since = now
         if moved:
             _log(
                 "NH-JOINT: common overlay offset %s %+.1f chips (%.3f ms) from %d sats%s"
@@ -175,10 +180,27 @@ def _nh_joint_consensus(ctx, now):
         # code period is longer than its donor's window (gps_l2c's 20 ms against gps_l5's 1 ms)
         # needs it to bootstrap from the donor's clock. Published only while this chain's search
         # solve is established (dr_solve_healthy not False): votes from noise detections can walk
-        # the record, and a consumer cannot tell a walked record from a measured one. The last
-        # published record stands; consumers bound its age.
+        # the record, and a consumer cannot tell a walked record from a measured one. And only
+        # once settled (nh_joint_settled): for minutes after a node cycle the search's overlay
+        # alignments disagree and the offset moves by whole periods every few seconds (12-06
+        # 14:09-14:26Z: 2, 6 and 18 ms), and a chain that bootstraps on one of those takes a
+        # wrong period. The last published record stands; consumers bound its age.
         if getattr(ctx, "rx", None) is not None:
-            if dr_solve_healthy(getattr(ctx, "dr_state", None), now) is not False:
+            if not nh_joint_settled(
+                ctx.cpt, now, getattr(a, "nh_joint_settle_s", 60.0)
+            ):
+                _log_rl(
+                    "nhjoint-unsettled",
+                    "NH-JOINT: clock-mod-epoch record NOT published -- the offset has stood "
+                    "for %.0f s of the %.0f s it must (nh_joint_settle_s) without a move or a "
+                    "disputed cycle; consumers keep the last published one"
+                    % (
+                        now - ctx.cpt.nh_ok_since,
+                        getattr(a, "nh_joint_settle_s", 60.0),
+                    ),
+                    every_s=60.0,
+                )
+            elif dr_solve_healthy(getattr(ctx, "dr_state", None), now) is not False:
                 ctx.rx.contribute_clock_mod_epoch(
                     ctx.chain_id,
                     dstar / a.chip_rate_hz,

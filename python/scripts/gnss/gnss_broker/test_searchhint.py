@@ -151,8 +151,44 @@ def test_warm_search():
         searchhint._post = saved
 
 
+def test_nh_joint_gate():
+    """With --nh-joint apply the offset is learned only while the NH joint fit is settled
+    (clockhealth.nh_joint_settled), and an offset in force is dropped when it is not: learned
+    from disputed alignments it narrows the search onto them (12-06: the hint walked from 10
+    to 16 over 15 minutes after a restart on freshly cycled nodes)."""
+    print("\nthe NH hint under the NH joint fit")
+    ctx = make_ctx()
+    ctx.args.nh_joint = "apply"
+    ctx.args.nh_joint_settle_s = 60.0
+    ctx.cpt = _Obj(nh_common=None, nh_ok_since=None)
+    ctx.drp = _Obj(now_w=U0 + 10.0)
+    cycle(ctx, 10.0, True, 10.0)
+    check(ctx.nho.offset[0] is None, "no consensus yet: nothing learned")
+    ctx.cpt.nh_common, ctx.cpt.nh_ok_since = (208.0, U0 + 12.0, 5, 1.0), U0 + 12.0
+    ctx.drp.now_w = U0 + 40.0
+    cycle(ctx, 40.0, True, 40.0)
+    check(ctx.nho.offset[0] is None, "resolved 28 s ago: not yet")
+    ctx.drp.now_w = U0 + 80.0
+    cycle(ctx, 80.0, True, 80.0)
+    off = ctx.nho.offset[0]
+    check(off is not None, "settled: the offset is learned (%s)" % off)
+    ctx.cpt.nh_ok_since = None  # the satellites dispute the period
+    ctx.drp.now_w = U0 + 90.0
+    lines = cycle(ctx, 90.0, True, 90.0)
+    check(
+        ctx.nho.offset[0] is None
+        and not ctx.nho.off_hist
+        and any("nh hint DROPPED" in m for m in lines),
+        "disputed: the offset and its samples are dropped, and the log says so",
+    )
+    ctx.args.nh_joint = "off"
+    cycle(ctx, 100.0, True, 100.0)
+    check(ctx.nho.offset[0] is not None, "a chain without the joint fit learns as before")
+
+
 def main():
     test_warm_search()
+    test_nh_joint_gate()
     print("\nthe NH hint's sample ages")
 
     # 1. A detection at t=10 s, the solve not established until t=300 s: learned at 300 s,

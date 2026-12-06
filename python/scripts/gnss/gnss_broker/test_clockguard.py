@@ -599,6 +599,85 @@ def test_crossband_bound_is_a_time():
         )
 
 
+def _donor_ms(rx, t, clk_ref, ms_off, mod_t=None):
+    """gps_l5 at t with its clock right mod 1 ms and the NH joint fit's record ms_off whole
+    milliseconds from it (stamped mod_t, default t)."""
+    rx.contribute_dr_clock(
+        "gps_l5", "1176.45MHz", clk_ref % L5_LEN, 0.0, t, L5_LEN, chip_rate_hz=L5_RATE
+    )
+    rx.contribute_clock_mod_epoch(
+        "gps_l5",
+        ((clk_ref + ms_off * L5_LEN) / L5_RATE) % 0.02,
+        0.02,
+        6,
+        t if mod_t is None else mod_t,
+    )
+
+
+def test_lockless_chain_follows_whole_period_step():
+    """12-06 14:08Z: after a restart on freshly cycled nodes the clock-mod record was 2 ms
+    off when the chains with codes longer than 1 ms bootstrapped; when it came right they
+    refused the 2 ms step as beyond the bound, 33 times each, and locked nothing for 23 min.
+    A chain with no lock takes a step of whole donor periods; one with a lock refuses it."""
+    print("cross-band bootstrap: a whole-period step on a chain with and without a lock")
+    _capture()
+    r = L2C_RATE / L5_RATE
+
+    def boot(fleet, probes=()):
+        rx = Receiver(log=lambda m: None)
+        c = _consumer(rx, "gps_l2c", L2C_RATE, L2C_LEN, "other")
+        c.dllp, c.probe_set = NS(fleet=fleet), set(probes)
+        _donor_ms(rx, 100.0, TRUE_CLK, 2)
+        _adopt(c, 100.5)
+        return rx, c
+
+    wrong = ((TRUE_CLK + 2 * L5_LEN) * r) % L2C_LEN
+    right = (TRUE_CLK * r) % L2C_LEN
+    rx, c = boot({7: {"present": False}})
+    check(
+        abs(c.dr_state["clk"] - wrong) < 1e-6,
+        "bootstrapped from the prime on a record 2 ms off (%.3f chips)" % c.dr_state["clk"],
+    )
+    n = len(LOGS)
+    _donor_ms(rx, 130.0, TRUE_CLK, 0)
+    _adopt(c, 130.5)
+    check(
+        abs(c.dr_state["clk"] - right) < 1e-6 and _logged("holds no lock", n),
+        "no lock: the record comes right and the 2 ms step is taken (%.3f chips)"
+        % c.dr_state["clk"],
+    )
+    rx, c = boot({7: {"present": True}})
+    n = len(LOGS)
+    _donor_ms(rx, 130.0, TRUE_CLK, 0)
+    _adopt(c, 130.5)
+    check(
+        abs(c.dr_state["clk"] - wrong) < 1e-6 and _logged("bootstrap REFUSED", n),
+        "a lock: the same step is refused (the lock vouches for the period)",
+    )
+    rx, c = boot({1: {"present": True}, 7: {"present": False}}, probes=(1,))
+    _donor_ms(rx, 130.0, TRUE_CLK, 0)
+    _adopt(c, 130.5)
+    check(abs(c.dr_state["clk"] - right) < 1e-6, "a dark probe's verdict is not a lock")
+    rx, c = boot({7: {"present": False}})
+    n = len(LOGS)
+    _donor_ms(rx, 130.0, TRUE_CLK + 12.0, 0)
+    _adopt(c, 130.5)
+    check(
+        abs(c.dr_state["clk"] - wrong) < 1e-6 and _logged("bootstrap REFUSED", n),
+        "no lock, but 2 ms and 12 chips more: not a whole-period step, refused as before",
+    )
+    rx, c = boot({7: {"present": False}})
+    n = len(LOGS)
+    for k in range(1, 70):  # the donor keeps contributing, the record does not
+        _donor_ms(rx, 100.0 + 2 * k, TRUE_CLK, 2, mod_t=100.0)
+    _donor_ms(rx, 240.0, TRUE_CLK, 0, mod_t=110.0)
+    _adopt(c, 240.5)
+    check(
+        abs(c.dr_state["clk"] - wrong) < 1e-6 and _logged("a whole period", n),
+        "no lock, a whole-period step on a record 130 s old: refused (the record is stale)",
+    )
+
+
 def test_same_band_other_chip_rate_converts():
     print(
         "same band, another chip rate: cs_1176 (2.046 Mcps, 2046 chips = 1 ms) takes "
@@ -1018,6 +1097,7 @@ if __name__ == "__main__":
     test_transit_freeze()
     test_confirmed_clock_never_rerolled()
     test_crossband_bound_is_a_time()
+    test_lockless_chain_follows_whole_period_step()
     test_same_band_other_chip_rate_converts()
     test_escape_suppressed_by_joint_adoption()
     test_samesband_refusal_holds_zero_rate()

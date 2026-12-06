@@ -748,6 +748,17 @@ def _dr_clock_local_fresh(ctx):
     return bool(_ts) and ctx.t0 - max(_ts) < 300.0
 
 
+def _chain_holds_lock(ctx):
+    """Does any satellite of this chain hold a lock (present in the fleet DLL's last verdict,
+    the dark probes aside)? A lock is the chain's own evidence for its code period."""
+    fleet = getattr(getattr(ctx, "dllp", None), "fleet", None) or {}
+    probes = getattr(ctx, "probe_set", None) or ()
+    return any(
+        isinstance(v, dict) and v.get("present") and p not in probes
+        for p, v in fleet.items()
+    )
+
+
 def _dr_clock_declared(ctx):
     """True when the donor this chain last adopted from now carries a clock_epoch we have not
     adopted yet: it snapped its clock on purpose (bootstrap, re-roll, re-pin) since our last
@@ -899,6 +910,28 @@ def dr_clock_adopt_rx(ctx):
                 (_v - ctx.dr_state["clk"] + ctx.code_len / 2) % ctx.code_len
             ) - ctx.code_len / 2
         _xb_decl = _dr_clock_declared(ctx)
+        # A step of whole donor windows (the fine part inside the bound) on a chain that holds
+        # no lock: the epoch extension has changed its mind about which of the donor's periods
+        # this clock is in, and nothing here vouches for the one in hand. On a code longer
+        # than the donor's window a wrong period locks nothing, so such a chain could never
+        # correct itself, while JOINT-CLK, which sees the clock mod one period, kept it
+        # "fresh" (12-06: E1C, L1C, B1C, L2C and L2OC 2 ms off for 23 min after a restart, 33
+        # refusals each). The step is taken, on the same terms as any whole-period step below
+        # (a recent clock-mod record from an established solve). A chain with a lock keeps
+        # refusing: its lock is evidence for its period.
+        _xb_follow = False
+        if (
+            _xb_step is not None
+            and _rx_xext is not None
+            and not ctx.dr_state.get("clk_primed")
+        ):
+            _xb_win = _don_window_s * ctx.args.chip_rate_hz
+            _xb_k = int(round(_xb_step / _xb_win))
+            _xb_follow = (
+                _xb_k != 0
+                and abs(_xb_step - _xb_k * _xb_win) <= max(_xb_ours, 0.0)
+                and not _chain_holds_lock(ctx)
+            )
         # A step of more than half the donor's window moves this clock by a whole donor
         # period, which only the epoch extension can justify, so the clock-mod record behind
         # it must be recent (120 s) and from an established solve.
@@ -917,6 +950,7 @@ def dr_clock_adopt_rx(ctx):
             and _xb_step is not None
             and not ctx.dr_state.get("clk_primed")
             and not _xb_decl
+            and not _xb_follow
             and _dr_clock_local_fresh(ctx)
             and abs(_xb_step) > _xb_ours
         ):
@@ -987,6 +1021,19 @@ def dr_clock_adopt_rx(ctx):
                             _rx_xext.extra["epoch_s"] * 1e3,
                             _resid_s * 1e6,
                         ),
+                    )
+                )
+            if _xb_follow and not _xb_decl:
+                _log(
+                    "dead-reckon: cross-band clock from '%s' stepped %+.3f chips = %+d of its "
+                    "%.1f ms periods -- ADOPTED: the clock-mod record from '%s' now places "
+                    "this clock there, and this chain holds no lock that says otherwise"
+                    % (
+                        ctx.drp.rx_sib.src,
+                        _xb_step,
+                        _xb_k,
+                        _don_window_s * 1e3,
+                        _rx_xext.src,
                     )
                 )
             if (

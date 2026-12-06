@@ -14,6 +14,10 @@ cross-band bootstrap and same-band adoption), its NH search hint learns no overl
 (searchhint), and its clock mod the overlay epoch is not published (seeding). A chain locked
 on noise would otherwise hand another chain a clock whole code periods off, and the hint would
 learn the same wrong epoch.
+
+The overlay offset itself (the NH joint fit, the receiver clock mod the overlay epoch) has its
+own test, nh_joint_settled: an established solve says the code phases agree mod one code period,
+not that the satellites agree on which period.
 """
 
 
@@ -34,3 +38,24 @@ def dr_solve_healthy(
     resid = [abs(v[0]) for v in integ.values() if now - v[1] <= max_age_s]
     inside = sum(1 for r in resid if r <= max_chips)
     return inside >= min_sats and max(resid, default=0.0) <= max_any_chips
+
+
+def nh_joint_settled(cpt, now, settle_s=60.0):
+    """Has the NH joint consensus (seeding._nh_joint_consensus, cpt.nh_common) stood for
+    settle_s? True once the votes have agreed on one overlay period, cycle after cycle, with no
+    move and no disputed cycle for that long (cpt.nh_ok_since).
+
+    In steady state the offset is a run constant every satellite agrees on (12-06
+    09:46-12:58Z: no move, five of six satellites or better at every look). For minutes after
+    a node cycle the search's alignments disagree, and an offset taken then is not a
+    measurement: published (the clock-mod-epoch record) it hands the chains with longer codes
+    a wrong period, and learned as the nh hint it narrows the search onto the wrong alignments,
+    which then confirm it (12-06 14:09-14:26Z: the hint walked from 10 to 16 in 15 minutes
+    while the offset moved between 2, 6 and 18 ms)."""
+    t = getattr(cpt, "nh_ok_since", None)
+    return (
+        getattr(cpt, "nh_common", None) is not None
+        and t is not None
+        and now is not None
+        and now - t >= settle_s
+    )

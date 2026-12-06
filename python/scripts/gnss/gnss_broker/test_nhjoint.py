@@ -262,6 +262,76 @@ def test_model_mode_takes_the_clock_record():
     check(k == 0, "the right half stays")
 
 
+class _Rx(object):
+    """Receiver stub: the clock-mod-epoch records a chain contributes."""
+
+    def __init__(self):
+        self.recs = []
+
+    def contribute_clock_mod_epoch(self, chain, value_s, epoch_s, n, t, healthy=None):
+        self.recs.append((t, value_s))
+
+
+def _vote_all(ctx, delta, now, prns=(1, 3, 4, 6, 9)):
+    ctx._delta = delta
+    for j, prn in enumerate(prns):
+        _nh_joint_vote(ctx, prn, true_ph(ctx, prn, 1000 + j), 1000 + j, 120.0, now)
+
+
+def test_record_published_only_when_settled():
+    """The clock-mod-epoch record goes out only once the consensus has stood for
+    nh_joint_settle_s with no move and no disputed cycle (12-06 14:09-14:26Z: after a node
+    cycle the offset moved between 2, 6 and 18 ms every few seconds, and the chains with
+    longer codes bootstrapped on a wrong period)."""
+    from gnss_broker.clockhealth import nh_joint_settled
+
+    ctx = mk_ctx()
+    ctx.args.nh_joint_settle_s = 60.0
+    ctx.rx, ctx.chain_id = _Rx(), "gps_l5"
+    t = ctx.drp.now_w
+    _vote_all(ctx, 208.0, t)
+    _nh_joint_consensus(ctx, t)
+    check(
+        ctx.cpt.nh_common is not None and not ctx.rx.recs,
+        "resolved, but not published at once",
+    )
+    _vote_all(ctx, 208.0, t + 30.0)
+    _nh_joint_consensus(ctx, t + 30.0)
+    check(not ctx.rx.recs and not nh_joint_settled(ctx.cpt, t + 30.0), "nor at 30 s")
+    _vote_all(ctx, 208.0, t + 61.0)
+    _nh_joint_consensus(ctx, t + 61.0)
+    check(
+        len(ctx.rx.recs) == 1 and abs(ctx.rx.recs[0][1] * CHIP_RATE - 208.0) < 5.0,
+        "published once it has stood 60 s (%s)" % (ctx.rx.recs,),
+    )
+    # a move of two code periods (2 ms): the count starts again
+    n = len(ctx.rx.recs)
+    _vote_all(ctx, 208.0 + 2 * CODE_LEN, t + 70.0)
+    _nh_joint_consensus(ctx, t + 70.0)
+    _vote_all(ctx, 208.0 + 2 * CODE_LEN, t + 120.0)
+    _nh_joint_consensus(ctx, t + 120.0)
+    check(len(ctx.rx.recs) == n, "a moved offset is withheld for 60 s")
+    _vote_all(ctx, 208.0 + 2 * CODE_LEN, t + 131.0)
+    _nh_joint_consensus(ctx, t + 131.0)
+    check(len(ctx.rx.recs) == n + 1, "...and published after them")
+    # a disputed cycle: the satellites split over three periods, no quorum
+    n = len(ctx.rx.recs)
+    for j, prn in enumerate((1, 3, 4, 6, 9)):
+        ctx._delta = 208.0 + (2, 2, 6, 18, 13)[j] * CODE_LEN
+        _nh_joint_vote(ctx, prn, true_ph(ctx, prn, 1000 + j), 1000 + j, 120.0, t + 140.0)
+    _nh_joint_consensus(ctx, t + 140.0)
+    check(
+        ctx.cpt.nh_ok_since is None and not nh_joint_settled(ctx.cpt, t + 140.0),
+        "a disputed cycle unsettles it",
+    )
+    _vote_all(ctx, 208.0 + 2 * CODE_LEN, t + 150.0)
+    _nh_joint_consensus(ctx, t + 150.0)
+    check(len(ctx.rx.recs) == n, "agreement again: withheld until it has stood 60 s")
+    _vote_all(ctx, 208.0 + 2 * CODE_LEN, t + 211.0)
+    _nh_joint_consensus(ctx, t + 211.0)
+    check(len(ctx.rx.recs) == n + 1, "...then published")
+
+
 def main():
     for fn in (
         test_consensus_resolves,
@@ -272,6 +342,7 @@ def main():
         test_consensus_kept_when_votes_expire,
         test_no_cycle_time_does_not_kill_the_chain,
         test_model_mode_takes_the_clock_record,
+        test_record_published_only_when_settled,
     ):
         print(fn.__name__)
         fn()

@@ -146,6 +146,7 @@ class CpTracking(object):
         "rej_streak",
         "nh_votes",
         "nh_common",
+        "nh_ok_since",
     )
 
     def __init__(self):
@@ -170,6 +171,9 @@ class CpTracking(object):
             None  # (delta_chips, t_resolved, n_prns, weight_frac) once the votes
         )
         # resolve; kept until a newer resolution, never expired
+        # When the votes began to agree on nh_common without a break
+        # (clockhealth.nh_joint_settled): reset by a move or a cycle whose votes fail the quorum.
+        self.nh_ok_since = None
         self.rej_streak = {}  # prn -> consecutive cp-rate rejections; at
         # --fit-flush-on-reject the wrap-poisoned history is flushed
 

@@ -553,6 +553,11 @@ _FROZEN = dict(
     # clock mod the epoch is a run constant (the F-engine axis is drift-free), so a consensus is
     # only replaced by a newer resolution.
     nh_joint_window_s=600.0,
+    # How long the NH joint consensus must stand, with no move and no disputed cycle, before it
+    # is published as the clock-mod-epoch record or used to narrow the search (the nh hint):
+    # clockhealth.nh_joint_settled. In steady state it never moves; for minutes after a node cycle
+    # it moves by whole code periods every few seconds.
+    nh_joint_settle_s=60.0,
     # --presence-admit-displaced: the deep-fold evidence bar, as a multiple of the combiner's
     # deep_floor. Prompt power is suppressed by exactly the offset being rescued. deep_snr falls
     # with it too (a coherent fold of the same prompt, carrier rate and phase searched, code not),
