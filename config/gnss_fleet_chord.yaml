@@ -978,6 +978,25 @@ chains:
       # per slot at 6 channels), so the injector takes the Phi gather (~1 ms per frame more GPU).
       psi-synth: false
 
+    # 1176.45 MHz: CentiSpace-1 Group 05 (Beijing Future Navigation's LEO augmentation satellites,
+    # NORAD 69582-69588 and 69636, launched 2026; no public ICD), the leftover in the L5 core found
+    # 12-05 (fixtures/l5_leftover_1127). BPSK at 2.046 Mcps in 1 ms codes of the BeiDou B1I Gold
+    # family, two per satellite at one code phase, in quadrature, within ~1 dB, no data seen (the
+    # gx10, 2026-12-06); each code is a pilot slot of its own, PRN = G2 shift + 1. Main lobe
+    # 1174.40-1178.50 MHz, 6013-6034, inside the L5 projection. Pairs: 69583 53/1368, 69588
+    # 239/1696, 69584 456/1965, 69636 462/1524, 69587 1437/226; 69582's to come (the broker arms
+    # it live from the table: slot 4 and the spare probes hold room). PRNs 1-4 (shifts 0-3) are
+    # codes no satellite here sends: the dark probes. Seeded from a TLE table with the code epoch
+    # in clk_s, as gw_1202. DLL spacing as B1I's: the fleet covers the whole main lobe.
+    - id: 23
+      key: cs_1176
+      descriptor: CS_1176
+      prns: 53,1368,239,1696,456,1965,462,1524,1437,226,1,2,3,4
+      dll-spacing-chips: 0.5
+      telem-rows: 16
+      proj-sys: G
+      shared-ref-band: cs1176
+
 nodes:
     # THE FLEET LIST: every host that runs the GNSS branch, and nothing else names one.
     # config/gnss_fleet.py derives from it each node's search-port-base, the search aggregator's

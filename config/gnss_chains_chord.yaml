@@ -709,6 +709,41 @@ chains:
         spectrum-endpoints: fleet
         dll-combiners: fleet
 
+  # -- 1176.45 MHz: cs_1176 --
+  # CentiSpace-1 Group 05 (LEO augmentation satellites, no ICD; NORAD 69582-69588, 69636): BPSK
+  # at 2.046 Mcps in 1 ms B1I-family codes, two per satellite in quadrature, no data seen (the
+  # gx10, 2026-12-06). PRN = G2 shift + 1, each code its own slot. Constellation W, as gw_1202:
+  # the orbits and the code epoch (clk_s) come from a TLE table in gw_ephem_table.py's format
+  # (cs-table below, guowang's job), not BRDC. Model-primary with no detectors. Up ~7 h a day
+  # with passes of a few minutes, and bright: 670-920 % of the system noise on cx19 at 1.7-4.1
+  # deg from boresight, 1-3 % in the far sidelobes. Every satellite the table holds is armed
+  # (12 codes into 14 slots), not only those near the boresight, so the projection gets their
+  # lanes wherever they are. The probes are codes no satellite here sends (PRNs 1-4).
+    cs_1176:
+        signal: cs_1176
+        gw-table: /var/tmp/gnss-guowang/cs_ephem.json
+        prn-rank: boresight
+        prn-rank-admit-sep-deg: 80
+        prn-rank-evict-sep-deg: 89
+        prn-rank-lookahead-s: 300
+        probe-dark: true
+        probe-dark-prns: "1,2,3,4"
+        dr-clock-adopt: true
+        fleet-trim-url: "http://127.0.0.1:12051/fleet_trim"
+        fleet-trim-bandwidth: 2.5
+        fleet-trim-readback: 1
+    # The carrier loop as gw_1202's: a TLE range rate is good to ~3 Hz here (gx10) but drifts
+    # through a LEO pass.
+        rrate-cmd-min-sig: 100
+        carrier-max-hz: 40.0
+        rrate-feed-applied: 0
+        rrate-coarse-deweight: 1.0
+        rrate-command: true
+        trackers: fleet
+        combiner: fleet
+        spectrum-endpoints: fleet
+        dll-combiners: fleet
+
   # -- 1268.52 and 1278.75 MHz, the third band: bds_b3i and gal_e6 --
   # The same rays at a third carrier, a third equation for tau_band. Neither chain has a search
   # (it runs on GPS L5 only), so both are model-primary, and both carry bds_b2b's key set.

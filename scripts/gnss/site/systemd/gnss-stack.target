@@ -21,6 +21,7 @@ Wants=gnss-obs@bds_b1i.service
 Wants=gnss-obs@glo_l3oc.service gnss-obs@glo_l2oc.service
 Wants=gnss-obs@sbas_l5.service gnss-obs@sbas_l1.service
 Wants=gnss-obs@qzss_l5.service gnss-obs@qzss_l2c.service
+Wants=gnss-obs@cs_1176.service
 
 [Install]
 WantedBy=default.target

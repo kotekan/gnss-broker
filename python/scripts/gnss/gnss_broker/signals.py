@@ -39,6 +39,8 @@ _SYS = {
     "SBAS": "S",
     "QZSS": "J",
     "GW": "W",
+    # CentiSpace-1 (CS_1176) rides the GuoWang machinery: a TLE table, no broadcast clock.
+    "CS": "W",
 }
 
 
@@ -131,6 +133,12 @@ _CHAINS = {
     # phase + 1 (1..2047), and codes are shared between satellites. No broadcast ephemeris: the
     # geometry is the TLE table of scripts/gnss/site/gw_ephem_table.py.
     "gw_1202": ("GW_1202", None, None),
+    # CentiSpace-1 Group 05 (LEO augmentation satellites, no ICD): BPSK at 2.046 Mcps on
+    # 1176.45 MHz, 1 ms codes of the B1I Gold family, two per satellite at one code phase in
+    # quadrature, no data seen. PRN = the code's G2 shift + 1; each code is a slot of its own.
+    # Constellation W: the geometry is a TLE table (gw_ephem_table.py's format) with the code
+    # epoch in its clk_s, as gw_1202's.
+    "cs_1176": ("CS_1176", None, None),
 }
 
 # Chains whose satellites are separated by carrier, and the channel spacing (glonassCACode.hpp
