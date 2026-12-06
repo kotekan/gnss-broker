@@ -167,5 +167,176 @@ class TestHalfCycleRepair(unittest.TestCase):
         self.assertEqual(len(arcs), 1, log)
 
 
+GAL4 = gtc.CLOSURE_BANDS["gal"]
+
+
+def four_bands(n, events=(), sky=None, noise_m=0.0015, seed=1):
+    """Galileo's four pilots for one satellite over n grid hops, as load() returns them:
+    range, a slant TEC (`sky`: hop index array -> TECU; default a slow ramp) and 1.5 mm of
+    noise per band, plus `events`: (band, fn) with fn(hop index array) -> that band's own
+    carrier term in m. Returns (data, the same without the events)."""
+    rng = np.random.default_rng(seed)
+    k = np.arange(n)
+    tec = 20.0 + 0.5 * k / 600.0 if sky is None else sky(k)
+    data, clean = {}, {}
+    for b in GAL4:
+        f = gtc.FREQ[b]
+        lam = gtc.C / f
+        x = -(2.2e7 + 300.0 * k) + gtc.K / f**2 * tec + noise_m * rng.standard_normal(n)
+        own = sum(fn(k) for bb, fn in events if bb == b) if events else 0.0
+        for d, xx in ((data, x + own), (clean, x)):
+            rows = [
+                (xx[i] / lam, (1, 1000), T0 + i * gtc.GRID_SECONDS, 180.0, 60.0)
+                for i in range(n)
+            ]
+            d[b] = {PRN: {(i + 1) * gtc.GRID_HOPS: r for i, r in enumerate(rows)}}
+    return data, clean
+
+
+def band_error_mm(data, clean, band):
+    """What is left in `band` against the clean series over the hops it still has, mm:
+    (largest departure from the median, hops kept)."""
+    lam = gtc.C / gtc.FREQ[band]
+    h = sorted(data[band][PRN])
+    d = np.array([lam * (data[band][PRN][x][0] - clean[band][PRN][x][0]) for x in h])
+    return 1e3 * float(np.abs(d - np.median(d)).max()), len(h)
+
+
+def step(at, size_m, width=5):
+    return lambda k: size_m * np.clip((k - at) / float(width), 0.0, 1.0)
+
+
+class TestClosureRepair(unittest.TestCase):
+    """--closure-repair: one band's carrier event among Galileo's four pilots is identified
+    by the other three and the ionosphere's straight course, and taken out; what is not one
+    band's is dropped from all four; the sky is left alone."""
+
+    MAXGAP = int(30 * gtc.GRID_HOPS / gtc.GRID_SECONDS)
+
+    def repair(self, data):
+        ev = []
+        st = gtc.closure_repair(data, GAL4, self.MAXGAP, 0.020, events=ev)
+        return st, ev
+
+    def test_basis(self):
+        G = gtc.closure_basis([gtc.FREQ[b] for b in GAL4])
+        np.testing.assert_allclose(G @ G.T, np.eye(3), atol=1e-12)
+        np.testing.assert_allclose(G @ np.ones(4), 0.0, atol=1e-12)  # free of range
+        u = np.array([1.0 / gtc.FREQ[b] ** 2 for b in GAL4])
+        np.testing.assert_allclose(G[:2] @ u, 0.0, atol=1e-30)  # and of the ionosphere
+        # the four bands' steps: equal size, 109.5 deg apart
+        np.testing.assert_allclose(
+            G.T @ G, 0.75 * np.eye(4) - 0.25 * (1 - np.eye(4)), atol=1e-12
+        )
+        # in the closure plane alone E1C keeps 0.28 of its step, 18 deg from E6's
+        q6, q1 = G[:2, 2], G[:2, 3]
+        self.assertAlmostEqual(float(np.linalg.norm(q1)), 0.28, places=2)
+        c = abs(float(q6 @ q1)) / float(np.linalg.norm(q6) * np.linalg.norm(q1))
+        self.assertAlmostEqual(float(np.degrees(np.arccos(c))), 17.6, delta=0.5)
+
+    def test_step_in_each_band_is_taken_out_of_that_band(self):
+        sizes = {
+            "gal_e5a": 0.030,
+            "gal_e5b": -0.045,
+            "gal_e6": 0.040,
+            "gal_e1c": -0.070,
+        }
+        for band, size in sizes.items():
+            for width in (1, 20):  # between two hops, and over 20 s
+                data, clean = four_bands(900, [(band, step(450, size, width))])
+                st, ev = self.repair(data)
+                self.assertEqual(st["repaired " + band], 1, (band, dict(st)))
+                self.assertEqual(st["events"], 1, (band, dict(st)))
+                self.assertAlmostEqual(ev[0]["step_m"], size, delta=0.004)
+                for b in GAL4:
+                    worst, kept = band_error_mm(data, clean, b)
+                    self.assertEqual(kept, 900)
+                    # nowhere more than the other bands' noise through the median
+                    self.assertLess(worst, 5.0, (band, width, b))
+
+    def test_excursion_that_returns(self):
+        # a 60 mm bump of ~40 s in E5b, no net step: read from its shape, not its ends
+        bump = lambda k: 0.060 * np.exp(-0.5 * ((k - 450) / 15.0) ** 2)  # noqa: E731
+        data, clean = four_bands(900, [("gal_e5b", bump)])
+        st, ev = self.repair(data)
+        self.assertEqual(st["repaired gal_e5b"], 1, dict(st))
+        self.assertAlmostEqual(ev[0]["step_m"], 0.0, delta=0.004)
+        self.assertLess(band_error_mm(data, clean, "gal_e5b")[0], 5.0)
+
+    def test_whole_cycle_slip_is_not_smeared(self):
+        # 3 cycles of E1C between two hops: the correction must follow it hop by hop
+        lam = gtc.C / gtc.FREQ["gal_e1c"]
+        data, clean = four_bands(900, [("gal_e1c", step(450, 3 * lam, width=1))])
+        st, _ = self.repair(data)
+        self.assertEqual(st["repaired gal_e1c"], 1, dict(st))
+        self.assertLess(band_error_mm(data, clean, "gal_e1c")[0], 5.0)
+
+    def test_two_bands_at_once_are_cut_from_all_four(self):
+        data, clean = four_bands(
+            900, [("gal_e5a", step(450, 0.040)), ("gal_e6", step(450, -0.040))]
+        )
+        st, ev = self.repair(data)
+        self.assertEqual(st["cut"], 1, dict(st))
+        for b in GAL4:
+            hops = set(data[b][PRN])
+            self.assertNotIn(451 * gtc.GRID_HOPS, hops)  # the event's hops are gone
+            self.assertIn(300 * gtc.GRID_HOPS, hops)  # the rest is there, untouched
+            self.assertEqual(
+                data[b][PRN][300 * gtc.GRID_HOPS], clean[b][PRN][300 * gtc.GRID_HOPS]
+            )
+        # the hole is longer than --max-gap-s: every pair's arc ends at it
+        gone = [i for i in range(1, 901) if i * gtc.GRID_HOPS not in data[GAL4[0]][PRN]]
+        self.assertGreater(len(gone) * gtc.GRID_SECONDS, 30.0)
+
+    def test_sky_is_left_alone(self):
+        # the TEC bends by 0.5 TECU a minute and steps by 1 TECU: no band's own term moves
+        def sky(k):
+            return 20.0 + 0.5 * np.maximum(k - 300, 0) / 60.0 + 1.0 * (k >= 600)
+
+        data, clean = four_bands(900, sky=sky)
+        st, _ = self.repair(data)
+        self.assertEqual(st["events"], 0, dict(st))
+        self.assertEqual(data, clean)
+
+    def test_long_event_drops_that_band_only(self):
+        # E6 ramps 280 mm over 400 s: too long to bridge on a straight ionosphere
+        ramp = lambda k: 0.280 * np.clip((k - 300) / 400.0, 0.0, 1.0)  # noqa: E731
+        data, clean = four_bands(1100, [("gal_e6", ramp)])
+        st, _ = self.repair(data)
+        self.assertEqual(st["dropped gal_e6"], 1, dict(st))
+        self.assertLess(len(data["gal_e6"][PRN]), 1100 - 350)
+        for b in ("gal_e5a", "gal_e5b", "gal_e1c"):
+            self.assertEqual(data[b], clean[b])
+
+    def test_option_end_to_end(self):
+        # files and main(): an E6 step cuts E5a x E6 without the repair, not with it
+        d = tempfile.mkdtemp()
+        try:
+            for b in GAL4:
+                write_band(d, b, n=900, slip_at=450, slip_cycles=0.17 * (b == "gal_e6"))
+            arcs, log = run(d, "gal_e5a:gal_e6", "--step-m", "0.02")
+            self.assertEqual(len(arcs), 2, log)
+            arcs, log = run(d, "gal_e5a:gal_e6", "--step-m", "0.02", "--closure-repair")
+            self.assertEqual(len(arcs), 1, log)
+            self.assertIn("repaired e5a 0, e5b 0, e6 1, e1c 0", log)
+            self.assertLess(arcs[0]["range_TECU"], 0.05, arcs)
+            with open(os.path.join(d, "tec_closure.json")) as fh:
+                ev = json.load(fh)
+            self.assertEqual([e["what"] for e in ev], ["repaired"])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_option_skipped_without_the_four_files(self):
+        d = tempfile.mkdtemp()
+        try:
+            for b in ("gal_e5a", "gal_e6"):
+                write_band(d, b, n=900)
+            arcs, log = run(d, "gal_e5a:gal_e6", "--closure-repair")
+            self.assertEqual(len(arcs), 1, log)
+            self.assertIn("closure repair (gal) skipped", log)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

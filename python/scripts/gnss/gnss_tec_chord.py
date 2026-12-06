@@ -145,6 +145,200 @@ def half_cycle_match(step_m, a, la, b, lb, tol_m, bands=None, kmax=4):
     return None if best[0] > tol_m else best[1:]
 
 
+# --closure-repair: the pilot bands of one system whose carriers are checked against each
+# other. With four, a step in one band is identified (which band, how large) by the others.
+CLOSURE_BANDS = {"gal": ["gal_e5a", "gal_e5b", "gal_e6", "gal_e1c"]}
+
+
+def closure_basis(freqs):
+    """G (3 x 4): column k is a unit step of band k in three coordinates of the four
+    lambda_k * adr_k that are free of range (orthogonal to (1, 1, 1, 1)):
+      rows 0-1  the closure plane, free of the ionosphere too (orthogonal to 1 / f^2): the
+                bands' own carrier terms alone;
+      row 2     the ionosphere's direction (1 / f^2 less its mean, unit norm): the sky moves
+                this coordinate and no other, and smoothly.
+    Every column has norm sqrt(3) / 2 and the four are 109.5 deg apart, so one band's step
+    cannot pass for another's. In the closure plane alone Galileo's E6 and E1C are 18 deg
+    apart and E1C keeps 0.28 of its step: 95 % of an E1C step's energy looks like sky.
+    """
+    import numpy as np
+
+    u = np.array([1.0 / f**2 for f in freqs])
+    w = u - u.mean()
+    w = w / np.linalg.norm(w)
+    _, _, vt = np.linalg.svd(np.stack([np.full(4, 0.5), w]))
+    return np.vstack([vt[2:], w[None, :]])
+
+
+def closure_attribute(d, G, floor_m=0.010, frac=0.25, sep=2.5):
+    """Which single band's excursion explains the trajectory d (n x 3, m: the three
+    closure_basis coordinates through an event, less their course before it)? Returns
+    (band index, the band's excursion at each of the n hops, m), or None.
+
+    Band k predicts d(t) = s(t) * G[:, k]. Its fit is accepted when the rms left over is
+    small (floor_m, or frac of the trajectory's rms) and the next band leaves sep times
+    more. floor_m is the background's size: between events the coordinates still move
+    ~5 mm a minute each (a beam phase pattern that repeats with the satellite's track,
+    fixtures/tec_1205/repeat_cmp.py), and a tighter fit declines half the events."""
+    fits = []
+    for k in range(4):
+        g = G[:, k]
+        s = (d @ g) / float(g @ g)
+        fits.append((math.sqrt(float(((d - s[:, None] * g) ** 2).sum(1).mean())), k, s))
+    fits.sort(key=lambda x: x[0])
+    r0, k, s = fits[0]
+    tot = math.sqrt(float((d**2).sum(1).mean()))
+    if r0 > max(floor_m, frac * tot) or fits[1][0] < sep * r0 + 0.5 * floor_m:
+        return None
+    return k, s
+
+
+def _run_mean(a, m=9):
+    """m-hop running mean down the rows of a, the ends over what is there."""
+    import numpy as np
+
+    c = np.cumsum(np.vstack([np.zeros((1, a.shape[1])), a]), 0)
+    i = np.arange(len(a))
+    lo, hi = np.maximum(i - m // 2, 0), np.minimum(i + m // 2 + 1, len(a))
+    return (c[hi] - c[lo]) / (hi - lo)[:, None]
+
+
+def _run_median(v, m=9):
+    """m-hop running median of the series v, which is taken as 0 before its start and as
+    its last value after its end. Unlike the mean it keeps a step a step."""
+    import numpy as np
+
+    pad = np.concatenate([np.zeros(m // 2), v, np.full(m // 2, v[-1])])
+    return np.median(np.lib.stride_tricks.sliding_window_view(pad, m), axis=1)
+
+
+def closure_repair(
+    data,
+    bands,
+    max_gap_hops,
+    thresh_m,
+    win=60,
+    ctx_min=30,
+    max_event_s=300.0,
+    events=None,
+):
+    """Take single-band carrier events out of `bands` (four pilots of one system), in place.
+
+    A few times per satellite-hour ONE band's carrier shifts by a fraction of a cycle
+    (sometimes many cycles) over tens of seconds: on E5a, E5b and E6 where that band's
+    pol-0 beam passes a null in the satellite's direction, since the combined carrier takes
+    its phase from the pol-0 beam (2026-12-06, fixtures/tec_1205/wander_events.py,
+    wander_pol.py). Where all four bands hold their arcs, the closure plane (closure_basis)
+    is differenced over 60 s every 10 grid hops; a run of intervals in which it moves more
+    than thresh_m is an event, and two closer than ctx_min hops are one. Against the course
+    before it (the closure plane's median, the ionosphere coordinate's line through `win`
+    hops either side with a step between), the trajectory through the event and after goes
+    to closure_attribute:
+      one band      its excursion is taken out of it through the event and the step held
+                    after; an event longer than max_event_s drops that band's hops instead
+                    (the ionosphere is not a line for that long);
+      not one band  the event's hops are dropped from all four bands, so every pair's arc
+                    ends there (a hole longer than --max-gap-s) instead of carrying the step.
+    Returns a Counter: events, repaired <band>, dropped <band>, cut. `events`, if a list,
+    receives one dict per event."""
+    import numpy as np
+
+    freqs = [FREQ[b] for b in bands]
+    lam = [C / f for f in freqs]
+    G = closure_basis(freqs)
+    D = [data[b] for b in bands]
+    out = collections.Counter()
+    for prn in sorted(set.intersection(*[set(d) for d in D])):
+        hops = sorted(set.intersection(*[set(d[prn]) for d in D]))
+        runs, cur = [], []
+        for h in hops:
+            if cur and (
+                h - cur[-1] > max_gap_hops
+                or any(d[prn][h][1] != d[prn][cur[-1]][1] for d in D)
+            ):
+                runs.append(cur)
+                cur = []
+            cur.append(h)
+        if cur:
+            runs.append(cur)
+        for run in runs:
+            n = len(run)
+            if n < 2 * ctx_min + 70:
+                continue
+            t = np.array([D[0][prn][h][2] for h in run])
+            X = np.array([[lam[k] * D[k][prn][h][0] for k in range(4)] for h in run])
+            r3 = (X - X[0]) @ G.T
+            z, y = r3[:, :2], r3[:, 2]
+            ii = np.arange(0, n, 10)
+            jp = np.minimum(np.searchsorted(t, t[ii] + 60.0), n - 1)
+            hot = (np.abs(t[jp] - t[ii] - 60.0) < 3.0) & (
+                np.linalg.norm(z[jp] - z[ii], axis=1) > thresh_m
+            )
+            # events as (first hop, last hop): a change between t and t + 60 s lies in
+            # that minute
+            ev = []
+            for i0, i1 in zip(ii[hot], jp[hot]):
+                if ev and i0 - ev[-1][1] <= ctx_min:
+                    ev[-1] = (ev[-1][0], max(ev[-1][1], int(i1)))
+                else:
+                    ev.append((int(i0), int(i1)))
+            off = np.zeros(4)  # m, held after each repaired event, per band
+            corr = np.zeros((n, 4))
+            drop = np.zeros((n, 4), bool)
+            last = 0
+            for e, (i0, i1) in enumerate(ev):
+                corr[last : i1 + 1] = off
+                b0 = max(last, i0 - win)
+                a1 = min(ev[e + 1][0] if e + 1 < len(ev) else n, i1 + 1 + win)
+                got = None
+                if i0 - b0 >= ctx_min and a1 - (i1 + 1) >= ctx_min:
+                    tc = 0.5 * (t[i0] + t[i1])
+                    m = np.r_[b0:i0, i1 + 1 : a1]
+                    A = np.stack(
+                        [np.ones(len(m)), t[m] - tc, (m > i1).astype(float)], 1
+                    )
+                    c = np.linalg.lstsq(A, y[m], rcond=None)[0]
+                    raw = np.empty((a1 - i0, 3))
+                    raw[:, :2] = z[i0:a1] - np.median(z[b0:i0], 0)
+                    raw[:, 2] = y[i0:a1] - c[0] - c[1] * (t[i0:a1] - tc)
+                    got = closure_attribute(_run_mean(raw), G)
+                rec = dict(prn=prn, t0=float(t[i0]), t1=float(t[i1]), what="cut")
+                if got is None:
+                    drop[i0 : i1 + 1] = True
+                    out["cut"] += 1
+                else:
+                    k, s = got
+                    g = G[:, k]
+                    step = float(np.median(s[i1 + 1 - i0 :]))
+                    rec.update(band=bands[k], step_m=step)
+                    if t[i1] - t[i0] <= max_event_s:
+                        # the excursion through the event: a 9-hop median, so that the
+                        # other bands' noise does not ride in and a slip of whole cycles
+                        # between two hops is still taken out where it happened
+                        exc = _run_median((raw @ g) / float(g @ g))
+                        corr[i0 : i1 + 1, k] += exc[: i1 + 1 - i0]
+                        rec["what"] = "repaired"
+                    else:
+                        drop[i0 : i1 + 1, k] = True
+                        rec["what"] = "dropped"
+                    out[rec["what"] + " " + bands[k]] += 1
+                    off = off.copy()
+                    off[k] += step
+                out["events"] += 1
+                if events is not None:
+                    events.append(rec)
+                last = i1 + 1
+            corr[last:] = off
+            for i, h in enumerate(run):
+                for k in range(4):
+                    if drop[i, k]:
+                        D[k][prn].pop(h, None)
+                    elif corr[i, k]:
+                        v = D[k][prn][h]
+                        D[k][prn][h] = (v[0] - corr[i, k] / lam[k],) + v[1:]
+    return out
+
+
 def joint_arcs(A, B, prn, max_gap_hops):
     """(runs, why): runs of common grid hops over which both bands' arc key holds and no gap
     exceeds max_gap_hops; why[i] names what started run i."""
@@ -257,6 +451,24 @@ def main():
         "mean) exceeds this: a replica parked on noise still exports a fleet ADR, and "
         "it reads as tens of TECU of 'ionosphere'. 0 disables.",
     )
+    ap.add_argument(
+        "--closure-repair",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="take single-band carrier events out of Galileo's four pilots (E5a, E5b, E6, "
+        "E1C) before pairing: the other three bands, and the ionosphere's straight course "
+        "over a few minutes, say which band stepped and by how much (closure_repair). "
+        "Loads the four bands' files whatever the pairs are; skipped with a note when one "
+        "is missing.",
+    )
+    ap.add_argument(
+        "--closure-thresh-mm",
+        type=float,
+        default=20.0,
+        help="the closure plane (the two combinations of the four carriers free of range "
+        "and ionosphere, unit norm) moving more than this in 60 s is an event; the "
+        "background moves ~5 mm a minute",
+    )
     ap.add_argument("--out", default="/tmp/tec_chord")
     ap.add_argument("--no-plot", action="store_true")
     args = ap.parse_args()
@@ -270,6 +482,25 @@ def main():
     rbands = {x.strip() for x in args.repair_bands.split(",") if x.strip()}
 
     bands = sorted({b for p in pairs for b in p})
+    # --closure-repair: the systems whose four pilots all have files, and those bands too
+    closure, closure_events = {}, []
+    if args.closure_repair:
+        for sysn, cb in CLOSURE_BANDS.items():
+            if not any(b in cb for b in bands):
+                continue
+            missing = [
+                "%s_%s.jsonl" % (b, d_)
+                for b in cb
+                for d_ in day.split(",")
+                if not os.path.exists(
+                    os.path.join(args.obs_dir, "%s_%s.jsonl" % (b, d_))
+                )
+            ]
+            if missing:
+                print("closure repair (%s) skipped: no %s" % (sysn, ", ".join(missing)))
+                continue
+            closure[sysn] = cb
+            bands = sorted(set(bands) | set(cb))
     data = {}
     for b in bands:
         data[b] = collections.defaultdict(dict)
@@ -288,6 +519,22 @@ def main():
         print(
             "%-9s %8d rows read, %7d kept (C/N0 >= %.0f), %2d sats"
             % (b, n, kept, args.cn0_min, len(data[b]))
+        )
+
+    for sysn, cb in closure.items():
+        st = closure_repair(
+            data, cb, max_gap_hops, args.closure_thresh_mm * 1e-3, events=closure_events
+        )
+        print(
+            "closure repair (%s): %d events; repaired %s; band dropped through a long one "
+            "%d; %d not one band (their hops dropped from all four, the arcs end there)"
+            % (
+                sysn,
+                st["events"],
+                ", ".join("%s %d" % (b.split("_")[1], st["repaired " + b]) for b in cb),
+                sum(st["dropped " + b] for b in cb),
+                st["cut"],
+            )
         )
 
     rows, summary = [], []
@@ -423,6 +670,9 @@ def main():
     if not rows:
         sys.exit("no joint arcs -- try --since-h larger or --cn0-min lower")
     json.dump(summary, open(args.out + "_arcs.json", "w"), indent=1)
+    if closure:
+        # one row per event: which satellite, when, what was done and to which band
+        json.dump(closure_events, open(args.out + "_closure.json", "w"))
     import numpy as np
 
     rows.sort(key=lambda r: r[0])
