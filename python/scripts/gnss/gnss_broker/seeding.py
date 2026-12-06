@@ -156,6 +156,8 @@ def _nh_joint_consensus(ctx, now):
     if not (len(inl) >= a.nh_joint_min_prns and w_in >= 0.6 * w_tot):
         # The standing votes dispute the offset: whatever was resolved is not settled.
         ctx.cpt.nh_ok_since = None
+        if getattr(ctx, "rx", None) is not None:
+            ctx.rx.contribute_clock_pending(ctx.chain_id, now)
     else:
         prev = ctx.cpt.nh_common
         moved = (
@@ -189,6 +191,9 @@ def _nh_joint_consensus(ctx, now):
             if not nh_joint_settled(
                 ctx.cpt, now, getattr(a, "nh_joint_settle_s", 60.0)
             ):
+                # the record is still to come: a chain that needs it keeps its seeds withheld
+                # (deadreckon.dr_clock_wait_limit)
+                ctx.rx.contribute_clock_pending(ctx.chain_id, now)
                 _log_rl(
                     "nhjoint-unsettled",
                     "NH-JOINT: clock-mod-epoch record NOT published -- the offset has stood "

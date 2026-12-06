@@ -267,9 +267,13 @@ class _Rx(object):
 
     def __init__(self):
         self.recs = []
+        self.pending = []
 
     def contribute_clock_mod_epoch(self, chain, value_s, epoch_s, n, t, healthy=None):
         self.recs.append((t, value_s))
+
+    def contribute_clock_pending(self, chain, t):
+        self.pending.append(t)
 
 
 def _vote_all(ctx, delta, now, prns=(1, 3, 4, 6, 9)):
@@ -298,12 +302,18 @@ def test_record_published_only_when_settled():
     _vote_all(ctx, 208.0, t + 30.0)
     _nh_joint_consensus(ctx, t + 30.0)
     check(not ctx.rx.recs and not nh_joint_settled(ctx.cpt, t + 30.0), "nor at 30 s")
+    check(
+        ctx.rx.pending == [t, t + 30.0],
+        "while it is withheld the record is said to be coming, each cycle (%s)"
+        % (ctx.rx.pending,),
+    )
     _vote_all(ctx, 208.0, t + 61.0)
     _nh_joint_consensus(ctx, t + 61.0)
     check(
         len(ctx.rx.recs) == 1 and abs(ctx.rx.recs[0][1] * CHIP_RATE - 208.0) < 5.0,
         "published once it has stood 60 s (%s)" % (ctx.rx.recs,),
     )
+    check(ctx.rx.pending[-1] == t + 30.0, "and no longer said to be coming")
     # a move of two code periods (2 ms): the count starts again
     n = len(ctx.rx.recs)
     _vote_all(ctx, 208.0 + 2 * CODE_LEN, t + 70.0)
@@ -324,6 +334,7 @@ def test_record_published_only_when_settled():
         ctx.cpt.nh_ok_since is None and not nh_joint_settled(ctx.cpt, t + 140.0),
         "a disputed cycle unsettles it",
     )
+    check(ctx.rx.pending[-1] == t + 140.0, "and the record is said to be coming again")
     _vote_all(ctx, 208.0 + 2 * CODE_LEN, t + 150.0)
     _nh_joint_consensus(ctx, t + 150.0)
     check(len(ctx.rx.recs) == n, "agreement again: withheld until it has stood 60 s")

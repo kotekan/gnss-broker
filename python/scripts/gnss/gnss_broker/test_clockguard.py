@@ -1087,7 +1087,65 @@ def test_held_value_is_valid_now():
     check(ok, "e5a / e6 / l2c: clk_t = their own now, clk_now = the held clock exactly")
 
 
+def test_seeds_wait_for_a_pending_solve():
+    """12-06 22:36Z: the first solve after a restart came at 35 s (the search unhinted while the
+    NH joint fit settled), every chain had stopped waiting at dr_clock_wait_s = 30 s, and the
+    chains whose pass fell in between seeded on the prime: their trackers sat 76-152 chips
+    from the signal for 46-92 min. The wait holds while a solve is coming."""
+    print("seeds stay withheld on the prime while a clock solve is coming")
+    rx = Receiver()
+
+    def chain(name, detectors=(), **kw):
+        a = dict(
+            dr_clock_wait_s=30.0, dr_clock_pending_wait_s=300.0, dr_clock_adopt=True
+        )
+        a.update(kw)
+        return NS(args=NS(**a), rx=rx, chain_id=name, detectors=list(detectors))
+
+    l5, e6 = chain("gps_l5", ["search"]), chain("gal_e6")
+    check(
+        dr.dr_clock_wait_limit(e6, 100.0) == 30.0,
+        "nothing coming: a chain that adopts waits dr_clock_wait_s",
+    )
+    check(
+        dr.dr_clock_wait_limit(l5, 100.0) == 300.0,
+        "a chain whose detections solve the clock waits for its first solve",
+    )
+    check(
+        dr.dr_clock_wait_limit(e6, 102.0) == 300.0,
+        "and the co-hosted chain that adopts it waits with it",
+    )
+    # gps_l5 solved at 135 s and stopped saying so; its NH joint fit takes over until the
+    # clock-mod-epoch record is out (seeding._nh_joint_consensus), which the longer codes need
+    rx.contribute_clock_pending("gps_l5", 150.0)
+    check(
+        dr.dr_clock_wait_limit(chain("gps_l2c"), 160.0) == 300.0,
+        "a chain waiting on the clock-mod-epoch record keeps waiting while it is coming",
+    )
+    check(
+        dr.dr_clock_wait_limit(e6, 170.0) == 30.0,
+        "it lapses once the solving chain has not said so for 15 s",
+    )
+    mon = chain("cs_1176", ["search"], detectors_monitor=True)
+    check(
+        dr.dr_clock_wait_limit(mon, 400.0) == 30.0
+        and rx.clock_pending(t_now=400.0) == [],
+        "--detectors-monitor solves no clock: it neither waits longer nor makes others wait",
+    )
+    rx.contribute_clock_pending("gps_l5", 500.0)
+    check(
+        dr.dr_clock_wait_limit(chain("solo", dr_clock_adopt=False), 501.0) == 30.0,
+        "a chain that adopts no clock does not wait for another chain's",
+    )
+    check(
+        dr.dr_clock_wait_limit(chain("gps_l5", ["search"]), 501.0) == 300.0
+        and rx.clock_pending(exclude="gps_l5", t_now=501.0) == [],
+        "a chain does not count itself as its donor",
+    )
+
+
 if __name__ == "__main__":
+    test_seeds_wait_for_a_pending_solve()
     test_cold_start_unchanged()
     test_unconfirmed_bootstrap_not_frozen_but_repinned()
     test_restart_inside_a_transit()

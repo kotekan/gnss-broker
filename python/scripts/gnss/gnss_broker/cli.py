@@ -473,6 +473,11 @@ _FROZEN = dict(
     # (the prime exists for it), so after this many seconds seeding proceeds on the prime and says
     # so.
     dr_clock_wait_s=30.0,
+    # The same wait where a clock IS coming: this chain's detections solve it, or a co-hosted
+    # chain's solve it adopts is still pending (Receiver.clock_pending). How long that takes
+    # follows the search, which runs unhinted after a restart until the NH joint fit settles, so
+    # the wait holds until the solve and this only bounds it for a solve that never arrives.
+    dr_clock_pending_wait_s=300.0,
     # A receiver-clock drift not re-measured (or re-adopted) for this many seconds expires back to
     # the f_chip*(l-a) model. Only consecutive raw solves refresh the drift EMA, and a wrong drift
     # is what prevents them (it walks the seeds off peak), so a long-unrefreshed value is more

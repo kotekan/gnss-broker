@@ -759,6 +759,37 @@ def _chain_holds_lock(ctx):
     )
 
 
+def dr_clock_wait_limit(ctx, now):
+    """How long seeding stays withheld while the clock is still the prime, s.
+
+    A seed born on the prime puts its tracker a whole receiver clock from the signal, and it
+    is slewed back at the slew cap: 76-152 chips took 46-92 min on 12-06 22:37Z, when the
+    first solve after a restart came at 35 s (the search runs unhinted until the NH joint fit
+    settles; hinted it took 5-10 s) and every chain had stopped waiting at dr_clock_wait_s.
+    So where a clock is coming the wait holds until it arrives: a chain whose detections solve
+    the clock says so on the Receiver each pass it still holds the prime (as the NH joint fit
+    does while its clock-mod-epoch record is unpublished, which the longer codes need), and a
+    chain that adopts waits while any co-hosted chain says so. dr_clock_pending_wait_s bounds
+    that for a solve that never arrives. dr_clock_wait_s stays the limit where nothing is
+    coming: no detectors (--detectors-monitor reads the search, it solves nothing) and no
+    pending donor."""
+    a = ctx.args
+    rx = getattr(ctx, "rx", None)
+    solving = bool(getattr(ctx, "detectors", None)) and not getattr(
+        a, "detectors_monitor", False
+    )
+    if solving and rx is not None:
+        rx.contribute_clock_pending(ctx.chain_id, now)
+    pending = solving or bool(
+        rx is not None
+        and getattr(a, "dr_clock_adopt", False)
+        and rx.clock_pending(exclude=ctx.chain_id, t_now=now)
+    )
+    if not pending:
+        return a.dr_clock_wait_s
+    return max(a.dr_clock_wait_s, getattr(a, "dr_clock_pending_wait_s", 300.0))
+
+
 def _dr_clock_declared(ctx):
     """True when the donor this chain last adopted from now carries a clock_epoch we have not
     adopted yet: it snapped its clock on purpose (bootstrap, re-roll, re-pin) since our last
@@ -3299,13 +3330,14 @@ def stage_dead_reckon(ctx):
         ctx.dr_state["next"] = ctx.drp.now_w + ctx.args.dr_refresh_s
         # Withhold seeding while the clock is still the --dr-clock-chips prime: a seed born without
         # a clock steps by the whole clock at its first re-birth after the bootstrap, and every
-        # satellite steps at once. The wait is short where a solve or an adoption is coming, but a
-        # detector-less chain with no donor never gets one (the prime exists for it), so after
-        # dr_clock_wait_s seeding proceeds on the prime and logs that once.
+        # satellite steps at once. Where a solve or an adoption is coming the wait holds for it
+        # (dr_clock_wait_limit), but a detector-less chain with no donor never gets one (the prime
+        # exists for it), so after dr_clock_wait_s seeding proceeds on the prime and logs that once.
         ctx.drp.hold = False
         if ctx.dr_state.get("clk_primed"):
             _waited = ctx.drp.now_w - ctx.dr_state.get("clk_t", ctx.drp.now_w)
-            if _waited < ctx.args.dr_clock_wait_s:
+            _wait_s = dr_clock_wait_limit(ctx, ctx.drp.now_w)
+            if _waited < _wait_s:
                 _log_rl(
                     "clkwait",
                     "dead-reckon: WITHHOLDING seeds -- the clock is still "
@@ -3316,7 +3348,7 @@ def stage_dead_reckon(ctx):
                     % (
                         ctx.dr_state.get("clk") or 0.0,
                         _waited,
-                        ctx.args.dr_clock_wait_s,
+                        _wait_s,
                         abs(ctx.dr_state.get("clk") or 0.0) or 150.0,
                     ),
                     every_s=10.0,

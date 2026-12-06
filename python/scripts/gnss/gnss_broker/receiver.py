@@ -89,6 +89,7 @@ class Receiver(object):
         self._joint = {}  # JOINT_STATE / TRK_STATE -> a JointReceiverState, in
         # reference chips (JOINT_REF_RATE_HZ) whatever its feeders' chip rates
         self._trk = {}  # chain -> _Shared ({prn: tracker code residual, s}, one cycle's)
+        self._clk_pending = {}  # chain -> t it last said its clock is still to come
         # A live site move (publish /set_site): its sequence number, the east/north/up offset
         # asked for, and the position the first chain to see it computed (site_target).
         self.site_req = {"seq": 0, "d_enu": None, "target": None}
@@ -435,6 +436,22 @@ class Receiver(object):
         same-band ADOPTED, so the log tells a borrowed phase from a measured one.
         """
         return self._best(self._dr, exclude, max_age_s, t_now, key2=None)
+
+    def contribute_clock_pending(self, chain, t):
+        """A chain's clock solve is still to come: its detections will solve the receiver clock
+        and it still holds the prime, or its NH joint fit has not published the clock-mod-epoch
+        record. Said every pass while it lasts, and lapses when the chain stops saying it."""
+        with self._lock:
+            self._clk_pending[chain] = t
+
+    def clock_pending(self, exclude=None, max_age_s=15.0, t_now=None):
+        """The co-hosted chains whose clock solve was still to come within max_age_s."""
+        with self._lock:
+            return sorted(
+                c
+                for c, t in self._clk_pending.items()
+                if c != exclude and (t_now is None or t_now - t <= max_age_s)
+            )
 
     def contribute_clock_mod_epoch(
         self, chain, seconds, epoch_s, n_sats, t, healthy=None
