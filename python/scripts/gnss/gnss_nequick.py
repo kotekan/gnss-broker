@@ -475,11 +475,17 @@ def slant_delay_m(
 
 def orbit_height_m(sysc, prn):
     """Nominal orbit height (m) of a constellation's satellites: BeiDou's GEO and IGSO at
-    35786 km, its MEO at 21528 km; "W" is a LEO constellation at 1100 km."""
+    35786 km, its MEO at 21528 km; "W" (GuoWang) is a LEO constellation at 1100 km, "X"
+    (CentiSpace-1 G05) one at ~960 km."""
     if sysc == "C":
         if 1 <= prn <= 10 or prn in (13, 16) or 59 <= prn <= 63:
             return 35786e3
         return 21528e3
-    return {"G": 20200e3, "E": 23222e3, "R": 19100e3, "S": 35786e3, "W": 1100e3}.get(
-        sysc, 20200e3
-    )
+    return {
+        "G": 20200e3,
+        "E": 23222e3,
+        "R": 19100e3,
+        "S": 35786e3,
+        "W": 1100e3,
+        "X": 960e3,
+    }.get(sysc, 20200e3)

@@ -59,7 +59,9 @@ GNSS_SITE_LL=${GNSS_SITE_LL:-"--lat 49.3199845 --lon -119.62262691 --alt 528.4"}
 # L2OF's carrier is the k = 0 centre (each satellite sits k x 437.5 kHz off it) and code_len the
 # 511-chip C/A primary, not the 20 ms Manchester-tiled code; 587 m chips at 511 kcps.
 # L2P's are 5.11 Mcps chips (58.7 m) on L2OF's carriers; code_len the 1 ms primary, not the 1 s code.
-#   chain  sys carrier_hz   chip_rate_hz  code_len
+# A TLE-table chain (sys W or X) adds a sixth column: its table (the broker's gw-table), the
+# obs writer's geometry.
+#   chain  sys carrier_hz   chip_rate_hz  code_len  [table]
 GNSS_CHAIN_RF="
 gps_l5  G 1176450000 10230000 10230
 gal_e5a E 1176450000 10230000 10230
@@ -80,7 +82,7 @@ gal_e1c E 1575420000  1023000  4092
 sbas_l1 S 1575420000  1023000  1023
 qzss_l5 J 1176450000 10230000 10230
 qzss_l2c J 1227600000   511500 10230
-cs_1176 W 1176450000  2046000  2046
+cs_1176 X 1176450000  2046000  2046 /var/tmp/gnss-guowang/cs_ephem.json
 "
 
 gnss_chains() { echo "$GNSS_CHAIN_RF" | awk 'NF {print $1}'; }
@@ -161,6 +163,7 @@ gnss_component() {
                    --url "$GNSS_BROKER_URL" --combiner "$1" --search "$1"
                    --sys "$2" --band "$1"
                    --carrier-hz "$3" --chip-rate-hz "$4" --code-length "$5"
+                   ${6:+--gw-table "$6"}
                    $GNSS_SITE_LL --frame0-url "$frame0"
                    --out "$GNSS_OBS_OUT/$1_%Y%m%d.jsonl")
         ;;

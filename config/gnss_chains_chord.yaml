@@ -712,9 +712,10 @@ chains:
   # -- 1176.45 MHz: cs_1176 --
   # CentiSpace-1 Group 05 (LEO augmentation satellites, no ICD; NORAD 69582-69588, 69636): BPSK
   # at 2.046 Mcps in 1 ms B1I-family codes, two per satellite in quadrature, no data seen (the
-  # gx10, 2026-12-06). PRN = G2 shift + 1, each code its own slot. Constellation W, as gw_1202:
-  # the orbits and the code epoch (clk_s) come from a TLE table in gw_ephem_table.py's format
-  # (cs-table below, guowang's job), not BRDC. Model-primary with no detectors. Up ~7 h a day
+  # gx10, 2026-12-06). PRN = G2 shift + 1, each code its own slot. Constellation X, its own
+  # letter on gw_1202's machinery (W): the orbits and the code epoch (clk_s) come from a TLE
+  # table in gw_ephem_table.py's format (gw-table below; guowang's cs_ephem_table.py), read into
+  # this chain's own store, not BRDC. Model-primary with no detectors. Up ~7 h a day
   # with passes of a few minutes, and bright: 670-920 % of the system noise on cx19 at 1.7-4.1
   # deg from boresight, 1-3 % in the far sidelobes. Every satellite the table holds is armed
   # (12 codes and 4 probes, 16 slots), not only those near the boresight, so the projection gets their

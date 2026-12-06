@@ -62,7 +62,8 @@ def solve(obs_glob, yaml, smooth_s):
         return None
     discs = {}
     for m in meas:
-        if "disc_chips" in m and m["sys"] != "W":  # GuoWang's TLE model leaves no fix
+        # A TLE model (GuoWang W, CentiSpace X) leaves no fix.
+        if "disc_chips" in m and m["sys"] not in ("W", "X"):
             discs.setdefault(m["group"], []).append(m["disc_chips"])
     off = {g: np.median(d) for g, d in discs.items() if len(d) >= 3}
     off = {g: v for g, v in off.items() if v > DISC_MAX_CHIPS}

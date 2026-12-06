@@ -140,7 +140,7 @@ def observe(ctx, log_rl):
     gw_1202 alone raised the verdict, and with gps_l5's locked satellites unsearched nothing
     cleared it). --no-timebase-vote keeps a chain out the same way."""
     if (
-        ctx.alm_sys == "W"
+        ctx.alm_sys in ("W", "X")
         or ctx.args.almanac_source != "brdc"
         or getattr(ctx.args, "no_timebase_vote", False)
     ):

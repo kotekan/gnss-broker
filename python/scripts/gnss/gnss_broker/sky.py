@@ -12,6 +12,9 @@ from datetime import timedelta
 
 from .transport import _log, _log_rl, _now
 
+# The TLE-table constellations (gnss_ephemeris.TLE_SYS): GuoWang W, CentiSpace-1 X.
+TLE_SYS = ("W", "X")
+
 C_LIGHT = 299792458.0  # m/s
 
 # brdc_predict's re-parse gate on the shared BRDC store, the shorter gate of a constellation on
@@ -129,7 +132,7 @@ def brdc_predict(
     lock = state.setdefault("lock", threading.Lock())
     if lock.acquire(blocking=state["eph"] is None):
         try:
-            if sysc == "W":
+            if sysc in TLE_SYS:
                 gw_refresh(state, now)
             elif state["eph"] is None or (
                 now - state["eph_t"] > gate and now >= state.get("eph_retry_t", 0.0)
@@ -210,7 +213,7 @@ def brdc_predict(
             t_utc.timestamp(),
             bool(v.get("unhealthy")),
         )
-    if sysc == "W":
+    if sysc in TLE_SYS:
         # A GuoWang satellite is in the table only during its pass (load_gw_table), so an
         # empty sky between passes is the table, not a collapse: never bridge it.
         return out
@@ -309,11 +312,12 @@ def _eph_refresh(state, ge, now, t_utc):
         )
 
 
-def gw_store(ge, path):
+def gw_store(ge, path, sysc="W"):
     """The almanac store of a GuoWang chain (constellation W), in brdc_predict's layout: the
     table at `path` (gnss_ephemeris.load_gw_table) in place of BRDC. An unreadable or missing
-    file leaves the store empty until gw_refresh reads one."""
-    state = {"mod": ge, "eph": {}, "eph_t": 0.0, "gw_path": path}
+    file leaves the store empty until gw_refresh reads one. `sysc` is the chain's letter
+    (TLE_SYS): the records are keyed by it."""
+    state = {"mod": ge, "eph": {}, "eph_t": 0.0, "gw_path": path, "sysc": sysc}
     gw_refresh(state, _now())
     return state
 
@@ -336,7 +340,7 @@ def gw_refresh(state, now):
         return
     state["gw_mtime"] = mtime
     try:
-        eph = state["mod"].load_gw_table(path)
+        eph = state["mod"].load_gw_table(path, sysc=state.get("sysc", "W"))
     except Exception as e:
         _log(
             "gw table: %s failed to load (%s); keeping the last table (%d W prns)"

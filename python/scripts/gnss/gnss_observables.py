@@ -212,7 +212,7 @@ def main():
     ap.add_argument(
         "--sys",
         default="G",
-        choices=("G", "E", "C", "R", "S", "J", "W"),
+        choices=("G", "E", "C", "R", "S", "J", "W", "X"),
         help="RINEX constellation letter of the chain's satellites: selects their BRDC "
         "records for the geometry and is written as each row's sys (W, GuoWang, has no "
         "BRDC: its geometry comes from --gw-table)",
@@ -221,7 +221,8 @@ def main():
         "--gw-table",
         help="with --sys W, the broker's GuoWang table (gw-table): the geometry comes from "
         "its decoded-ephemeris arcs (source nav), reread when the file changes; a row on a "
-        "TLE arc, kilometres off, carries none",
+        "TLE arc, kilometres off, carries none. With --sys X (CentiSpace-1), its table's TLE "
+        "records are the geometry",
     )
     ap.add_argument(
         "--band",
@@ -423,13 +424,17 @@ def main():
                 )
             except Exception:
                 cache_newer = False
-        if args.sys == "W":
+        if args.sys in ("W", "X"):
             try:
                 m = os.path.getmtime(args.gw_table)
                 if m != eph_mtime:
+                    # GuoWang keeps only the nav-decoded records; CentiSpace's table (X) has
+                    # no nav records, so all of its records are the geometry.
                     eph = {
-                        k: [r for r in v if r.get("source") == "nav"]
-                        for k, v in load_gw_table(args.gw_table).items()
+                        k: [
+                            r for r in v if args.sys != "W" or r.get("source") == "nav"
+                        ]
+                        for k, v in load_gw_table(args.gw_table, sysc=args.sys).items()
                     }
                     eph_mtime = m
             except (OSError, ValueError, KeyError, TypeError) as e:

@@ -123,7 +123,9 @@ class TestToolTables(unittest.TestCase):
             m = re.search(r'^GNSS_CHAIN_RF="\n(.*?)^"', fh.read(), re.M | re.S)
         rows = [ln.split() for ln in m.group(1).splitlines() if ln.strip()]
         self.assertGreater(len(rows), 5)
-        for chain, sysc, carrier, chip, code in rows:
+        # A TLE-table chain (W, X) carries its table as a sixth column.
+        for chain, sysc, carrier, chip, code, *table in rows:
+            self.assertEqual(bool(table), sysc in ("W", "X"), chain)
             s = signals.get(chain)
             self.assertEqual(
                 (sysc, float(carrier), float(chip), int(code)),

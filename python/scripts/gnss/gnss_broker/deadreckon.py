@@ -2853,7 +2853,7 @@ def _dr_reload(ctx, first, with_dcb=True):
         "t0": time.time(),
     }
     try:
-        if ctx.args.dr_constellation == "W":
+        if ctx.args.dr_constellation in ("W", "X"):
             # GuoWang: the almanac's table store (sky.gw_refresh); no BRDC, DCB or Klobuchar.
             res["eph"] = ctx.brdc_alm["eph"]
             return res
@@ -3000,8 +3000,11 @@ def _dr_apply_reload(ctx, res):
                 "header carries a newer set)" % (_io["src"], _io["age_days"]),
                 every_s=3600.0,
             )
-    if ctx.args.dr_constellation == "W":
-        _log("dead-reckon: GuoWang table loaded (%d W prns)" % len(res["eph"]))
+    if ctx.args.dr_constellation in ("W", "X"):
+        _log(
+            "dead-reckon: %s table loaded (%d prns)"
+            % (ctx.args.dr_constellation, len(res["eph"]))
+        )
         return
     _log(
         "dead-reckon: BRDC loaded (%d sats) -- %.1f s of fetch+parse, off the pass"
@@ -3032,7 +3035,7 @@ def gw_handover(ctx):
     g = ctx.dr_eph_mod.gpst_of_utc(dr_eph_epoch(ctx)[1])
     names = ctx.dr_state.setdefault("gw_name", {})
     for (c, prn), recs in (ctx.dr_state.get("eph") or {}).items():
-        if c != "W":
+        if c not in ("W", "X"):
             continue
         name = None
         for r in recs:
@@ -3190,7 +3193,11 @@ def stage_dead_reckon(ctx):
 
     ctx.drp.t_now_abs is None, never 0.0, until a model is first available: a missing axis time is
     unknown, and every consumer must check for None."""
-    if ctx.dr_state is not None and ctx.args.dr_constellation == "W" and not ctx.pred:
+    if (
+        ctx.dr_state is not None
+        and ctx.args.dr_constellation in ("W", "X")
+        and not ctx.pred
+    ):
         # GuoWang: between passes no table segment covers now, so ctx.pred is empty and the
         # stage below, whose dr_seed drops a set satellite, does not run.
         for prn in list(ctx.dr_state["seeded"]):
@@ -3269,7 +3276,7 @@ def stage_dead_reckon(ctx):
             # The first load is synchronous: with no ephemeris there is nothing to seed from. Every
             # later reload runs on the dr-reload thread.
             _dr_apply_reload(ctx, _dr_reload(ctx, first=True))
-        elif ctx.args.dr_constellation == "W":
+        elif ctx.args.dr_constellation in ("W", "X"):
             # GuoWang: a new table is taken as soon as the almanac's store holds it, and there
             # is nothing to fetch.
             if ctx.dr_state["eph"] is not ctx.brdc_alm["eph"]:

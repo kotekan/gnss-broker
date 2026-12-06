@@ -39,8 +39,8 @@ _SYS = {
     "SBAS": "S",
     "QZSS": "J",
     "GW": "W",
-    # CentiSpace-1 (CS_1176) rides the GuoWang machinery: a TLE table, no broadcast clock.
-    "CS": "W",
+    # CentiSpace-1 (CS_1176): a TLE table like GuoWang's, under its own letter.
+    "CS": "X",
 }
 
 
@@ -136,8 +136,8 @@ _CHAINS = {
     # CentiSpace-1 Group 05 (LEO augmentation satellites, no ICD): BPSK at 2.046 Mcps on
     # 1176.45 MHz, 1 ms codes of the B1I Gold family, two per satellite at one code phase in
     # quadrature, no data seen. PRN = the code's G2 shift + 1; each code is a slot of its own.
-    # Constellation W: the geometry is a TLE table (gw_ephem_table.py's format) with the code
-    # epoch in its clk_s, as gw_1202's.
+    # Constellation X: the geometry is a TLE table (gw_ephem_table.py's format) with the code
+    # epoch in its clk_s, as gw_1202's (W).
     "cs_1176": ("CS_1176", None, None),
 }
 
@@ -313,6 +313,7 @@ class SignalDef(object):
         "SBAS": "SBAS",
         "QZSS": "QZSS",
         "GW": "GuoWang",
+        "CS": "CentiSpace",
     }
 
     @property

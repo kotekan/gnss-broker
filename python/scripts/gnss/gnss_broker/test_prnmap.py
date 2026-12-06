@@ -383,7 +383,7 @@ def test_boresight_rank():
 def set_prns_range(desc):
     """The PRNs the node's /set_prns takes for a manifest descriptor (gnss::min_prn and
     gnss::max_prn, gnssSignal.hpp)."""
-    if desc == "GW_1202":
+    if desc in ("GW_1202", "CS_1176"):  # numbered by code shift + 1 (max_prn)
         return 1, 2047
     if desc.startswith("QZSS_"):
         return 193, 202
