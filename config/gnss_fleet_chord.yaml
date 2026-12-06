@@ -414,6 +414,15 @@ common:
     # sidelobes (from 1248.3: E05, E09, E16, E23, E31 and E33 held ~0.001 each at 1254.3 MHz);
     # those two are extended in place above and in fleet-lane-transfer.
         - gw_1202:1258.3-1278.7
+    # 2026-12-06 (KV: widen the CentiSpace lanes): CentiSpace-1's lanes over the whole L5 lobe.
+    # BPSK at 2.046 Mcps about 1176.45 MHz: the chain's own channels are the main lobe
+    # (1174.40-1178.50), and its sidelobes at +-3.1, +-5.1 and +-7.2 MHz were left in the
+    # projected L5 waterfall during every pass of the 12-06 night (1172-1174 and 1178-1180 MHz
+    # 0.3-2.7 Jy, 1170-1172 and 1180-1182 MHz 0.3-0.8 Jy, the core at the 0.2 Jy floor; cx43,
+    # fixtures/l5_leftover_1127/ywing.py). 1166.2-1186.7 holds five sidelobes either side, ~98 %
+    # of the power against 90 % in the main lobe. Every GPU tracks cs_1176, so the relay needs
+    # no entry.
+        - cs_1176:1166.2-1186.7
     # 2026-11-08: L2C's range widened from P(Y)'s main lobe (1217.4-1237.8) to the M-code's two
     # main lobes (BOC(10,5): 1227.6 +-10.23 +-5.115 MHz). G13's upper M-code lobe at 1237.8 MHz
     # stayed 31-32 dB over quiet in the projected channels against 34 in control on 11-05..07,
