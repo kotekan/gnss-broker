@@ -290,8 +290,13 @@ class TestPredictAll(unittest.TestCase):
 
     def _same(self, got, want, what):
         self.assertEqual(list(got), list(want), what)  # the same satellites, in order
+        # tle_table marks a TLE table's record (W, X) and is no part of the prediction: the
+        # reference has no such key, so it is checked here and set aside.
+        for k, v in got.items():
+            self.assertEqual(bool(v.get("tle_table")), k[0] in ge.TLE_SYS, (what, k))
         got = {
-            k: {f: x for f, x in v.items() if f != "unhealthy"} for k, v in got.items()
+            k: {f: x for f, x in v.items() if f not in ("unhealthy", "tle_table")}
+            for k, v in got.items()
         }
         self.assertEqual(got, want, what)
 
