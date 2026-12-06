@@ -127,6 +127,22 @@ def load(path, since_s, cn0_min):
     return out, n, kept
 
 
+def half_cycle_match(step_m, a, la, b, lb, tol_m, bands=None, kmax=4):
+    """(band, k, k half wavelengths in m) for the best k = 1..kmax half-cycle multiple of
+    either band (of those in `bands`, if given) within tol_m of step_m (m, positive), or
+    None."""
+    cand = [
+        (abs(step_m - k * lam / 2.0), nm, k, k * lam / 2.0)
+        for nm, lam in ((a, la), (b, lb))
+        if bands is None or nm in bands
+        for k in range(1, kmax + 1)
+    ]
+    if not cand:
+        return None
+    best = min(cand)
+    return None if best[0] > tol_m else best[1:]
+
+
 def joint_arcs(A, B, prn, max_gap_hops):
     """(runs, why): runs of common grid hops over which both bands' arc key holds and no gap
     exceeds max_gap_hops; why[i] names what started run i."""
@@ -180,9 +196,12 @@ def main():
     ap.add_argument(
         "--cn0-min",
         type=float,
-        default=25.0,
+        default=15.0,
         help="minimum cn0_kcoh_dbhz (dB-Hz) for a row to be used, applied to each band: "
-        "a dead PRN's fleet ADR is a noise walk that reads as tens of TECU",
+        "a dead PRN's fleet ADR is a noise walk that reads as tens of TECU. 15 since "
+        "2026-12-06 (25 before): cn0_kcoh reads 18-20 dB under the prompt on a data "
+        "signal (L2C CM, B3I, L1 C/A), so 25 cut 10 %% of their samples into holes; "
+        "--max-noise-tecu still drops a replica on noise",
     )
     ap.add_argument("--min-arc-s", type=float, default=300.0)
     ap.add_argument(
@@ -202,6 +221,33 @@ def main():
         "change is a jump in one band, not sky. 0 disables.",
     )
     ap.add_argument(
+        "--repair-half-cycles",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="a --step-m jump that is k half cycles of either band (k = 1..4, within "
+        "--repair-tol-m) is taken out, the nominal k half wavelengths exactly, and the arc "
+        "goes on; any other jump still cuts it. A data signal tracked with unknown bits "
+        "(L2C CM, B3I, L1 C/A, B1I) slips by half cycles: on the 12-04 night this "
+        "doubled the time-weighted median arc of L5 x L2C and B2a x B3I "
+        "(fixtures/tec_1205/arc_repair.py). On by default.",
+    )
+    ap.add_argument(
+        "--repair-tol-m",
+        type=float,
+        default=0.012,
+        help="how close (m) a jump must come to k half wavelengths to be repaired",
+    )
+    ap.add_argument(
+        "--repair-bands",
+        default="gps_l1ca,bds_b1i,bds_b3i,sbas_l1",
+        help="the bands whose half cycles are repaired: the data signals tracked with "
+        "unknown bits. On a pilot a jump is a fleet-ADR glitch of any size, and a k half "
+        "wave window (k = 1..4, two bands) admits a fifth to a third of them by chance "
+        "(12-06: 15-32 %% of E5a, E1C, L5 and B2a jumps against 19-25 %% expected; L1 C/A "
+        "87 %% against 25 %%, 71 %% within 5 mm); a chance repair leaves its residual as a "
+        "step inside the arc.",
+    )
+    ap.add_argument(
         "--max-noise-tecu",
         type=float,
         default=0.5,
@@ -219,6 +265,7 @@ def main():
     since = time.time() - args.since_h * 3600.0
     pairs = [p.split(":") for p in (args.pair or DEFAULT_PAIRS)]
     max_gap_hops = int(args.max_gap_s * GRID_HOPS / GRID_SECONDS)
+    rbands = {x.strip() for x in args.repair_bands.split(",") if x.strip()}
 
     bands = sorted({b for p in pairs for b in p})
     data = {}
@@ -253,18 +300,22 @@ def main():
         A, B = data[a], data[b]
         nseg0 = nseg
         boundaries, short = collections.Counter(), collections.Counter()
+        repaired = collections.Counter()
         for prn in sorted(set(A) & set(B)):
             segs, why = joint_arcs(A, B, prn, max_gap_hops)
+            # Per-hop correction (m) the half-cycle repair adds to the combination.
+            corr = {}
             if args.step_m > 0:
                 # Split at steps. A weak satellite's fleet ADR takes half-cycle-class jumps that
                 # fadr_arc does not flag (the arc is the accumulator's continuity, not its
                 # sanity), and one such jump inside a 30-min arc dominates every statistic of
                 # it. A change of the combination larger than --step-m between hops less than
-                # three grid periods apart is a jump in one band or the other, and the arc is
-                # cut there.
+                # three grid periods apart is a jump in one band or the other: a jump of k half
+                # wavelengths of either band is taken out (--repair-half-cycles), any other
+                # cuts the arc.
                 cut, cwhy = [], []
                 for seg, w in zip(segs, why):
-                    cur = [seg[0]]
+                    cur, off = [seg[0]], 0.0
                     cwhy.append(w)
                     for h0, h in zip(seg, seg[1:]):
                         d = (la * A[prn][h][0] - lb * B[prn][h][0]) - (
@@ -274,9 +325,24 @@ def main():
                             abs(d) > args.step_m
                             and (A[prn][h][2] - A[prn][h0][2]) < 3.0 * GRID_SECONDS
                         ):
-                            cut.append(cur)
-                            cur = []
-                            cwhy.append("step")
+                            fix = (
+                                half_cycle_match(
+                                    abs(d), a, la, b, lb, args.repair_tol_m, rbands
+                                )
+                                if args.repair_half_cycles
+                                else None
+                            )
+                            if fix is None:
+                                cut.append(cur)
+                                cur, off = [], 0.0
+                                cwhy.append("step")
+                            else:
+                                # The nominal k half wavelengths, exact: taking out the measured
+                                # step would add its two samples' noise at every slip.
+                                off -= math.copysign(fix[2], d)
+                                repaired["%s %d half" % (fix[0], fix[1])] += 1
+                        if off:
+                            corr[h] = off
                         cur.append(h)
                     cut.append(cur)
                 segs, why = cut, cwhy
@@ -293,7 +359,10 @@ def main():
                 #     la*adr_a - lb*adr_b = I_a - I_b = mpt*TEC     with mpt > 0 for fa < fb.
                 # No minus. A check: the fitted slope of TEC against the obliquity factor (the
                 # vertical TEC) must come out positive.
-                gf = [(la * A[prn][h][0] - lb * B[prn][h][0]) / mpt for h in seg]
+                gf = [
+                    (la * A[prn][h][0] - lb * B[prn][h][0] + corr.get(h, 0.0)) / mpt
+                    for h in seg
+                ]
                 m = sum(gf) / len(gf)
                 gf = [x - m for x in gf]  # relative: the arc constant is unknown
                 sd = math.sqrt(sum(x * x for x in gf) / len(gf))
@@ -343,6 +412,11 @@ def main():
             "          kept arcs begin at: %s | pieces too short (< %.0f s or 30 hops) begin at: %s"
             % (dict(boundaries), args.min_arc_s, dict(short))
         )
+        if repaired:
+            print(
+                "          half-cycle slips repaired: %d %s"
+                % (sum(repaired.values()), dict(repaired.most_common(6)))
+            )
 
     if not rows:
         sys.exit("no joint arcs -- try --since-h larger or --cn0-min lower")
