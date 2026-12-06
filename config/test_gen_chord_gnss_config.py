@@ -2784,6 +2784,93 @@ def test_psi_synth_follows_the_row():
         )
 
 
+def _leaves(node, path=()):
+    """{path: value} of every leaf of a parsed config."""
+    if isinstance(node, dict):
+        out = {}
+        for k, v in node.items():
+            out.update(_leaves(v, path + (str(k),)))
+        return out
+    if isinstance(node, list) and any(isinstance(v, dict) for v in node):
+        out = {}
+        for i, v in enumerate(node):
+            out.update(_leaves(v, path + (str(i),)))
+        return out
+    return {path: node}
+
+
+def test_chain_descriptor_swaps_one_chain():
+    """--chain-descriptor gives one chain of a node another code of the same chain: only that
+    chain's signal and the two properties its length sets move, the data-symbol endpoint
+    --nav-symbols gave the row's descriptor goes with the name, and a code of another chain,
+    carrier or chip rate, the primary and an unknown option are refused."""
+    if kotekan_src.SRC is None:
+        print("  [SKIP] node config: no kotekan tree to render the base from")
+        return
+    rows = gnss_chain_table.load()
+    signals = ["%s:%s" % (r.descriptor, r.prns) for r in rows[1:]]
+    flags = ["--epl-from-prompt", "--psi-synth"]
+    flags += ["--nav-symbols", "GPS_L2C_CM,BDS_B2B_I"]
+    kw = dict(signals=signals, exempt="5940-6626,7982-8144")
+    swap = "gps_l2c=GPS_L2C_CL,record-cp-mod-chips=10230,psi-synth=false"
+    exc, base = _lane_transfer_node(flags=flags, **kw)
+    check(exc is None, "cx51 generates with the table's rows (%s)" % exc)
+    try:
+        exc2, cl = _lane_transfer_node(flags=flags + ["--chain-descriptor", swap], **kw)
+    finally:
+        g._CHAIN_ROWS[:] = []
+    check(exc2 is None, "cx51 generates with --chain-descriptor %s (%s)" % (swap, exc2))
+    if exc is not None or exc2 is not None:
+        return
+    a, b = _leaves(base), _leaves(cl)
+    moved = {
+        (p[-1], a.get(p), b.get(p)) for p in set(a) | set(b) if a.get(p) != b.get(p)
+    }
+    where = {p[:-1] for p in set(a) | set(b) if a.get(p) != b.get(p)}
+
+    def chain_of(path):
+        """The chain a stage or command belongs to: its name's, else its signal's."""
+        node = cl
+        for k in path:
+            node = node[int(k)] if isinstance(node, list) else node[k]
+        if "gps_l2c" in "/".join(path):
+            return "gps_l2c"
+        return g.broker_chain_name(node.get("signal", ""))
+
+    want = {
+        ("signal", "GPS_L2C_CM", "GPS_L2C_CL"),
+        ("psi_synth", True, False),
+        ("record_cp_mod_chips", None, 10230.0),
+        ("set_nav_symbols_endpoint", "/gnss1_gps_l2c_inject/set_nav_symbols", None),
+    }
+    check(
+        moved == want,
+        "the swap moves the chain's four values and no other (%s)"
+        % sorted(moved ^ want, key=str),
+    )
+    check(
+        where and all(chain_of(w) == "gps_l2c" for w in where),
+        "every moved value is on a gps_l2c stage (%s)"
+        % sorted("/".join(w) for w in where),
+    )
+    for bad, why in (
+        ("gps_l2c=GPS_L5_Q_NH", "a code of chain gps_l5"),
+        ("gps_l5=GPS_L5_Q", "the primary"),
+        ("gps_l9=GPS_L2C_CL", "no chain gps_l9"),
+        ("gps_l2c=GPS_L2C_CL,psi-synth=no", "neither"),
+    ):
+        try:
+            exc, _ = _lane_transfer_node(
+                flags=flags + ["--chain-descriptor", bad], **kw
+            )
+        finally:
+            g._CHAIN_ROWS[:] = []
+        check(
+            exc is not None and why in exc,
+            "%s is refused: %s (%s)" % (bad, why, exc),
+        )
+
+
 _ARR4 = {"live_element_ranges": [[0, 1], [64, 65]]}
 
 

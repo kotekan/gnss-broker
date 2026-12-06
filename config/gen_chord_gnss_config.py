@@ -331,6 +331,73 @@ def chain_row(chain):
     return chain["row"] if chain else chain_rows()[0]
 
 
+def apply_chain_descriptors(args):
+    """--chain-descriptor KEY=NAME[,record-cp-mod-chips=N][,psi-synth=true|false]: on this node
+    chain KEY despreads NAME in place of its row's descriptor, and the --extra-signal that
+    names the row's descriptor is renamed with it.
+
+    NAME is another code of the same chain on the same carrier at the same chip rate (a pilot
+    for its data component: GPS_L2C_CL for GPS_L2C_CM), so the chain's stages, endpoints,
+    covering channels and tap spacing stay the row's and the broker's chain is the same one.
+    The two row properties a code's length sets may follow the name; the rest of the row
+    stands. The primary is not a row to swap: its descriptor is the base's signals.primary.
+    """
+    table = signal_table()
+    rows = chain_rows()
+    for spec in args.chain_descriptor or []:
+        key, _, rest = spec.partition("=")
+        name, *opts = [x.strip() for x in rest.split(",")]
+        i = next((k for k, r in enumerate(rows) if r.key == key), None)
+        if i is None:
+            raise SystemExit(
+                f"--chain-descriptor {spec}: no chain {key} in the chains table"
+            )
+        if i == 0:
+            raise SystemExit(
+                f"--chain-descriptor {spec}: {key} is the primary, whose descriptor "
+                "is the base's signals.primary"
+            )
+        old = rows[i].descriptor
+        if name not in table:
+            raise SystemExit(
+                f"--chain-descriptor {spec}: unknown signal {name} "
+                "(not in gnssSignal.hpp)"
+            )
+        if gnss_chain_table.chain_key(name) != key:
+            raise SystemExit(
+                f"--chain-descriptor {spec}: {name} is a code of chain "
+                f"{gnss_chain_table.chain_key(name)}, not of {key}"
+            )
+        moved = [
+            k
+            for k in ("carrier_hz", "chip_rate_hz")
+            if old in table and table[name][k] != table[old][k]
+        ]
+        if moved:
+            raise SystemExit(
+                f"--chain-descriptor {spec}: {name} differs from the row's {old} in "
+                f"{', '.join(moved)}, which set the chain's covering channels and tap "
+                "spacing"
+            )
+        new = {"descriptor": name}
+        for opt in opts:
+            k, _, v = opt.partition("=")
+            if k == "record-cp-mod-chips" and v.isdigit() and int(v) > 0:
+                new["record_cp_mod_chips"] = int(v)
+            elif k == "psi-synth" and v in ("true", "false"):
+                new["psi_synth"] = v == "true"
+            else:
+                raise SystemExit(
+                    f"--chain-descriptor {spec}: {opt!r} is neither "
+                    "record-cp-mod-chips=N nor psi-synth=true|false"
+                )
+        rows[i] = rows[i]._replace(**new)
+        args.extra_signal = [
+            name + e[len(old) :] if e.partition(":")[0] == old else e
+            for e in args.extra_signal or []
+        ]
+
+
 _FLEET = []
 
 
@@ -4383,6 +4450,20 @@ def main():
         "PRNs. See docs/CHORD_MULTIBAND.md.",
     )
     ap.add_argument(
+        "--chain-descriptor",
+        action="append",
+        default=[],
+        metavar="KEY=NAME[,record-cp-mod-chips=N][,psi-synth=true|false]",
+        help="this node's chain KEY (its broker key, e.g. gps_l2c) despreads the "
+        "descriptor NAME in place of its chains-table row's: another code of the same "
+        "chain, carrier and chip rate, e.g. --chain-descriptor "
+        "gps_l2c=GPS_L2C_CL,record-cp-mod-chips=10230,psi-synth=false for the L2C "
+        "pilot. The row's record-cp-mod-chips and psi-synth, which the code's length "
+        "sets, may follow NAME; its other properties stand. A node key in the manifest "
+        "(config/gnss_fleet_chord.yaml nodes:), for bringing a code up on one node "
+        "before its row changes. Repeatable.",
+    )
+    ap.add_argument(
         "--elem-positions-file",
         default="",
         help="element positions for steering, in place of the array epoch's "
@@ -5171,6 +5252,7 @@ def main():
     if args.node not in node_names(cfg):
         raise SystemExit(f"unknown node {args.node}")
     check_telem_windows()
+    apply_chain_descriptors(args)
     check_descriptors(cfg, args)
     check_tree_golden()
 
