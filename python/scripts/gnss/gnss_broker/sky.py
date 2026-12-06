@@ -331,8 +331,8 @@ def gw_refresh(state, now):
     except OSError as e:
         _log_rl(
             "gw-table",
-            "gw table: %s unreadable (%s); keeping the last table (%d W prns)"
-            % (path, e, len(state["eph"])),
+            "gw table: %s unreadable (%s); keeping the last table (%d %s prns)"
+            % (path, e, len(state["eph"]), state.get("sysc", "W")),
             every_s=600.0,
         )
         return
@@ -343,14 +343,14 @@ def gw_refresh(state, now):
         eph = state["mod"].load_gw_table(path, sysc=state.get("sysc", "W"))
     except Exception as e:
         _log(
-            "gw table: %s failed to load (%s); keeping the last table (%d W prns)"
-            % (path, e, len(state["eph"]))
+            "gw table: %s failed to load (%s); keeping the last table (%d %s prns)"
+            % (path, e, len(state["eph"]), state.get("sysc", "W"))
         )
         return
     state["eph"], state["eph_t"] = eph, now
     _log(
-        "gw table: %s loaded (%d W prns, %d pass segments)"
-        % (path, len(eph), sum(len(v) for v in eph.values()))
+        "gw table: %s loaded (%d %s prns, %d pass segments)"
+        % (path, len(eph), state.get("sysc", "W"), sum(len(v) for v in eph.values()))
     )
 
 

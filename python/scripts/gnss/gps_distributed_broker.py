@@ -526,8 +526,8 @@ def main(argv=None, rx=None, publisher=None):
             lambda: _sky.gw_store(_alm_eph_mod, args.gw_table, sysc=alm_sys),
         )
         _log(
-            "almanac: GuoWang table %s (%d W prns) @ (%.4f, %.4f)"
-            % (args.gw_table, len(brdc_alm["eph"]), args.lat, args.lon)
+            "almanac: TLE table %s (%d %s prns) @ (%.4f, %.4f)"
+            % (args.gw_table, len(brdc_alm["eph"]), alm_sys, args.lat, args.lon)
         )
     elif args.almanac and args.almanac_source == "brdc":
         try:
