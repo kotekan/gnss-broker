@@ -140,10 +140,11 @@ def test_malformed_rows():
 def test_psi_synth():
     t = repo()
     off = [r.key for r in t if not r.psi_synth]
-    # The two codes with no period shorter than the code: L2C CL (1.5 s) and GLONASS L2 P (1 s).
+    # The codes with no period shorter than the code: L2C CL (1.5 s) and GLONASS L2 P (1 s).
     check(
-        off == ["gps_l2c", "glo_l2p"],
-        "psi-synth defaults to true; only gps_l2c and glo_l2p turn it off (%s)" % off,
+        off == ["gps_l2c", "qzss_l2c", "glo_l2p"],
+        "psi-synth defaults to true; only the L2C CL rows and glo_l2p turn it off (%s)"
+        % off,
     )
     t[1] = t[1]._replace(psi_synth="no")
     bad = " | ".join(ct.validate(t))

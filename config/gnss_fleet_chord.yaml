@@ -939,20 +939,23 @@ chains:
       proj-sys: G
       shared-ref-band: qzss_l5
 
-    # QZSS L2C CM (GPS L2C's structure on PRNs 193..202, QZSS_L2C_CM), on gps_l2c's channels
-    # with its derived DLL spacing. Only the Block II satellites send L2C (IS-QZSS-PNT-006
+    # QZSS L2C CL, the pilot (GPS L2C's structure on PRNs 193..202, QZSS_L2C_CL), on gps_l2c's
+    # channels with its derived DLL spacing, record modulus and Phi gather. Only the Block II
+    # satellites send L2C (IS-QZSS-PNT-006
     # Table 3.2.1-1): 194/195/196, which rise to el ~17 in the north-west, and 199 (QZS-3),
     # geostationary at el -23 here; QZS-5/6/7 (197, 200, 201) send no L2 signal. Model-primary,
     # as qzss_l5. The noise probes are qzss_l5's: 199, 200 (el -41, no L2C) and 193, a code no
     # satellite sends. A band of its own in the shared reference, as qzss_l5.
     - id: 19
       key: qzss_l2c
-      descriptor: QZSS_L2C_CM
+      descriptor: QZSS_L2C_CL
       prns: 194,195,196,199,200,193
       dll-spacing-chips: fleet
+      record-cp-mod-chips: 10230
       telem-rows: 14
       proj-sys: G
       shared-ref-band: qzss_l2c
+      psi-synth: false
 
     # 1246.0 + k x 0.4375 MHz: GLONASS L2 P, the high-accuracy FDMA signal on L2OF's carriers, in
     # quadrature with it: one 1 s code at 5.11 Mcps on every satellite (glonassPCode.hpp; not in
