@@ -1089,6 +1089,65 @@ chains:
         spectrum-endpoints: null
         dll-combiners: fleet
 
+  # -- 1575.42 MHz: bds_b1c --
+  # BeiDou B1C-p, the BDS-3 dataless pilot on the L1 carrier, beside bds_b1i: with bds_b2a a
+  # pilot-to-pilot pair at BeiDou's widest lever (B2a x B1C 0.129 m/TECU), as gal_e5a x gal_e1c.
+  # Transmitted QMBOC(6,1,4/33), despread as BOC(1,1) on gal_e1c's 22 channels with its tap
+  # spacing and fast loop. The 10 ms primary carries a per-PRN 1800-period overlay (18 s, frames
+  # on multiples of 18 s of BDT) that the nodes apply per code period from the index
+  # dr-nav-symbols puts on every seed; the model works mod the 18 s, the clock mod the 10 ms
+  # primary. Model-primary with no detectors, seeded from BRDC and gps_l5's clock; B1C's
+  # TGD_B1Cp is in B-CNAV1 and not in the RINEX 3 records, so its group delay is 0 unless the
+  # bias product carries it (gnss_ephemeris.group_delay_s). BDS-3 only: signals.py's PRN floor
+  # arms the capability gate.
+    bds_b1c:
+        signal: bds_b1c
+        # The overlay's index on every seed: the absolute code period at ref_hop, in BDT.
+        dr-nav-symbols: true
+        presence-admit-displaced: true
+        seed-phase-transport: true
+        dr-clock-adopt: true
+        joint-consume: clk,rate
+    # Not in the joint state yet, as gal_e1c.
+        rrate-state: false
+        rrate-kcoh-feed: 0
+        fleet-trim-url: "http://127.0.0.1:12051/fleet_trim"
+    # BOC(1,1) at gal_e1c's spacing: its slower fast loop.
+        fleet-trim-bandwidth: 1.4
+        fleet-trim-readback: 1
+        trackers: fleet
+        combiner: fleet
+    # No phase-slope fit: an instance's two channels are 16 ids apart, as on gal_e1c.
+        spectrum-endpoints: null
+        dll-combiners: fleet
+
+  # -- 1575.42 MHz: gps_l1c --
+  # GPS L1C-p, the Block III dataless pilot under L1 C/A: with gps_l5 a pilot-to-pilot pair at
+  # GPS's widest lever (L5 x L1C 0.129 m/TECU) on the ten satellites that send it.
+  # TMBOC(6,1,4/33) despread as BOC(1,1); lobe, spacing, fast loop and overlay handling as
+  # bds_b1c (the 1800-period L1CO, frames on multiples of 18 s of GPS time). Model-primary with
+  # no detectors, seeded from BRDC and gps_l5's clock.
+    gps_l1c:
+        signal: gps_l1c
+        # The overlay's index on every seed: the absolute code period at ref_hop, in GPS time.
+        dr-nav-symbols: true
+    # Block III only (prnmap's L1C rule): the PRNs it excludes are neither predicted nor seeded.
+        signal-capability: gps_l1c
+        presence-admit-displaced: true
+        seed-phase-transport: true
+        dr-clock-adopt: true
+        joint-consume: clk,rate
+    # Not in the joint state yet, as gps_l1ca.
+        rrate-state: false
+        rrate-kcoh-feed: 0
+        fleet-trim-url: "http://127.0.0.1:12051/fleet_trim"
+        fleet-trim-bandwidth: 1.4
+        fleet-trim-readback: 1
+        trackers: fleet
+        combiner: fleet
+        spectrum-endpoints: null
+        dll-combiners: fleet
+
   # -- 1575.42 MHz: sbas_l1 --
   # SBAS L1, sbas_l5's GEOs on the C/A code family (the SBAS PRNs' G2 delays, gpsCACode): data
   # only, 250 bps through rate-1/2 FEC to 500 sps, so a record sums ~5 unknown symbol signs as

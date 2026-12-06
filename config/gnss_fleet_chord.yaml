@@ -978,6 +978,37 @@ chains:
       # per slot at 6 channels), so the injector takes the Phi gather (~1 ms per frame more GPU).
       psi-synth: false
 
+    # 1575.42 MHz: BeiDou B1C-p, the BDS-3 pilot on the GPS L1 / Galileo E1 carrier, beside bds_b1i (which stays
+    # whole): the same rays without a data sign, and BeiDou's native lanes in the L1 lobe. Transmitted
+    # QMBOC(6,1,4/33) and despread as BOC(1,1), so gal_e1c's 22-channel lobe (exempt above), tap spacing and fast
+    # loop. Its 10230-chip code (10 ms) carries a per-PRN 1800-period overlay (18 s) that no descriptor tiles: the
+    # trackers apply it per code period from each seed's nav_frame_at_ref (gnssTrackChain.hpp, psi-synth only; the
+    # chain's broker needs dr-nav-symbols), so a record's prompt keeps its sign. Without that index a record still
+    # holds a whole period, but its sign is the overlay's, as on a 100 sps data signal. bds_b1i's list (B1I x B1C
+    # and B2a x B1C on the same slots); the broker's capability gate cuts it to BDS-3. Seeded from the broker's
+    # model. Needs a binary with the overlay (kotekan kv/pilot-overlay 7b26be2fe).
+    - id: 21
+      key: bds_b1c
+      descriptor: BDS_B1C_P
+      prns: 6,7,8,11,12,13,14,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42
+      dll-spacing-chips: 0.2
+      telem-rows: 24
+      proj-sys: C
+      shared-ref-band: b1c
+
+    # 1575.42 MHz: GPS L1C-p, the Block III pilot under L1 C/A's carrier: TMBOC(6,1,4/33) despread as BOC(1,1),
+    # with bds_b1c's lobe, spacing and overlay handling (its 1800-period L1CO, per PRN). PRNs: the ten Block III
+    # satellites (SVN 74-83), per the IGS registry's block types, as gen_fleet.py --check-prns judges; a new
+    # launch adds its PRN here. gps_l1ca keeps all 32: L1 C/A is still what every GPS satellite sends.
+    - id: 22
+      key: gps_l1c
+      descriptor: GPS_L1C_P
+      prns: 1,4,11,13,14,18,20,21,23,28
+      dll-spacing-chips: 0.2
+      telem-rows: 14
+      proj-sys: G
+      shared-ref-band: l1c
+
     # 1176.45 MHz: CentiSpace-1 Group 05 (Beijing Future Navigation's LEO augmentation satellites,
     # NORAD 69582-69588 and 69636, launched 2026; no public ICD), the leftover in the L5 core found
     # 12-05 (fixtures/l5_leftover_1127). BPSK at 2.046 Mcps in 1 ms codes of the BeiDou B1I Gold

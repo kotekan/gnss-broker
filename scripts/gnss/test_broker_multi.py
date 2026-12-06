@@ -72,6 +72,8 @@ PINNED_DLL_SPACING = {
     "bds_b1i": 0.5,
     "gps_l1ca": 0.5,
     "gal_e1c": 0.2,
+    "bds_b1c": 0.2,
+    "gps_l1c": 0.2,
     "sbas_l1": 0.5,
     "qzss_l2c": 0.33,
 }

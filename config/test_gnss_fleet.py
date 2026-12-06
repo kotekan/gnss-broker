@@ -140,7 +140,7 @@ def test_instances():
         "L1 C/A on eleven GPUs, none on the combs 8-12 (%s)" % l1,
     )
     try:
-        fl.instances("gps_l1c")
+        fl.instances("gal_e1b")
         check(False, "a chain no node builds is refused")
     except gf.FleetError as e:
         check("no node builds it" in str(e), "a chain no node builds is refused")

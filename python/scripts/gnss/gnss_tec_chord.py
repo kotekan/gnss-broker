@@ -55,6 +55,8 @@ FREQ = {
     "bds_b1i": 1561.098e6,
     "gps_l1ca": 1575.42e6,
     "gal_e1c": 1575.42e6,
+    "bds_b1c": 1575.42e6,
+    "gps_l1c": 1575.42e6,
 }
 SYSOF = {"gps": "G", "gal": "E", "bds": "C", "glo": "R"}
 # Default pairs: the widest frequency lever each constellation has, so the m/TECU factor is
