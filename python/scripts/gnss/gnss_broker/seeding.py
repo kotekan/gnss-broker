@@ -1378,6 +1378,23 @@ def stage_push_seeds(ctx):
                 d["code_phase_at_ref_chips"] = (
                     d["code_phase_at_ref_chips"] + ctx.dls.trim[prn]
                 ) % _tmod
+        # --dr-nav-symbols on a chain whose at-ref phase is carried over lc_seg > 1 periods
+        # (L1C-P and B1C-P under seed-phase-transport: the 1800-period overlay, so mod 18 s). The
+        # node indexes a record's period as nav_frame_at_ref + floor(phase / one period)
+        # (gnssTrackChain record_specs), counting periods from phase 0, while nav_frame_at_ref
+        # is already the period at ref; shipped as the index of phase 0's period, the node's sum
+        # lands on the period at ref. Without it each seed's overlay sat off by its period within
+        # the 18 s and the records kept the overlay's flips (12-06: kcoh 30-34 dB under the
+        # prompt, as on a data signal, against 13 dB on gal_e1c).
+        _cpr = d.get("code_phase_at_ref_chips")
+        if (
+            _nav_chips
+            and ctx.lc_seg > 1
+            and "nav_frame_at_ref" in d
+            and _cpr is not None
+            and _cpr >= 0.0
+        ):
+            d["nav_frame_at_ref"] -= int(_cpr // _nav_chips)
         if ctx.jrc is not None and prn not in ctx.probe_set:
             # Probes are excepted: no carrier, and a moving trim moves the reported Doppler, which
             # the beam map's churn gate reads as sky. A satellite whose rrate row has not converged

@@ -65,5 +65,66 @@ class NavSymbolFields(unittest.TestCase):
         self.assertEqual(moved["nav_frame_at_ref"], base["nav_frame_at_ref"] - 1)
 
 
+def _push(seed, lc_seg, trim=0.0):
+    """stage_push_seeds on one seed: the posted copy."""
+    from gnss_broker import seeding
+
+    c = types.SimpleNamespace(
+        seeds={7: dict(seed)},
+        dls=types.SimpleNamespace(trim={7: trim} if trim else {}),
+        lc_seg=lc_seg,
+        code_len=10230,
+        jrc=None,
+        probe_set=set(),
+        args=types.SimpleNamespace(rrate_command=False),
+        rr_cmd_new={},
+        rf=types.SimpleNamespace(cmd_applied={}),
+        payload=[],
+    )
+    seeding.stage_push_seeds(c)
+    return c.payload[0]
+
+
+class OverlayIndexOverLongPhase(unittest.TestCase):
+    """L1C-P / B1C-P (lc_seg 1800, the at-ref phase mod 18 s): the node adds the at-ref phase's
+    whole periods to nav_frame_at_ref, so the broker ships the index of phase 0's period.
+    """
+
+    def _seed(self, k, within):
+        cp = k * 10230 + within
+        return dict(
+            code_phase_chips=cp,
+            code_phase_at_ref_chips=cp,
+            # the period at ref: absolute, k into the 18 s
+            nav_frame_at_ref=1_000_000 + k,
+            nav_phase_at_ref=within,
+            nav_frame_chips=10230,
+        )
+
+    def test_index_of_phase_zero(self):
+        d = _push(self._seed(850, 4321.5), 1800)
+        self.assertEqual(d["nav_frame_at_ref"], 1_000_000)
+        # what the node computes for the period at ref: the true one
+        self.assertEqual(
+            d["nav_frame_at_ref"] + int(d["code_phase_at_ref_chips"] // 10230),
+            1_000_850,
+        )
+
+    def test_with_a_trim_across_a_period(self):
+        d = _push(self._seed(850, 10229.0), 1800, trim=3.0)
+        # the trim moves the period at ref on by one; the node's sum still lands on it
+        self.assertEqual(
+            d["nav_frame_at_ref"] + int(d["code_phase_at_ref_chips"] // 10230),
+            1_000_851,
+        )
+
+    def test_one_period_chain_unchanged(self):
+        s = self._seed(0, 4321.5)
+        self.assertEqual(_push(s, 1)["nav_frame_at_ref"], 1_000_000)
+        s = dict(s, nav_frame_at_ref=1_000_000)
+        s.pop("code_phase_at_ref_chips")
+        self.assertEqual(_push(s, 1800)["nav_frame_at_ref"], 1_000_000)
+
+
 if __name__ == "__main__":
     unittest.main()
