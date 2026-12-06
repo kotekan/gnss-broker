@@ -59,16 +59,18 @@ FREQ = {
     "gps_l1c": 1575.42e6,
 }
 SYSOF = {"gps": "G", "gal": "E", "bds": "C", "glo": "R"}
-# Default pairs: the widest frequency lever each constellation has, so the m/TECU factor is
-# large and the phase noise divides down. E5a x E6 = 0.0447 m/TECU, B2a x B3I 0.0407,
-# L5 x L2C 0.0237. Pooling all three is what fills the sky for a movie; each pair carries its
-# own receiver constant, which the per-arc mean removes. GLONASS's pair is L3OC x L2OC
-# (0.0202, the K slots only): pass --pair glo_l3oc:glo_l2oc. It joins the defaults once both
-# chains' observables cover the days asked for, since a missing band file is fatal here.
-# The widest levers, B2a x B1I (0.126 m/TECU), L5 x L1 C/A and E5a x E1 (0.129), are on the
-# 150-1600 MHz band: pass --pair bds_b2a:bds_b1i, gps_l5:gps_l1ca or gal_e5a:gal_e1c until they
-# join the defaults on the same terms.
-DEFAULT_PAIRS = ["gal_e5a:gal_e6", "bds_b2a:bds_b3i", "gps_l5:gps_l2c"]
+# Default pairs. Galileo: E5a x E1C (0.129 m/TECU), both pilots, the widest lever on the fleet.
+# Since 2026-12-06 (E5a x E6 before): against the IGS station DRAO's own carrier arcs on
+# 12-02..12-04 its shape error was 0.75-0.87 TECU rms where E5a x E6 (0.0447 m/TECU) read
+# 2.0-2.15, because the band-to-band carrier wander is ~0.1 m in every pair and divides by the
+# lever (fixtures/tec_1205). gal_e1c observables start 2026-11-12: pass --pair gal_e5a:gal_e6
+# for an earlier day, since a missing band file is fatal here. BeiDou and GPS keep
+# B2a x B3I (0.0407) and L5 x L2C (0.0237) until their L1 pilots (bds_b1c, gps_l1c: on the
+# fleet since 2026-12-06) have a night against DRAO; pass --pair bds_b2a:bds_b1c,
+# gps_l5:gps_l1c, bds_b2a:bds_b1i or gps_l5:gps_l1ca for the wide levers now. Each pair
+# carries its own receiver constant, which the per-arc mean removes. GLONASS's pair is
+# L3OC x L2OC (0.0202, the K slots only): pass --pair glo_l3oc:glo_l2oc.
+DEFAULT_PAIRS = ["gal_e5a:gal_e1c", "bds_b2a:bds_b3i", "gps_l5:gps_l2c"]
 
 
 def load(path, since_s, cn0_min):

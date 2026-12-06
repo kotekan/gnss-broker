@@ -13,7 +13,9 @@ paired at the same fleet grid hop, arcs keyed (fadr_arc, fadr_hop0) in both, coh
 25 dB-Hz on both, a hole > 30 s ends an arc, a 1-s change > 5 cm splits it, >= 300 s and 30
 hops, local-scatter noise <= 0.5 TECU. One difference: samples are keyed (F-engine epoch, hop)
 and a change of epoch ends an arc, so a window that crosses an F-engine re-base, which
-restarts the hop count, cannot pair across it.
+restarts the hop count, cannot pair across it. These are the product's rules to 2026-12-06;
+since then it gates at 15 dB-Hz and takes half-cycle slips of the data bands out instead of
+splitting there (gnss_tec_chord.py --repair-half-cycles), which this tool does not mirror.
 
 Per transit and pair, every satellite with clean TEC on both bands (C/N0 >= 25, el >= 15) in
 the 2 min before the window's entry (--pad-s before it) is classified by what is left at the
