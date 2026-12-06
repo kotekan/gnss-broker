@@ -791,6 +791,21 @@ def dr_clock_adopt_rx(ctx):
     # below resolves which of our periods it is in.
     _rx_xband = False
     _rx_xext = None
+    # Same band, another code: a donor whose code differs from ours in length and chip rate
+    # (gps_l5's 10230 chips at 10.23 Mcps beside cs_1176's 2046 at 2.046 Mcps, both 1 ms) still
+    # publishes a time. Convert it through the chip rates as across bands, when its window in
+    # time covers our period; the refusal below stays for an equal chip rate, where a different
+    # length means a different period.
+    _sib0 = ctx.drp.rx_sib
+    if (
+        _sib0 is not None
+        and _sib0.extra.get("code_length") not in (None, ctx.code_len)
+        and _sib0.extra.get("chip_rate_hz")
+        and abs(_sib0.extra["chip_rate_hz"] - ctx.args.chip_rate_hz) > 1.0
+        and _sib0.extra["code_length"] / _sib0.extra["chip_rate_hz"]
+        >= ctx.code_len / ctx.args.chip_rate_hz * (1.0 - 1e-9)
+    ):
+        _rx_xband = True
     if ctx.drp.rx_sib is None and ctx.args.dr_clock_adopt and not ctx.drp.offs:
         _cand = ctx.rx.dr_clock_any_band(exclude=ctx.chain_id, t_now=ctx.t0)
         if _cand is not None and _cand.extra.get("healthy") is False:

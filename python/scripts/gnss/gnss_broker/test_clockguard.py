@@ -599,6 +599,40 @@ def test_crossband_bound_is_a_time():
         )
 
 
+def test_same_band_other_chip_rate_converts():
+    print(
+        "same band, another chip rate: cs_1176 (2.046 Mcps, 2046 chips = 1 ms) takes "
+        "gps_l5's clock"
+    )
+    _capture()
+    rx = Receiver(log=lambda m: None)
+    c = _consumer(rx, "cs_1176", 2.046e6, 2046, "1176.45MHz")
+    r = 2.046e6 / L5_RATE
+    _donor(rx, 100.0, TRUE_CLK)
+    n = len(LOGS)
+    _adopt(c, 100.5)
+    want = (TRUE_CLK * r) % 2046
+    check(
+        abs(c.dr_state["clk"] - want) < 1e-6 and "clk_primed" not in c.dr_state,
+        "the same-band donor's clock is converted through the chip rates (%.4f chips, want "
+        "%.4f), not refused" % (c.dr_state["clk"], want),
+    )
+    check(
+        not _logged("not adoptable across code lengths", n),
+        "no code-length refusal for a donor with the same window in time",
+    )
+    # An equal chip rate with another length is a different period: still refused.
+    rx = Receiver(log=lambda m: None)
+    c = _consumer(rx, "other_l5", L5_RATE, 2 * L5_LEN, "1176.45MHz")
+    _donor(rx, 100.0, TRUE_CLK)
+    n = len(LOGS)
+    _adopt(c, 100.5)
+    check(
+        c.dr_state.get("clk_primed") and _logged("not adoptable across code lengths", n),
+        "an equal chip rate with another code length is still refused",
+    )
+
+
 class _FakeJoint(object):
     def __init__(self, clk, sigma=0.05, n=14):
         self.clk, self._sigma, self.L, self.clk_rate = clk, sigma, L5_LEN, 0.0
@@ -984,6 +1018,7 @@ if __name__ == "__main__":
     test_transit_freeze()
     test_confirmed_clock_never_rerolled()
     test_crossband_bound_is_a_time()
+    test_same_band_other_chip_rate_converts()
     test_escape_suppressed_by_joint_adoption()
     test_samesband_refusal_holds_zero_rate()
     test_samesband_unhealthy_donor_withheld()
