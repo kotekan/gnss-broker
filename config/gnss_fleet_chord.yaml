@@ -1006,7 +1006,14 @@ nodes:
     # 2026-12-04: cx43 carried the in-channel update and protection as canaries (12:47Z, 20:32Z); both are in
     # common since the fleet cycle of the 12-04/05 night.
     # cx43 ran the native deflation on three workers first (12-04 21:12Z, cores fixed 22:06Z); now common.
-    cx43: {rows-capture: "0", lane-dump-period-s: 0.04}
+    # chain-descriptor: cx43's gps_l2c instance (GPU 1, channel 6287) despreads the dataless pilot CL in place of the
+    # row's CM, the pilot's bring-up on one node. CL's 767250 chips / 1.5 s have no shorter period, so no Psi table
+    # (the Phi gather, as glo_l2p's), and record slot 2 wraps at CM's 10230 chips, the period the broker keeps the
+    # chain's clock mod. The other instances' CM channels still sum with this one in the fleet loop, and an unwiped
+    # data bit flips them against it: a bring-up state, not one to leave standing. End it by dropping the key (CM
+    # again) or by moving the three properties to the row (CL on every instance).
+    cx43: {rows-capture: "0", lane-dump-period-s: 0.04,
+           chain-descriptor: "gps_l2c=GPS_L2C_CL,record-cp-mod-chips=10230,psi-synth=false"}
     cx44: {}
     # #190 canary, second attempt (the first, 10-20 12:16-12:27Z, relaunched every ~3 min: the
     # assembler slot was already at ~99% on the fleet binary at 96 elements, the elem
