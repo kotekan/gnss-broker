@@ -107,7 +107,7 @@ common:
     # the chains named take them on <chain>inject/set_nav_symbols and wipe them from the replica
     # (gnssTrackChain.hpp); their brokers need dr-nav-symbols. B3I's endpoint waits idle for the
     # gx10's B3I time marks. Needs a binary with the wipe (builds/fleet-ccd212f26-cu135).
-    nav-symbols: "GPS_L2C_CM,BDS_B2B_I,BDS_B3I_NH"
+    nav-symbols: "BDS_B2B_I,BDS_B3I_NH"
     # Every GPU's voltage copy holds each frame until it is 0.5 s old, so those symbols (~0.2-0.4 s
     # old at the relay) arrive first; host buffers +12 frames (~13.6 GB/node). Every node at once:
     # the fleet trim waits one window for a late node. Restart the broker after the cycle.
@@ -728,7 +728,7 @@ chains:
       proj-sys: E
       shared-ref-band: e6
 
-    # 1227.6 MHz: GPS L2C CM. CM and CL interleave chip by chip, so the combined stream runs at
+    # 1227.6 MHz: GPS L2C CL, the dataless pilot. CM and CL interleave chip by chip, so the combined stream runs at
     # twice the 511.5 kcps component rate (comb_mult 2). The generator's covering band (one
     # component chip rate either side) is 6 freq_ids, fewer than the comb stride of 8, so only
     # some instances hold a channel of it: the generator skips the chain on a GPU with none,
@@ -736,9 +736,12 @@ chains:
     # dll_min_instances (2) for the DLL and coh_min_instances (3) for the coherent sum
     # (constants in cli.py _FROZEN).
     # PRNs: the L2C-capable satellites in the IGS registry (IIR-M and later; G02, G16, G19
-    # and G22 excluded). CM, not CL: CM's 10230 chips / 20 ms fit the record geometry the
-    # fleet runs, while CL's 767250 chips / 1.5 s need their own bring-up. Seeded from the
-    # broker's model, like B3I and E6.
+    # and G22 excluded). CL, not CM: the pilot carries no data symbols, so a record's prompt
+    # keeps its sign and the carrier is whole-cycle without a symbol stream. CL's 767250 chips
+    # / 1.5 s have no shorter period, so no Psi table (the Phi gather, as glo_l2p's), and
+    # record slot 2 wraps at 10230 chips, CM's 20 ms period, which the broker keeps the
+    # chain's clock mod; the 20 ms segment within the 1.5 s is placed from absolute time, as
+    # glo_l2oc's. Seeded from the broker's model, like B3I and E6.
     # DLL spacing, derived from the fleet (`fleet`): each instance despreads one 195 kHz
     # channel, whose |sinc|^2 nulls at 2.6 CM chips, but the fleet loop sums the contiguous L2C
     # channels coherently, an N-channel Dirichlet whose first null is 1/(NB), 2.62/N CM chips:
@@ -753,12 +756,14 @@ chains:
     # number here, picked by an e2e sweep, until the gap closes.
     - id: 9
       key: gps_l2c
-      descriptor: GPS_L2C_CM
+      descriptor: GPS_L2C_CL
       prns: 1,3,4,5,6,7,8,9,10,11,12,13,14,15,17,18,20,21,23,24,25,26,27,28,29,30,31,32
       dll-spacing-chips: fleet
+      record-cp-mod-chips: 10230
       telem-rows: 18
       proj-sys: G
       shared-ref-band: l2c
+      psi-synth: false
 
     # 1202.025 MHz: GLONASS L3OC-p, the dataless pilot of GLONASS's CDMA signal, with the
     # shared NH10 tiled into a 10 ms code (GLO_L3OC_P_NH). The PRN is the L3OC code index,
@@ -1006,14 +1011,7 @@ nodes:
     # 2026-12-04: cx43 carried the in-channel update and protection as canaries (12:47Z, 20:32Z); both are in
     # common since the fleet cycle of the 12-04/05 night.
     # cx43 ran the native deflation on three workers first (12-04 21:12Z, cores fixed 22:06Z); now common.
-    # chain-descriptor: cx43's gps_l2c instance (GPU 1, channel 6287) despreads the dataless pilot CL in place of the
-    # row's CM, the pilot's bring-up on one node. CL's 767250 chips / 1.5 s have no shorter period, so no Psi table
-    # (the Phi gather, as glo_l2p's), and record slot 2 wraps at CM's 10230 chips, the period the broker keeps the
-    # chain's clock mod. The other instances' CM channels still sum with this one in the fleet loop, and an unwiped
-    # data bit flips them against it: a bring-up state, not one to leave standing. End it by dropping the key (CM
-    # again) or by moving the three properties to the row (CL on every instance).
-    cx43: {rows-capture: "0", lane-dump-period-s: 0.04,
-           chain-descriptor: "gps_l2c=GPS_L2C_CL,record-cp-mod-chips=10230,psi-synth=false"}
+    cx43: {rows-capture: "0", lane-dump-period-s: 0.04}
     cx44: {}
     # #190 canary, second attempt (the first, 10-20 12:16-12:27Z, relaunched every ~3 min: the
     # assembler slot was already at ~99% on the fleet binary at 96 elements, the elem

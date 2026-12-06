@@ -2807,18 +2807,25 @@ def test_chain_descriptor_swaps_one_chain():
     if kotekan_src.SRC is None:
         print("  [SKIP] node config: no kotekan tree to render the base from")
         return
-    rows = gnss_chain_table.load()
+    # The swap is tested from a table whose gps_l2c row is the data component, whichever of
+    # the pair the manifest's row holds.
+    cm = dict(descriptor="GPS_L2C_CM", record_cp_mod_chips=None, psi_synth=True)
+    rows = [
+        r._replace(**cm) if r.key == "gps_l2c" else r for r in gnss_chain_table.load()
+    ]
     signals = ["%s:%s" % (r.descriptor, r.prns) for r in rows[1:]]
     flags = ["--epl-from-prompt", "--psi-synth"]
     flags += ["--nav-symbols", "GPS_L2C_CM,BDS_B2B_I"]
     kw = dict(signals=signals, exempt="5940-6626,7982-8144")
     swap = "gps_l2c=GPS_L2C_CL,record-cp-mod-chips=10230,psi-synth=false"
-    exc, base = _lane_transfer_node(flags=flags, **kw)
-    check(exc is None, "cx51 generates with the table's rows (%s)" % exc)
     try:
+        g._CHAIN_ROWS[:] = rows
+        exc, base = _lane_transfer_node(flags=flags, **kw)
+        g._CHAIN_ROWS[:] = rows
         exc2, cl = _lane_transfer_node(flags=flags + ["--chain-descriptor", swap], **kw)
     finally:
         g._CHAIN_ROWS[:] = []
+    check(exc is None, "cx51 generates with the table's rows (%s)" % exc)
     check(exc2 is None, "cx51 generates with --chain-descriptor %s (%s)" % (swap, exc2))
     if exc is not None or exc2 is not None:
         return
@@ -2860,6 +2867,7 @@ def test_chain_descriptor_swaps_one_chain():
         ("gps_l2c=GPS_L2C_CL,psi-synth=no", "neither"),
     ):
         try:
+            g._CHAIN_ROWS[:] = rows
             exc, _ = _lane_transfer_node(
                 flags=flags + ["--chain-descriptor", bad], **kw
             )

@@ -819,19 +819,18 @@ chains:
         dll-combiners: fleet
 
   # -- 1227.60 MHz: gps_l2c --
-  # GPS L2C CM, broadcast by every gps_l5 satellite and by Block IIR-M: a second GPS carrier,
+  # GPS L2C, broadcast by every gps_l5 satellite and by Block IIR-M: a second GPS carrier,
   # a same-constellation equation for tau_band. CM and CL interleave chip by chip (comb_mult 2,
-  # a 1.023 Mcps combined stream); code phases here are in CM chips (511.5 kcps, 10230 chips
-  # per 20 ms). CM rather than CL: CM's 20 ms period fits the record geometry the fleet runs,
-  # CL's 1.5 s does not. Model-primary with no detectors, like the chains above.
+  # a 1.023 Mcps combined stream); code phases here are in component chips (511.5 kcps, 10230
+  # per 20 ms CM period). The nodes despread CL, the dataless pilot (767250 chips, 1.5 s): the
+  # model and the seeds are mod CL's period, its 20 ms segment placed from absolute time, and
+  # the clock is kept mod CM's 20 ms. Model-primary with no detectors, like the chains above.
   # The generator's covering band (config/chord_band_plan.py: the CM chip rate plus Doppler
   # either side) is six freq_ids, 6283-6288, fewer than the 8-id comb stride, so a node holds
   # at most one, on one GPU. The fleet loop combines the instances that report, so sensitivity
   # is fleet-wide, and a PRN an instance never despreads is skipped by the combine.
     gps_l2c:
         signal: gps_l2c
-        # The streamed data symbols' index on every seed (the node's set_nav_symbols wipe).
-        dr-nav-symbols: true
     # As gps_l5's gate, cut for L2C (Block IIR-M and later): the PRNs it excludes are neither
     # predicted nor seeded, and the PRN map refuses them a slot from `signal` alone. The startup
     # line "signal-capability gps_l2c: N PRN(s) excluded by the IGS registry (...)" lists them.
@@ -840,7 +839,7 @@ chains:
     # adoption also takes the clock mod 20 ms from gps_l5's NH joint fit (nh-joint); without a
     # record under an hour old the clock stays primed.
         dr-clock-adopt: true
-    # The phase ships in CM chips; the node's propagate_seed scales it by comb_mult.
+    # The phase ships in component chips; the node's propagate_seed scales it by comb_mult.
         seed-phase-transport: true
         presence-admit-displaced: true
         joint-consume: clk,rate
