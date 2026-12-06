@@ -203,6 +203,9 @@ class RangeAccelerationTest(unittest.TestCase):
         quad = lin + 0.5 * v0["range_acc_mps2"] * 25.0
         self.assertGreater(abs(v5[("W", 5)]["range_m"] - lin), 100.0)
         self.assertLess(abs(v5[("W", 5)]["range_m"] - quad), 5.0)
+        # ...and is marked a TLE table's (dead reckoning keeps its detections out of the
+        # receiver-clock solve: its clock is a fitted theta).
+        self.assertTrue(v0.get("tle_table"))
 
 
 class DarkProbeTest(unittest.TestCase):

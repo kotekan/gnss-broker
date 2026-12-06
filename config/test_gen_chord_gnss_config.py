@@ -338,6 +338,39 @@ def test_bds3s_prns_root_key():
     check(got == [58], "node config: bds3s_prns %r" % (got,))
 
 
+def test_aggregator_cs1176_search():
+    """CS_1176:<pilots> as an extra search (KV 12-06): a cs_1176_search stage on the L5 merged comb,
+    CentiSpace-1's six pilot codes (PRN = G2 shift + 1, up to 1437) at 1176.45 MHz, the same
+    channels and buffer as gps_search, differing from it only in signal and PRNs."""
+    agg = ["--aggregator-instance", "cx19", "--aggregator-cores", "0,1,2,3,4,5"]
+    pilots = [25, 53, 239, 456, 462, 1437]
+    rc, out, err = run_gen(
+        "--base",
+        BASE,
+        "--node",
+        "cx19",
+        *agg,
+        "--aggregator-extra-search",
+        "CS_1176:" + ",".join(map(str, pilots)),
+    )
+    c = yaml.safe_load(out) if rc == 0 else {}
+    s, g = c.get("cs_1176_search", {}), c.get("gps_search", {})
+    check(
+        s.get("signal") == "CS_1176" and s.get("prns") == pilots,
+        "cs_1176_search: CS_1176 on the six pilots (rc %d %s)"
+        % (rc, err.strip()[-200:]),
+    )
+    check(
+        s.get("f_offset") == 1176450000.0 and s.get("in_buf") == g.get("in_buf"),
+        "cs_1176_search: 1176.45 MHz on gps_search's merged buffer",
+    )
+    check(
+        s.get("channel_ids") == g.get("channel_ids")
+        and sorted(k for k in set(s) | set(g) if s.get(k) != g.get(k)) == ["prns", "signal"],
+        "cs_1176_search: gps_search's channels; only the signal and PRNs differ",
+    )
+
+
 def test_aggregator_nh_sync():
     """--aggregator-nh-sync SIGNAL turns that extra search from nh_search to nh_sync, and only
     that one; a signal with no extra search is refused."""

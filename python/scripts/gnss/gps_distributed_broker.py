@@ -87,6 +87,7 @@ from gnss_broker.fits import (  # noqa: E402
     rate_residuals,
     cp_rate_from_code_bias,
     merge_detections,
+    pair_detections,
 )
 from gnss_broker.publish import FleetPublisher  # noqa: E402
 from gnss_broker.seed import Seed  # noqa: E402
@@ -1659,6 +1660,10 @@ def main(argv=None, rx=None, publisher=None):
                         cp_long,
                         cp_at_ref,
                     )
+        # --detections-pair: a satellite's second code (CentiSpace-1's data code, in quadrature
+        # with its pilot at one code epoch) takes the pilot's detection when it has none of its
+        # own; the search holds only the pilots.
+        pair_detections(best, getattr(args, "detections_pair", None))
         _dets = merge_detections(_det_lists)
         if _dets:
             last_dets[:] = _dets  # published verbatim (see FleetPublisher)

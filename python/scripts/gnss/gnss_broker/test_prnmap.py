@@ -1765,6 +1765,16 @@ def main():
         "a 404 counts as tried, with no map: the sweep can complete around it",
     )
 
+    # A chain that takes detections only for --detectors-prns (cs_1176: the CentiSpace-1 pilots;
+    # bds_b2a: C58) has no followers: its search holds its own list, sized to those PRNs.
+    _fc = Ctx([1, 2, 3], {1: 40.0})
+    check(
+        prnmap._followers(_fc) == ["http://search1"],
+        "a search is a follower by default",
+    )
+    _fc = Ctx([1, 2, 3], {1: 40.0}, detectors_prns=[25, 53])
+    check(prnmap._followers(_fc) == [], "no follower under --detectors-prns")
+
     test_boresight_rank()
     test_sbas_apply()
     test_chains_config()

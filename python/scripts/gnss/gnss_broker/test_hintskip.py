@@ -185,7 +185,24 @@ def drift_checks():
         deadreckon.joint_read, deadreckon._log_rl = saved
 
 
+def solve_exclusion_checks():
+    """clock_solve_excluded: which detections stay out of the receiver-clock solve."""
+    ctx = make_ctx()
+    ctx.unhealthy = {12}
+    ex = deadreckon.clock_solve_excluded
+    check(ex(ctx, 5, {"el": 40.0}) is None, "a broadcast satellite enters the solve")
+    check(ex(ctx, 9, ctx.drp.pd[("G", 9)]) is not None, "not a clock known to 10 chips")
+    check(
+        ex(ctx, 25, {"el": 40.0, "tle_table": True, "clk_sigma_s": 0.0})
+        == "TLE table clock",
+        "not a TLE table's satellite (CentiSpace-1 on cs_1176: theta is a fit, not a broadcast)",
+    )
+    check(ex(ctx, 12, {"el": 40.0}) == "unhealthy", "not an unhealthy one")
+
+
 def main():
+    print("\nclock_solve_excluded")
+    solve_exclusion_checks()
     print("\ndr_can_seed")
     ctx = make_ctx()
     check(deadreckon.dr_can_seed(ctx, 5), "a broadcast orbit on a fresh clock")

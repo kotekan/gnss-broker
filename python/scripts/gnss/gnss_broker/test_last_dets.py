@@ -74,8 +74,48 @@ def test_poll_site():
     check(len(merged) == 1, "the poll merges the lists with merge_detections")
 
 
+def test_pair():
+    """--detections-pair (CentiSpace-1: the search holds each satellite's pilot only): a pilot's
+    detection seeds its partner when the partner has none; a partner's own detection stands;
+    a missing pilot fills nothing."""
+    pair = getattr(fits, "pair_detections", None)
+    check(pair is not None, "fits.pair_detections exists")
+    if pair is None:
+        return
+    d25, d1365, d53 = (40.0, 100.0, 7.0), (35.0, 99.0, 8.0), (30.0, -50.0, 3.0)
+    best = {25: d25, 53: d53}
+    filled = pair(best, {25: 1365, 53: 1368, 239: 1696})
+    check(
+        best[1365] == d25 and best[1368] == d53,
+        "each pilot's detection seeds its partner",
+    )
+    check(
+        1696 not in best and sorted(filled) == [1365, 1368],
+        "no pilot detection, no partner",
+    )
+    best = {25: d25, 1365: d1365}
+    check(
+        pair(best, {25: 1365}) == [] and best[1365] == d1365,
+        "a partner's own detection stands",
+    )
+    best = {25: d25}
+    check(pair(best, None) == [] and best == {25: d25}, "no pairs: nothing changes")
+    from gnss_broker.cli import parse_detections_pair
+
+    check(
+        parse_detections_pair("25:1365, 1437:226") == {25: 1365, 1437: 226},
+        "--detections-pair parses PILOT:PARTNER items",
+    )
+    for bad in ("25:25", "25:1365,25:1368", "25:1365,1365:226", "25"):
+        try:
+            parse_detections_pair(bad)
+            check(False, "--detections-pair refuses %r" % bad)
+        except Exception:
+            check(True, "--detections-pair refuses %r" % bad)
+
+
 def main():
-    for fn in (test_merge, test_poll_site):
+    for fn in (test_merge, test_poll_site, test_pair):
         print(fn.__name__)
         fn()
     print("\n%s (%d failure(s))" % ("FAIL" if _fails else "ALL PASS", len(_fails)))

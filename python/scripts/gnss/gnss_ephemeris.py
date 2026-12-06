@@ -1202,6 +1202,10 @@ def predict_all(
         )
         if e["sys"] in TLE_SYS:
             out[key]["range_acc_mps2"] = range_acc
+            # A TLE table's record: its clock (clk_s) is a theta fitted to this receiver's
+            # own tracking, not a broadcast (dead reckoning keeps its detections out of the
+            # receiver-clock solve).
+            out[key]["tle_table"] = True
         # How well the record knows the clock: a GuoWang TLE record's library theta to
         # microseconds, the sender's own broadcast bias to tens of nanoseconds, a predicted
         # record (PREDICTED_MARK) to half a microsecond, a pointing record (POINTING_MARK) not

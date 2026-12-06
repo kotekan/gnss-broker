@@ -715,7 +715,7 @@ chains:
   # gx10, 2026-12-06). PRN = G2 shift + 1, each code its own slot. Constellation X, its own
   # letter on gw_1202's machinery (W): the orbits and the code epoch (clk_s) come from a TLE
   # table in gw_ephem_table.py's format (gw-table below; guowang's cs_ephem_table.py), read into
-  # this chain's own store, not BRDC. Model-primary with no detectors. Up ~7 h a day
+  # this chain's own store, not BRDC. Seeded by the aggregator's cs_1176_search (below). Up ~7 h a day
   # with passes of a few minutes, and bright: 670-920 % of the system noise on cx19 at 1.7-4.1
   # deg from boresight, 1-3 % in the far sidelobes. Every satellite the table holds is armed
   # (12 codes and 4 probes, 16 slots), not only those near the boresight, so the projection gets their
@@ -730,6 +730,31 @@ chains:
         probe-dark: true
         probe-dark-prns: "1,2,3,4"
         dr-clock-adopt: true
+    # The aggregator's cs_1176_search (KV 12-06) finds a rising satellite's code phase in one
+    # 16 ms window over all 2046 chips, hinted with the table's Doppler, instead of the table's
+    # clock offset (theta) being stepped 0.45 us every 30 s until the DLL catches it. The search
+    # holds the six pilots (each satellite's first code; the second carries 2 ksps data in
+    # bursts, gx10 12-06), and each pilot's detection also seeds its data code (detections-pair:
+    # one code epoch, in quadrature). Every code is listed in detectors-prns, so detections own
+    # the seeds and the model never slews a locked code toward a theta it has not measured;
+    # the dark probes stay model-seeded. The detections neither set the clock-frequency bias,
+    # vote on the time base nor feed the joint state, and stay out of the receiver-clock solve
+    # (a TLE table's clock is a fitted theta: deadreckon.clock_solve_excluded): the clock is
+    # still the one dr-clock-adopt takes from a same-band donor. The search's GPU grid spans
+    # +-4.1 kHz at 1176 MHz, so the hint margins stay under 4 kHz (a TLE Doppler is good to
+    # ~20 Hz here). detectors-monitor: the canary, detections logged against the tracker's locks
+    # (SEARCH-MONITOR) and withheld from every seed until it is dropped.
+        detectors: http://localhost:12050/cs_1176_search
+        detectors-prns: "25,53,239,456,462,1437,1365,1368,1696,1965,1524,226"
+        detections-pair: "25:1365,53:1368,239:1696,456:1965,462:1524,1437:226"
+        detectors-monitor: true
+        narrow-search: true
+        search-margin-hz: 300
+        search-margin-wide-hz: 2000
+        freq-bias-adopt: true
+        no-timebase-vote: true
+        joint-no-feed: true
+        seed-phase-transport: true
         fleet-trim-url: "http://127.0.0.1:12051/fleet_trim"
         fleet-trim-bandwidth: 2.5
         fleet-trim-readback: 1

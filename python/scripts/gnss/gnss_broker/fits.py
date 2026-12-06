@@ -674,3 +674,17 @@ def merge_detections(lists):
     every detector's detections, in detector order. Empty when no detector reported any; the
     caller then keeps serving the previous cycle's."""
     return [d for dets in lists if dets for d in dets]
+
+
+def pair_detections(best, pairs):
+    """--detections-pair: in the cycle's best-detection dict (prn -> detection tuple), give each
+    partner PRN its pilot's detection when the partner has none of its own. For a satellite
+    that sends two codes at one code epoch (CentiSpace-1: a pilot and, in quadrature, a data
+    code), whose search holds only the pilots: same Doppler, same code phase. In place; returns
+    the partners filled."""
+    filled = []
+    for pilot, partner in (pairs or {}).items():
+        if pilot in best and partner not in best:
+            best[partner] = best[pilot]
+            filled.append(partner)
+    return filled

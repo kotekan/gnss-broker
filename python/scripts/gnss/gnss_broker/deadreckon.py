@@ -3075,6 +3075,26 @@ def gw_handover(ctx):
         )
 
 
+def clock_solve_excluded(ctx, prn, pv):
+    """Why a PRN's detection stays out of the receiver-clock solve (its prediction record pv),
+    or None when it enters. Its detection still seeds it either way.
+
+    - a clock the model knows only to more than half a chip (clk_sigma_s: a pointing record, a
+      GuoWang TLE record's library theta) would pull the solve off;
+    - a TLE table's satellite (gnss_ephemeris.TLE_SYS: GuoWang, CentiSpace-1) has for its clock
+      a theta fitted to this receiver's own tracking, so its detection measures that fit, not
+      the receiver clock; a chain of them (cs_1176, seeded by its search) keeps the clock it
+      adopts from a same-band donor (dr-clock-adopt), which a non-empty solve switches off;
+    - an unhealthy satellite's clock is not trusted."""
+    if pv.get("clk_sigma_s", 0.0) * ctx.args.chip_rate_hz > 0.5:
+        return "clock known to more than half a chip"
+    if pv.get("tle_table"):
+        return "TLE table clock"
+    if prn in ctx.unhealthy:
+        return "unhealthy"
+    return None
+
+
 def _det_offset(ctx, prn, det):
     """One detection -> (d_i, cp_loc, t_i): the receiver-clock offset the solve takes the
     circular median of, the physical code phase it was built from, and the detection's time.
@@ -3703,13 +3723,7 @@ def stage_dead_reckon(ctx):
                 _pv = ctx.drp.pd.get((ctx.drp.tag, prn))
                 if _pv is None:
                     continue
-                # A satellite whose clock the model knows only to more than half a chip (a
-                # GuoWang TLE record's library theta, clk_sigma_s) would pull the solve off; its
-                # detection still seeds it.
-                if _pv.get("clk_sigma_s", 0.0) * ctx.args.chip_rate_hz > 0.5:
-                    continue
-                # Nor does an unhealthy satellite's clock enter the solve.
-                if prn in ctx.unhealthy:
+                if clock_solve_excluded(ctx, prn, _pv):
                     continue
                 d_i, cp_loc, t_i = _det_offset(ctx, prn, det)
                 det_age[prn] = ctx.drp.t_now_abs - t_i

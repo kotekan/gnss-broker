@@ -58,10 +58,16 @@ aggregator:
         #   BDS_B2A_P:58       bds_b2a_search, BeiDou-3S M2-S (C58) on its own B2a pilot code
         #                      (bds3s-prns below), hinted from its TLE pointing record by bds_b2a
         #                      (detectors-prns 58): the seed the model cannot give it (no clock).
+        #   CS_1176:25,...     cs_1176_search, CentiSpace-1 Group 05's pilot codes (the first code of
+        #                      each satellite; the second carries 2 ksps data in bursts, gx10 12-06),
+        #                      hinted from the TLE table's Doppler by cs_1176 (detectors-prns): a
+        #                      rising satellite is found in one 16 ms window over all 2046 chips,
+        #                      not by stepping its clock offset 0.45 us every 30 s (KV 12-06).
         aggregator-extra-search:
             - GAL_E5A_Q
             - "GPS_L5_Q:131,133,135"
             - "BDS_B2A_P:58"
+            - "CS_1176:25,53,239,456,462,1437"
         # Searches on a comb of their own, every node's --search-band feed for that signal (common
         # search-band below), on each node GPU's search port + 100:
         #   BDS_B3I:58         bds_b3i_search, C58 on M2-S's B3I code (G1 untruncated), seeding

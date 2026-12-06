@@ -677,6 +677,26 @@ def _boresight_arg(v):
     return (az, el)
 
 
+def parse_detections_pair(s):
+    """--detections-pair 'P:Q,...' -> {pilot PRN: partner PRN}. A PRN twice (as either member)
+    is an error: each partner takes one pilot's detection."""
+    out, seen = {}, set()
+    for item in (x.strip() for x in (s or "").split(",")):
+        if not item:
+            continue
+        try:
+            p, q = (int(v) for v in item.split(":"))
+        except ValueError:
+            raise argparse.ArgumentTypeError("expected PILOT:PARTNER, got %r" % item)
+        if p == q or p in seen or q in seen:
+            raise argparse.ArgumentTypeError(
+                "PRN repeated in --detections-pair: %r" % item
+            )
+        seen.update((p, q))
+        out[p] = q
+    return out
+
+
 def build_parser(description):
     """The broker's argument parser; `description` is the --help text (the broker's docstring)."""
     ap = argparse.ArgumentParser(
@@ -711,6 +731,16 @@ def build_parser(description):
         "model's as on a chain with no detectors (slewed while locked). For a model-primary "
         "chain that needs the search for one satellite the model cannot seed (BeiDou-3S "
         "M2-S, C58). Default: all.",
+    )
+    ap.add_argument(
+        "--detections-pair",
+        type=parse_detections_pair,
+        default={},
+        help="comma list of PILOT:PARTNER PRN pairs: a satellite that sends two codes at one "
+        "code epoch (CentiSpace-1, a pilot and a data code in quadrature), whose search "
+        "holds only the pilot. Each cycle a pilot's detection, when the partner has none of "
+        "its own, is also taken as the partner's (same Doppler, same code phase). List the "
+        "partners in --detectors-prns too, so the detections own their seeds.",
     )
     ap.add_argument(
         "--detectors-monitor",

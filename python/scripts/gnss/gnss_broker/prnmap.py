@@ -100,7 +100,14 @@ def _followers(ctx):
     refuses a swap is logged and left behind rather than holding the producer back, because a
     search one satellite behind is a degradation, while a producer behind misstates what the
     records contain.
+
+    A chain that takes detections only for --detectors-prns has no followers: its search
+    holds its own fixed list, sized to those PRNs and not to the chain's slots
+    (bds_b2a_search: C58; cs_1176_search: the six CentiSpace-1 pilots), so the chain's map is
+    not that list, and the search would refuse it on every swap.
     """
+    if getattr(ctx.args, "detectors_prns", None):
+        return []
     return list(ctx.detectors or [])
 
 
