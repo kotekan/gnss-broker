@@ -46,11 +46,13 @@ CONF = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, CONF)
 
 from chord_band_plan import (
-    L2OF_CHANNEL_SPACING_HZ,  # noqa: E402
+    L1OF_CHANNEL_SPACING_HZ,  # noqa: E402
+    L2OF_CHANNEL_SPACING_HZ,
     chain_covering_channels,
     covering_channels,
     node_channels,
     parse_slots,
+    second_zone,
     signal_table,
 )
 from gnss_record_layout import (
@@ -204,7 +206,14 @@ CUBE_PORT = 11070
 # aggregator): a node GPU's tap for SIGNAL sends to its search port plus SIGNAL's offset here, so
 # the two sides agree on the port by name, clear of the L5 feeds (11040 + 2 x slot), TELEM_PORT
 # and CUBE_PORT.
-SEARCH_BAND_PORT_OFFSET = {"BDS_B3I": 100}
+SEARCH_BAND_PORT_OFFSET = {"BDS_B3I": 100, "GLO_L1OF": 200}
+# The --search-band signals read in the second Nyquist zone (chord_band_plan.second_zone):
+# SIGNAL -> (FDMA channel spacing, lowest k, highest k). GLONASS L1OF's comb, 1602 MHz + k x
+# 562.5 kHz, lies above the F-engine's 1600 MHz Nyquist frequency from k = -3 up, and reaches the
+# nodes folded onto freq_ids 8162..8191. The node taps those channels as they are; the aggregator
+# decodes them unconjugated and its search names them 16384 - freq_id. k = -7..-4 are below
+# Nyquist and not in this search.
+SEARCH_BAND_ZONE2 = {"GLO_L1OF": (L1OF_CHANNEL_SPACING_HZ, -3, 6)}
 CUBE_WINDOW_RECORDS = 96
 CUBE_RING_DEPTH = 8
 CUBE_MAX_PRN = 32
@@ -685,6 +694,27 @@ def build_search_leg(cfg, node, gpu, chan_idx, args, freq_ids=None):
         },
     }
     return blocks, record_floats, n_elem
+
+
+def search_band_fids(cfg, node, name):
+    """The freq_ids `node` holds that a --search-band NAME tap takes, ascending: NAME's
+    covering channels, or for a SEARCH_BAND_ZONE2 signal those its comb folds onto."""
+    s = signal_table()[name]
+    chans = node_channels(cfg, node)
+    dop = float(cfg["signals"]["max_doppler_hz"])
+    carrier, chip = float(s["carrier_hz"]), float(s["chip_rate_hz"])
+    if name not in SEARCH_BAND_ZONE2:
+        return sorted(covering_channels(chans, carrier, chip, dop))
+    step, k_lo, k_hi = SEARCH_BAND_ZONE2[name]
+    n = cfg["fengine"]["fft_length"]
+    z2 = second_zone(chans, n)
+    return sorted(
+        {
+            n - i
+            for k in range(k_lo, k_hi + 1)
+            for i in covering_channels(z2, carrier + k * step, chip, dop)
+        }
+    )
 
 
 def build_search_band_leg(cfg, gpu, chan_idx, args, signal):
@@ -3035,10 +3065,11 @@ def aggregator_node(ent, default_base):
         )
 
 
-def _aggregator_feeds(out, feeds, cores, prefix):
+def _aggregator_feeds(out, feeds, cores, prefix, conjugate=True):
     """One bufferRecv and dequantize per feed of `feeds` (node, gpu, freq_ids, port), named
     <prefix><i>_, into `out`. Returns the merge's inputs: the feeds' freq_ids concatenated in
-    feed order, their float buffers and their channel counts."""
+    feed order, their float buffers and their channel counts. `conjugate` False is for feeds
+    read as second-Nyquist-zone channels (SEARCH_BAND_ZONE2)."""
     union_ids = []
     in_buf_names = []
     in_channels = []
@@ -3082,9 +3113,10 @@ def _aggregator_feeds(out, feeds, cores, prefix):
                     # The F-engine's channelized output is conjugated relative to the nominal
                     # decode (indistinguishable from a nibble swap: the two differ by a constant
                     # phase, which cancels in every x_i x_j* product); without this the despread
-                    # matches no satellite. The stage refuses false. See
+                    # matches no satellite. A second-zone channel is the conjugate of the
+                    # tapped one, so those feeds are decoded as they are. See
                     # GnssChordDequantize.cpp.
-                    "conjugate": True,
+                    "conjugate": conjugate,
                     "cpu_affinity": [cores[(i + 2) % len(cores)]],
                 },
             }
@@ -3276,10 +3308,21 @@ def _aggregator_band_search(cfg, nodes, args, out, cores, spec, nth):
             f"--aggregator-band-search {name}: no port offset (SEARCH_BAND_PORT_OFFSET has "
             f"{sorted(SEARCH_BAND_PORT_OFFSET)})"
         )
-    prns = [int(p) for p in prn_s.split(",") if p.strip()]
+    prns, ks = parse_slots(prn_s)
     if not prns:
         raise SystemExit(
             f"--aggregator-band-search {name}: give the PRNs, e.g. {name}:58"
+        )
+    zone2 = SEARCH_BAND_ZONE2.get(name)
+    if (zone2 is None) != (ks is None):
+        raise SystemExit(
+            f"--aggregator-band-search {name}: an FDMA signal's slots are PRN@k, "
+            f"and only an FDMA signal's ({prn_s})"
+        )
+    if zone2 and not all(zone2[1] <= k <= zone2[2] for k in ks):
+        raise SystemExit(
+            f"--aggregator-band-search {name}: k outside {zone2[1]}..{zone2[2]}, the "
+            f"channels above the Nyquist frequency ({prn_s})"
         )
     s = signal_table()[name]
     tag = broker_chain_name(name)
@@ -3287,12 +3330,7 @@ def _aggregator_band_search(cfg, nodes, args, out, cores, spec, nth):
     for k, ent in enumerate(nodes):
         node, base = aggregator_node(ent, args.search_port_base + 2 * k)
         pg = {}
-        for fid in covering_channels(
-            node_channels(cfg, node),
-            float(s["carrier_hz"]),
-            float(s["chip_rate_hz"]),
-            float(cfg["signals"]["max_doppler_hz"]),
-        ):
+        for fid in search_band_fids(cfg, node, name):
             pg.setdefault(gpu_of_channel(cfg, node, fid)[0], []).append(fid)
         for gpu in sorted(pg):
             feeds.append(
@@ -3300,7 +3338,11 @@ def _aggregator_band_search(cfg, nodes, args, out, cores, spec, nth):
             )
     if not feeds:
         raise SystemExit(f"--aggregator-band-search {name}: no node holds its channels")
-    ids, bufs, chans = _aggregator_feeds(out, feeds, cores, "agg_%s_" % tag)
+    ids, bufs, chans = _aggregator_feeds(
+        out, feeds, cores, "agg_%s_" % tag, conjugate=not zone2
+    )
+    if zone2:
+        ids = [cfg["fengine"]["fft_length"] - fid for fid in ids]
     merged = "agg_merged_%s_buf" % tag
     key = tag + "_search"
     out[merged] = {
@@ -3327,6 +3369,8 @@ def _aggregator_band_search(cfg, nodes, args, out, cores, spec, nth):
         prns=prns,
         carrier_hz=s["carrier_hz"],
     )
+    if zone2:
+        out[key]["prn_freq_offset_hz"] = [k * zone2[0] for k in ks]
     out[key]["acquire_threads"] = nth
     out[key]["cpu_affinity"] = list(cores[-max(nth, 6) :])
     if name in args.aggregator_nh_sync:
@@ -6001,15 +6045,9 @@ def main():
         "num_metadata_objects": 30 * BUFFER_DEPTH,
     }
 
-    band_chans = {}
-    for name in args.search_band or []:
-        s = signal_table()[name]
-        band_chans[name] = covering_channels(
-            node_channels(cfg, args.node),
-            float(s["carrier_hz"]),
-            float(s["chip_rate_hz"]),
-            float(sig["max_doppler_hz"]),
-        )
+    band_chans = {
+        name: search_band_fids(cfg, args.node, name) for name in args.search_band or []
+    }
     record_floats = None
     for gpu, pairs in sorted(per_gpu.items()):
         blocks, record_floats, n_elem = build_search_leg(

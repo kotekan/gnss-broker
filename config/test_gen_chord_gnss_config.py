@@ -519,6 +519,110 @@ def test_search_band():
     )
 
 
+def test_search_band_second_zone():
+    """GLONASS L1OF's comb (1602 MHz + k x 562.5 kHz) lies above the F-engine's 1600 MHz
+    Nyquist frequency from k = -3 up and reaches the nodes folded onto freq_ids 8162..8191.
+    --search-band GLO_L1OF taps those channels; --aggregator-band-search GLO_L1OF:PRN@k,...
+    decodes the feeds unconjugated, names them 16384 - freq_id in glo_l1of_search (the second
+    Nyquist zone, so the carrier is the true one) and gives every slot its carrier offset. A
+    list without k, or a k below Nyquist, is refused."""
+    agg = [
+        "--aggregator-instance",
+        "cx19:11040",
+        "cx27:11042",
+        "--aggregator-cores",
+        "0,1,2,3,4,5",
+    ]
+    band = ["--aggregator-band-search", "GLO_L1OF:16@-1,9@-2,5@1,4@6"]
+    rc0, out0, _ = run_gen("--base", BASE, "--node", "cx19", *agg)
+    rc, out, _ = run_gen("--base", BASE, "--node", "cx19", *agg, *band)
+    a = yaml.safe_load(out0) if rc0 == 0 else {}
+    b = yaml.safe_load(out) if rc == 0 else {}
+    s = b.get("glo_l1of_search", {})
+    check(
+        s.get("signal") == "GLO_L1OF"
+        and s.get("prns") == [16, 9, 5, 4]
+        and s.get("f_offset") == 1602.0e6
+        and s.get("prn_freq_offset_hz") == [-562500.0, -1125000.0, 562500.0, 3375000.0]
+        and s.get("nh_search") is True
+        and s.get("in_buf") == "agg_merged_glo_l1of_buf",
+        "glo_l1of_search at the true carrier, every slot with its offset (rc %d)" % rc,
+    )
+    ids = s.get("channel_ids") or []
+    cfg = node_cfg()
+    held = {f for n in ("cx19", "cx27") for f, _, _ in g.node_channels(cfg, n)}
+    check(
+        ids
+        and all(8192 < i <= 8222 for i in ids)
+        and all(16384 - i in held for i in ids),
+        "its channel ids are second-zone ones, 16384 - a held freq_id (%s..%s)"
+        % (min(ids or [0]), max(ids or [0])),
+    )
+    deq = {k: v for k, v in b.items() if k.endswith("_deq")}
+    check(
+        any(k.startswith("agg_glo_l1of_") for k in deq)
+        and all(
+            v["conjugate"] is not k.startswith("agg_glo_l1of_") for k, v in deq.items()
+        ),
+        "its feeds are decoded unconjugated, every other feed conjugated",
+    )
+    ports = {
+        v["listen_port"]
+        for k, v in b.items()
+        if k.startswith("agg_glo_l1of_") and k.endswith("_recv")
+    }
+    check(
+        ports and ports <= {11240, 11241, 11242, 11243},
+        "the band feeds listen on each node's base + 200 + gpu (%s)" % sorted(ports),
+    )
+    check(
+        rc0 == 0 and all(b.get(k) == v for k, v in a.items()),
+        "no other aggregator block changes",
+    )
+    for spec, why in (
+        ("GLO_L1OF:16,9", "PRN@k"),
+        ("GLO_L1OF:10@-7", "above the Nyquist frequency"),
+        ("BDS_B3I:58@1", "PRN@k"),
+    ):
+        rc2, _, err = run_gen(
+            "--base", BASE, "--node", "cx19", *agg, "--aggregator-band-search", spec
+        )
+        check(rc2 != 0 and why in err, "%s refused: %s (rc %d)" % (spec, why, rc2))
+    if kotekan_src.SRC is None:
+        print("  [SKIP] node config: no kotekan tree to render the base from")
+        return
+    n0, n1 = _node_config([]), _node_config(["--search-band", "GLO_L1OF"])
+    if not isinstance(n0, dict) or not isinstance(n1, dict):
+        check(False, "node configs render (%r, %r)" % (n0, n1)[:200])
+        return
+    fids = g.search_band_fids(cfg, "cx19", "GLO_L1OF")
+    check(
+        fids and all(8162 <= f <= 8191 for f in fids),
+        "cx19's tap takes the channels the comb folds onto (%s)" % fids,
+    )
+    k19 = [i for i in ids if 16384 - i in fids]
+    for gpu in (0, 1):
+        pairs = g.gpu_pairs_for(cfg, "cx19", gpu, fids)
+        tap = n1.get("gnss%d_srch_glo_l1of_tap" % gpu)
+        send = n1.get("gnss%d_srch_glo_l1of_send" % gpu)
+        if not pairs:
+            check(tap is None, "gpu%d holds none of them: no band leg" % gpu)
+            continue
+        want = [16384 - f for f, _ in pairs]
+        check(
+            tap is not None
+            and tap["chan_ids"] == [i for _, i in pairs]
+            and send["server_port"] == 11040 + 200 + gpu
+            and [i for i in k19 if i in want] == want,
+            "gpu%d: tap on %d channels, sent to 11240 + gpu, in the order the search "
+            "names them" % (gpu, len(pairs)),
+        )
+    check(
+        all(n1.get(k) == v for k, v in n0.items() if k != "gnss_header"),
+        "no other node block changes",
+    )
+
+
 def test_unknown_descriptor_is_refused():
     for flags, where in (
         (["--gather-instance", "--extra-signal", "GPS_L9_X:1,2"], "--extra-signal"),

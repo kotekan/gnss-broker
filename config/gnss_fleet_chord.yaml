@@ -74,8 +74,18 @@ aggregator:
         #                      bds_b3i (detectors-prns 58), whose lock seeds bds_b2a and bds_b2b
         #                      (KV 11-29: lock at rise, not 1.5 h later from b2a's weak track).
         #                      Dropped once a site receiver relays C58 (about a week, KV 11-29).
+        #   GLO_L1OF:SLOT@k    glo_l1of_search, a trial (KV 12-07): GLONASS L1OF is at 1602 MHz +
+        #                      k x 562.5 kHz, above the F-engine's 1600 MHz Nyquist frequency from
+        #                      k = -3 up, where the analog chain is only 4-5 dB down, and those
+        #                      carriers show folded in freq_ids 8162..8191. The aggregator reads the
+        #                      taps as second-Nyquist-zone channels (SEARCH_BAND_ZONE2 in the
+        #                      generator), so the search runs at the true carriers. The 20 slots
+        #                      with k >= -3, as glo_l2of's row gives k; the four on k = -7 and -4
+        #                      are below Nyquist and not in it. No chain reads it yet: it scans
+        #                      only the slots something hints (fixtures/glo_l1).
         aggregator-band-search:
             - "BDS_B3I:58"
+            - "GLO_L1OF:1@1,5@1,3@5,7@5,4@6,8@6,9@-2,13@-2,11@0,15@0,12@-1,16@-1,17@4,21@4,18@-3,22@-3,19@3,23@3,20@2,24@2"
         # B2a's 100-chip pilot secondary is per PRN, so the search measures each detection's
         # alignment (nh_sync): C58's clock is known only to ~1 ms, which cannot pick the period.
         # B3I's NH20 is the shared D1 one, which nh_sync refuses (no per-PRN code: the 14:51Z
@@ -94,7 +104,10 @@ common:
     # A second one-element search tap per GPU on B3I's covering channels (~7 per GPU, 1.4 MB/s), for
     # the aggregator's bds_b3i_search (aggregator-band-search). One more consumer of
     # host_voltage_buffer; like the primary tap it drops rather than blocks. Canary one node first.
-    search-band: BDS_B3I
+    # GLO_L1OF: the channels GLONASS L1OF folds onto (~4 per node), for glo_l1of_search.
+    search-band:
+        - BDS_B3I
+        - GLO_L1OF
     # GnssN2Project's channel loop on two cpus per GPU, a hyperthread pair (#225): proj_0 15+47, proj_1 19+51,
     # num_workers 2. The single-thread stage ran at 87-95% of its core and its stalls tripped the capture
     # (11-25 "stream is out of step"). Needs a binary with 14face496. The pair is a whole physical core

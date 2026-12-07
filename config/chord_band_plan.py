@@ -81,6 +81,18 @@ L2OF_CHANNEL_SPACING_HZ = 437.5e3
 L2OF_K_MIN, L2OF_K_MAX = -7, 8
 
 
+# GLONASS L1OF's comb: slot carrier = 1602.0 MHz + k * 562.5 kHz, the same k as L2OF.
+L1OF_CHANNEL_SPACING_HZ = 562.5e3
+
+
+def second_zone(chans, fft_length):
+    """`chans` as the second Nyquist zone holds them: a real-input channelizer's bin k is the
+    conjugate of bin fft_length - k, so a channel (freq_id, centre, width) is also the channel
+    fft_length - freq_id at sample_rate - centre (gnss::Channelization in
+    gnssChannelizedReplica.hpp). These cover a carrier above the Nyquist frequency."""
+    return [(fft_length - fid, fft_length * w - c, w) for fid, c, w in chans]
+
+
 def parse_slots(prn_s):
     """A manifest PRN list -> (prns, ks). An FDMA chain (GLONASS L2OF) gives every slot its
     frequency channel, PRN@k; ks is None for a CDMA list. Raises ValueError on a list that

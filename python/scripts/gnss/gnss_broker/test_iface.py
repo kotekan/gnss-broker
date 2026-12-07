@@ -56,6 +56,21 @@ CPP_DOUBLES = (
 # `kotekan --interfaces-json` from a build at the pinned commit. A sync adds the new golden's
 # entry here; an unrecorded golden fails test_digests_are_the_ones_kotekan_served.
 KOTEKAN_SERVED = {
+    # kotekan kv/glo-l1-fold bf52e2cd2: signals gains GLO_L1OF and GLO_L1OF_MC, nothing else
+    # moves.
+    "fnv1a64:cb42015ec4a2eee4": {
+        "cube": "fnv1a64:9d8189ee49526cd3",
+        "enums": "fnv1a64:ce7f87e79a2838f6",
+        "gpu_chain": "fnv1a64:1f5f16e80dbb5c93",
+        "metadata": "fnv1a64:ff0b089558622884",
+        "record.chan": "fnv1a64:df5e8f24a8e017fe",
+        "record.cmb": "fnv1a64:e049ac69f9ee836a",
+        "record.elem": "fnv1a64:b61468c5a83782d3",
+        "record.row": "fnv1a64:436522cd6437ce2d",
+        "rest": "fnv1a64:29869239a9dce149",
+        "signals": "fnv1a64:1e8fffbb2417658c",
+        "telem": "fnv1a64:4fc6ec77e47425b8",
+    },
     # kotekan kv/cs1176 869127a4a: signals gains CS_1176 (CentiSpace-1 G05), nothing else moves.
     "fnv1a64:79b59fd97d502d86": {
         "cube": "fnv1a64:9d8189ee49526cd3",
