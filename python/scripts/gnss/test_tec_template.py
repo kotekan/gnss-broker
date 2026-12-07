@@ -315,6 +315,86 @@ class Files(unittest.TestCase):
         raw = np.interp(S["t"], src["t"], src["tecu"]) - (sky - sky.mean())
         self.assertGreater(raw.std(), 0.1)  # the error that was in it
 
+    def gauge_day(self, hole=None):
+        """Day 3 as the new convention exports it, and the log of its gauge: each band's
+        carrier is turned by arg w0, which runs through several turns over the pass."""
+        pre, _, t = self.days[3]
+        g = {
+            "gal_e5a": 2.5 * np.sin((t - t[0]) / 300.0) + 0.004 * (t - t[0]),
+            "gal_e1c": -1.5 * np.cos((t - t[0]) / 400.0),
+        }
+        gdir = os.path.join(self.d, "gauge")
+        os.makedirs(gdir, exist_ok=True)
+        term = 0.0
+        for band, sign in (("gal_e5a", 1.0), ("gal_e1c", -1.0)):
+            term = term + sign * gtc.C / gtc.FREQ[band] * g[band] / (2.0 * np.pi)
+            path = os.path.join(gdir, "%s_%s.jsonl" % (band, gtt.day_of(t[0])))
+            with open(path, "w") as fh:
+                for k in range(0, len(t), 2):
+                    if hole and hole[0] <= k < hole[1]:
+                        continue
+                    w = (g[band][k] + np.pi) % (2.0 * np.pi) - np.pi
+                    fh.write(json.dumps({"t": t[k], "w": {"11": [w, 0.5]}}) + "\n")
+        fa, fb = gtc.FREQ["gal_e5a"], gtc.FREQ["gal_e1c"]
+        src = dict(np.load(pre + "_series.npz"))
+        x = src["tecu"] + term / (gtc.K * (1.0 / fa**2 - 1.0 / fb**2))
+        src["tecu"] = x - x.mean()
+        new = os.path.join(self.d, "new3")
+        np.savez_compressed(new + "_series.npz", **src)
+        shutil.copy(pre + "_arcs.json", new + "_arcs.json")
+        return new, gdir
+
+    def sky_error(self, out):
+        """Per output arc, the rms of (series - the sky's TEC), means removed."""
+        S = np.load(out + "_series.npz")
+        t = self.days[3][2]
+        res = []
+        for k in np.unique(S["arc"]):
+            m = S["arc"] == k
+            sky = np.interp(S["t"][m], t, iono(t, 3))
+            res.append(float((S["tecu"][m] - (sky - sky.mean())).std()))
+        return res, S
+
+    def test_apply_turns_a_new_convention_series_back_by_the_logged_gauge(self):
+        self.build([0, 1, 2], "st.npz")
+        st = os.path.join(self.d, "st.npz")
+        new, gdir = self.gauge_day()
+        out = os.path.join(self.d, "out")
+        cli("apply", "--store", st, "--series", new, "--out", out)
+        res, _ = self.sky_error(out)
+        self.assertGreater(res[0], 0.3)  # the old store on the new convention as it is
+        log = cli(
+            "apply", "--store", st, "--series", new, "--out", out, "--gauge-dir", gdir
+        )
+        # the log is at 2 s: the pass's last sample lies past its last line
+        self.assertIn("no gauge on 1 samples", log)
+        res, S = self.sky_error(out)
+        self.assertEqual(len(res), 1)
+        self.assertLess(res[0], 0.01)
+        self.assertGreater(len(S["t"]), 2300)
+
+    def test_a_hole_in_the_gauge_log_cuts_the_arc(self):
+        self.build([0, 1, 2], "st.npz")
+        new, gdir = self.gauge_day(hole=(1000, 1060))
+        out = os.path.join(self.d, "out")
+        log = cli(
+            "apply",
+            "--store",
+            os.path.join(self.d, "st.npz"),
+            "--series",
+            new,
+            "--out",
+            out,
+            "--gauge-dir",
+            gdir,
+        )
+        self.assertIn("1 arcs -> 2 pieces", log)
+        res, S = self.sky_error(out)
+        self.assertEqual(len(res), 2)
+        self.assertLess(max(res), 0.01)
+        k = np.round(S["t"] - self.days[3][2][0]).astype(int)
+        self.assertFalse(((k > 1000) & (k < 1058)).any())
+
     def test_apply_leaves_the_day_itself_out_of_its_template(self):
         # a stored day processed again must not be corrected with its own stretch
         self.build([3], "st.npz")

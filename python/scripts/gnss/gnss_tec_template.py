@@ -41,8 +41,10 @@ the same pieces: E5a x E1C 0.17 -> 0.08 (82 % of the epochs DRAO matches), E5a x
 -> 0.22 (92 %).
 
 A store holds one phase convention of the fleet. A node binary that changes the convention
-of the per-satellite polarisation weights (kotekan kv/pol-transport) changes the error, and
-stretches from before and after must not share a store.
+of the per-satellite polarisation weights (kotekan kv/pol-transport, on the fleet since
+2026-12-07) changes the error, and stretches from before and after must not share a store
+(build --after / --before). A series taken after the change is corrected with a store from
+before it by apply --gauge-dir, from a log of one node's gauge.
 """
 import argparse
 import calendar
@@ -74,6 +76,8 @@ REF_STEP_TECU = 2.0  # ... or at a change this large between two epochs: a slip,
 REF_BEND_TECU = 1.0  # ... or where two successive changes differ by this much
 MIN_STRETCH = 20  # station epochs an overlap needs to be stored
 MIN_OVERLAP = 4  # samples two passes must share along an arc to be levelled
+GAUGE_GAP_S = 10.0  # the logged gauge is followed across holes up to this long
+GAUGE_TURN = 1.5  # rad between two samples; beyond it the number of turns is not known
 
 
 def read_ref(path, want):
@@ -545,10 +549,52 @@ def cmd_score(args):
             )
 
 
+def load_gauge(gdir, band, t0, t1):
+    """The gauge log of one band (fixtures/tec_1205/gauge_log.py: a file per UTC day,
+    lines {"t", "w": {prn: [arg w0, pol-0 share]}}) over t0..t1:
+    {prn: (t, arg w0 unwrapped, segment)}. The segment number changes wherever the gauge
+    cannot be followed: a hole in the log, or a turn of more than GAUGE_TURN between two
+    samples."""
+    acc = {}
+    d = int((t0 - 60.0) // 86400)
+    while d * 86400.0 <= t1 + 60.0:
+        path = os.path.join(gdir, "%s_%s.jsonl" % (band, day_of(d * 86400.0)))
+        d += 1
+        if not os.path.exists(path):
+            continue
+        with open(path) as fh:
+            for ln in fh:
+                try:
+                    r = json.loads(ln)
+                except ValueError:
+                    continue
+                if t0 - 60.0 <= r["t"] <= t1 + 60.0:
+                    for prn, w in r["w"].items():
+                        acc.setdefault(int(prn), []).append((r["t"], w[0]))
+    out = {}
+    for prn, rows in acc.items():
+        r = np.array(rows)
+        t, g = r[:, 0], r[:, 1]
+        dg = (np.diff(g) + np.pi) % (2.0 * np.pi) - np.pi
+        brk = (np.diff(t) > GAUGE_GAP_S) | (np.abs(dg) > GAUGE_TURN)
+        out[prn] = (t, np.r_[g[0], g[0] + np.cumsum(dg)], np.r_[0, np.cumsum(brk)])
+    return out
+
+
+def gauge_at(g, t):
+    """The gauge (rad) and its segment at the epochs t; segment -1 where it is not known."""
+    if g is None or len(g[0]) < 2:
+        return np.zeros(len(t)), np.full(len(t), -1)
+    tg, ang, seg = g
+    j = np.clip(np.searchsorted(tg, t), 1, len(tg) - 1)
+    ok = (t >= tg[0]) & (t <= tg[-1]) & (seg[j - 1] == seg[j])
+    return np.interp(t, tg, ang), np.where(ok, seg[j], -1)
+
+
 def cmd_apply(args):
     full = Store.load(args.store)
     col, span, arcs = load_series(args.series)
-    stores = {}
+    stores, gauges = {}, {}
     out, summary, stats = [], [], {}
     for a in arcs:
         if a["arc"] not in span:
@@ -559,44 +605,60 @@ def cmd_apply(args):
         st = stores[nm]
         lo, hi = span[a["arc"]]
         t, x = col["t"][lo:hi], col["tecu"][lo:hi]
+        az, el = col["az"][lo:hi], col["el"][lo:hi]
         n = hi - lo
-        rec = stats.setdefault(nm, [0, 0, 0, 0])
+        rec = stats.setdefault(nm, [0, 0, 0, 0, 0])
         rec[0] += n
         rec[2] += 1
-        # the template is made on the arc at the stored cadence, then read at every sample
+        # --gauge-dir: the series turned back into the store's convention, and cut where
+        # the gauge of either band was not followed (the turn count is lost there)
+        xs, key = x, np.zeros(n, np.int64)
+        if args.gauge_dir:
+            term = np.zeros(n)
+            for band, sign in zip(nm.split(" x "), (1.0, -1.0)):
+                if band not in gauges:
+                    gauges[band] = load_gauge(
+                        args.gauge_dir, band, col["t"].min(), col["t"].max()
+                    )
+                g, seg = gauge_at(gauges[band].get(a["prn"]), t)
+                term += sign * gtc.C / gtc.FREQ[band] * g / (2.0 * np.pi)
+                key = np.where((key >= 0) & (seg >= 0), key * 100003 + seg, -1)
+            fa, fb = (gtc.FREQ[band] for band in nm.split(" x "))
+            xs = x - term / (gtc.K * (1.0 / fa**2 - 1.0 / fb**2))
+            rec[4] += int((key < 0).sum())
+        b = np.flatnonzero(np.r_[True, key[1:] != key[:-1], True])
+        # the template is made at the stored cadence, then read at every sample
         cad = (
             float(np.median(np.diff(st.t[st.lo[0] : st.hi[0]]))) if len(st.lo) else 30.0
         )
-        k = np.arange(0, n, max(1, int(round(cad / max(np.median(np.diff(t)), 1e-3)))))
-        k = np.unique(np.r_[k, n - 1])
-        u = unit(col["az"][lo:hi][k], col["el"][lo:hi][k])
-        k, u = k[np.isfinite(u).all(1)], u[np.isfinite(u).all(1)]
+        every = max(1, int(round(cad / max(np.median(np.diff(t)), 1e-3))))
         ok = usable(
             st, t[0], t[-1], args.min_lag_h * 3600.0, args.history_days * 86400.0
         )
-        tm, cnt, piece = template(u, t[k], st, ok, args.radius_deg, args.min_run_s)
         done = np.zeros(n, bool)
         parts = []
-        for p in np.unique(piece[piece >= 0]):
-            kp = k[piece == p]
-            if t[kp[-1]] - t[kp[0]] < args.min_piece_s:
+        for i0, i1 in zip(b[:-1], b[1:]):
+            if key[i0] < 0 or i1 - i0 < 2:
                 continue
-            sl = slice(int(kp[0]), int(kp[-1]) + 1)
-            parts.append(
-                (
-                    sl,
-                    np.interp(t[sl], t[kp], tm[piece == p]),
-                    int(np.median(cnt[piece == p])),
-                )
-            )
-            done[sl] = True
+            k = np.unique(np.r_[np.arange(i0, i1, every), i1 - 1])
+            u = unit(az[k], el[k])
+            k, u = k[np.isfinite(u).all(1)], u[np.isfinite(u).all(1)]
+            tm, cnt, piece = template(u, t[k], st, ok, args.radius_deg, args.min_run_s)
+            for p in np.unique(piece[piece >= 0]):
+                kp = k[piece == p]
+                if t[kp[-1]] - t[kp[0]] < args.min_piece_s:
+                    continue
+                sl = slice(int(kp[0]), int(kp[-1]) + 1)
+                tmv = np.interp(t[sl], t[kp], tm[piece == p])
+                parts.append((sl, xs[sl] - tmv, tmv, int(np.median(cnt[piece == p]))))
+                done[sl] = True
         if args.keep_uncovered:
             b = np.flatnonzero(np.r_[True, done[1:] != done[:-1], True])
             for i0, i1 in zip(b[:-1], b[1:]):
                 if not done[i0] and t[i1 - 1] - t[i0] >= args.min_piece_s:
-                    parts.append((slice(int(i0), int(i1)), np.zeros(i1 - i0), 0))
-        for sl, tmv, npass in sorted(parts, key=lambda q: q[0].start):
-            y = x[sl] - tmv
+                    sl = slice(int(i0), int(i1))
+                    parts.append((sl, x[sl], np.zeros(i1 - i0), 0))
+        for sl, y, tmv, npass in sorted(parts, key=lambda q: q[0].start):
             y = y - y.mean()
             arc = len(summary)
             m = sl.stop - sl.start
@@ -607,8 +669,8 @@ def cmd_apply(args):
                     "prn": col["prn"][lo:hi][sl],
                     "arc": np.full(m, arc, np.int32),
                     "tecu": y,
-                    "az": col["az"][lo:hi][sl],
-                    "el": col["el"][lo:hi][sl],
+                    "az": az[sl],
+                    "el": el[sl],
                     "tmpl": tmv - tmv.mean(),
                     "tmpl_n": np.full(m, npass, np.int16),
                 }
@@ -631,8 +693,16 @@ def cmd_apply(args):
                 rec[3] += 1
     for nm, rec in sorted(stats.items()):
         print(
-            "%-20s %7d of %7d samples covered (%2.0f %%): %d arcs -> %d pieces"
-            % (nm, rec[1], rec[0], 100.0 * rec[1] / max(rec[0], 1), rec[2], rec[3])
+            "%-20s %7d of %7d samples covered (%2.0f %%): %d arcs -> %d pieces%s"
+            % (
+                nm,
+                rec[1],
+                rec[0],
+                100.0 * rec[1] / max(rec[0], 1),
+                rec[2],
+                rec[3],
+                "; no gauge on %d samples" % rec[4] if args.gauge_dir else "",
+            )
         )
     if not out:
         sys.exit("no arc of %s has a pass of the store along it" % args.series)
@@ -729,6 +799,13 @@ def main(argv=None):
     p.add_argument("--out", required=True, help="prefix of the corrected series")
     p.add_argument(
         "--min-piece-s", type=float, default=300.0, help="shorter pieces are dropped"
+    )
+    p.add_argument(
+        "--gauge-dir",
+        default=None,
+        help="the series is in the kv/pol-transport convention and the store in the "
+        "one before it (pol 0's sub-beam): turn each band's carrier back by the gauge "
+        "logged in this directory (gauge_log.py), carrier cycles - arg w0 / 2 pi",
     )
     p.add_argument(
         "--keep-uncovered",
