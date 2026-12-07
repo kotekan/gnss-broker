@@ -60,7 +60,8 @@ def stage_narrow_search(ctx):
     the detectors.
 
     Doppler hints cover every up, capable PRN, with the narrow margin once the clock bias is
-    solved and not stale and the wide margin otherwise (see the module docstring). With
+    solved and not stale and the wide margin otherwise (see the module docstring), widened by
+    the Doppler's own change over one pass. With
     --hint-skip-dr a locked PRN this chain can dead-reckon gets none
     (deadreckon.dr_owns_unhinted). With --warm-search-prns the PRNs no orbit source predicts
     are hinted too (_warm_hints).
@@ -72,8 +73,15 @@ def stage_narrow_search(ctx):
             else ctx.args.search_margin_wide_hz
         )
         only = getattr(ctx.args, "detectors_prns", None)
+        # A hint stands until the next pass posts another, so its window also covers what the
+        # Doppler moves in that time (pred[1] is its rate): under 1 Hz for a MEO satellite, and
+        # up to 420 Hz for a LEO one at 210 Hz/s on a 2 s pass, more than a 300 Hz margin.
         hints = [
-            dict(prn=p, doppler_hz=ctx.pred[p][0] + ctx.cb.value, margin_hz=margin)
+            dict(
+                prn=p,
+                doppler_hz=ctx.pred[p][0] + ctx.cb.value,
+                margin_hz=margin + abs(ctx.pred[p][1]) * ctx.args.interval,
+            )
             for p in sorted(ctx.pred)
             if (ctx.up is None or p in ctx.up)
             and (ctx.capable is None or p in ctx.capable)

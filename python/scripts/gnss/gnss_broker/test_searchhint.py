@@ -42,6 +42,7 @@ def make_ctx():
             almanac=True,
             search_margin_hz=50.0,
             search_margin_wide_hz=500.0,
+            interval=0.0,
             nh_hint=True,
             code_length=10230,
             chip_rate_hz=10.23e6,
@@ -88,6 +89,44 @@ def cycle(ctx, t, healthy, det_t):
         else:
             searchhint.now_utc_s = saved_now
     return lines
+
+
+def test_margin_follows_the_doppler_rate():
+    """A hint stands for one pass, so its window is the margin plus what the Doppler moves in
+    that time: next to nothing for a MEO satellite, more than the margin for a LEO one.
+    """
+    print("\na hint's window covers the Doppler's change over one pass")
+    ctx = make_ctx()
+    ctx.args.nh_hint = False
+    ctx.args.interval = 2.0
+    ctx.detectors = ["d0"]
+    ctx.cb.ema = 0.0
+    ctx.pred = {
+        5: (-1200.0, 0.4, 45.0, 2.2e7, 1e-5),
+        25: (3000.0, -170.0, 60.0, 1.1e6, 0.0),
+    }
+    posts = []
+    saved = searchhint._post
+    searchhint._post = lambda url, body: posts.append(list(body))
+    try:
+        cycle(ctx, 10.0, True, 10.0)
+        ctx.cb.stale = True
+        cycle(ctx, 12.0, True, 12.0)
+    finally:
+        searchhint._post = saved
+    m, wide = ({h["prn"]: h for h in body} for body in posts[-2:])
+    check(
+        abs(m[5]["margin_hz"] - 50.8) < 1e-9 and m[5]["doppler_hz"] == -1200.0,
+        "a MEO satellite at 0.4 Hz/s: the 50 Hz margin plus 0.8 Hz, about the same Doppler",
+    )
+    check(
+        abs(m[25]["margin_hz"] - 390.0) < 1e-9 and m[25]["doppler_hz"] == 3000.0,
+        "a LEO satellite at -170 Hz/s: 340 Hz wider on a 2 s pass, whatever the rate's sign",
+    )
+    check(
+        abs(wide[25]["margin_hz"] - 840.0) < 1e-9,
+        "the wide margin of a stale bias is widened the same way",
+    )
 
 
 def test_warm_search():
@@ -187,6 +226,7 @@ def test_nh_joint_gate():
 
 
 def main():
+    test_margin_follows_the_doppler_rate()
     test_warm_search()
     test_nh_joint_gate()
     print("\nthe NH hint's sample ages")

@@ -48,6 +48,7 @@ def make_ctx():
             hint_skip_dr=True,
             search_margin_hz=50.0,
             search_margin_wide_hz=500.0,
+            interval=0.25,
             nh_hint=False,
             chip_rate_hz=CHIP_HZ,
             joint_min_sats=4,
