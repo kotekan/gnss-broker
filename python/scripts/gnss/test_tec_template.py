@@ -267,6 +267,18 @@ class Files(unittest.TestCase):
             e, f = st.e[lo:hi], field(st.u[lo:hi])
             self.assertLess(((e - e.mean()) - (f - f.mean())).std(), 0.01)
 
+    def test_after_and_before_bound_what_is_stored(self):
+        t = self.days[0][2]
+        mid = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t[0] + 1200.0))
+        self.build([0], "a.npz", "--after", mid)
+        self.build([0], "b.npz", "--before", mid)
+        a = gtt.Store.load(os.path.join(self.d, "a.npz"))
+        b = gtt.Store.load(os.path.join(self.d, "b.npz"))
+        cut = float(int(t[0] + 1200.0))
+        self.assertTrue(len(a.t) >= 20 and (a.t >= cut).all())
+        self.assertTrue(len(b.t) >= 20 and (b.t < cut).all())
+        self.assertEqual(len(a.t) + len(b.t), 80)
+
     def test_add_to_keeps_the_other_days_and_replaces_a_day_built_again(self):
         self.build([0, 1, 2], "all.npz")
         self.build([0], "inc.npz")

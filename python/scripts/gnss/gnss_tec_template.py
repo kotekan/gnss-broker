@@ -171,10 +171,10 @@ def load_series(prefix):
     return col, span, arcs
 
 
-def stretches(col, span, arcs, pair, ref, match_s=1.0):
+def stretches(col, span, arcs, pair, ref, t_min=-np.inf, t_max=np.inf, match_s=1.0):
     """Our arcs of one pair against the station's: one row per overlap stretch,
-    (prn, t, e, u) at the station's epochs with e = ours - station in TECU, ours being
-    the sample nearest to the epoch (within match_s)."""
+    (prn, t, e, u) at the station's epochs in t_min..t_max with e = ours - station in
+    TECU, ours being the sample nearest to the epoch (within match_s)."""
     out = []
     for a in arcs:
         if a["pair"] != pair or a["arc"] not in span or a["prn"] not in ref:
@@ -186,6 +186,7 @@ def stretches(col, span, arcs, pair, ref, match_s=1.0):
             j = np.clip(np.searchsorted(t, td), 1, len(t) - 1)
             j = np.where(np.abs(t[j - 1] - td) < np.abs(t[j] - td), j - 1, j)
             ok = (np.abs(t[j] - td) <= match_s) & (td >= t[0]) & (td <= t[-1])
+            ok &= (td >= t_min) & (td < t_max)
             ok &= np.isfinite(az[j]) & np.isfinite(el[j]) & np.isfinite(xd)
             ok &= np.isfinite(x[j])
             if ok.sum() < MIN_STRETCH:
@@ -421,6 +422,10 @@ def day_of(t):
     return time.strftime("%Y%m%d", time.gmtime(t))
 
 
+def utc(s):
+    return float(calendar.timegm(time.strptime(s, "%Y-%m-%dT%H:%M:%SZ")))
+
+
 def cmd_build(args):
     series = [load_series(p) for p in args.series]
     names = sorted({a["pair"] for _, _, arcs in series for a in arcs})
@@ -448,7 +453,7 @@ def cmd_build(args):
         ref = ref_arcs(ep, *nm.split(" x "))
         new = []
         for col, span, arcs in series:
-            new += stretches(col, span, arcs, nm, ref)
+            new += stretches(col, span, arcs, nm, ref, args.after, args.before)
         days = {day_of(r[1][0]) for r in new}
         rows += [(allp.index(nm),) + r for r in new]
         print(
@@ -695,6 +700,19 @@ def main(argv=None):
         default=[],
         help='pair as in _arcs.json ("gal_e5a x gal_e1c"), repeatable; default: every '
         "pair of the series the station records both carriers of",
+    )
+    p.add_argument(
+        "--after",
+        type=utc,
+        default=-np.inf,
+        help="store only station epochs from this time on (YYYY-MM-DDTHH:MM:SSZ): the "
+        "end of a change of the fleet's phase convention",
+    )
+    p.add_argument(
+        "--before",
+        type=utc,
+        default=np.inf,
+        help="store only station epochs before this time",
     )
     p.set_defaults(fn=cmd_build)
 
