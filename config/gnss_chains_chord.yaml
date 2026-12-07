@@ -742,12 +742,14 @@ chains:
     # (a TLE table's clock is a fitted theta: deadreckon.clock_solve_excluded): the clock is
     # still the one dr-clock-adopt takes from a same-band donor. The search's GPU grid spans
     # +-4.1 kHz at 1176 MHz, so the hint margins stay under 4 kHz (a TLE Doppler is good to
-    # ~20 Hz here). detectors-monitor: the canary, detections logged against the tracker's locks
-    # (SEARCH-MONITOR) and withheld from every seed until it is dropped.
+    # ~20 Hz here). acquire-snr: the search reports from SNR 30 (ACQUIRE_SNR), and with a
+    # satellite weak at the ends of a pass its peaks between 30 and 50 are noise 4 % of the
+    # time: of 63,529 scans over six passes (12-07 07:45-08:56Z), 357 of the 359 that agree
+    # with neither neighbouring scan are below 50, and 2 of the 54,789 above.
         detectors: http://localhost:12050/cs_1176_search
         detectors-prns: "25,53,239,456,462,1437,1365,1368,1696,1965,1524,226"
         detections-pair: "25:1365,53:1368,239:1696,456:1965,462:1524,1437:226"
-        detectors-monitor: true
+        acquire-snr: 50
         narrow-search: true
         search-margin-hz: 300
         search-margin-wide-hz: 2000
