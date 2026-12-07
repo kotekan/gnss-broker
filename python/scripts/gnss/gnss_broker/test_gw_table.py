@@ -103,6 +103,22 @@ class TestStore(unittest.TestCase):
         os.remove(self.path)
         self.assertEqual(sorted(_sky(st, 100.0)), [21])
 
+    def test_a_seeded_satellite_keeps_its_records_through_a_rewrite(self):
+        _write(self.path, TABLE, 1000.0)
+        st = sky.gw_store(ge, self.path)
+        old = st["eph"][("W", 11)]
+        st["held_by"] = {"chain": {11}}
+        moved = [dict(r, clk_s=-2e-5) for r in TABLE]
+        _write(self.path, moved, 2000.0)
+        got = _sky(st, 100.0)
+        self.assertIs(st["eph"][("W", 11)], old)
+        self.assertEqual(got[11][4], -1e-5)  # held: the old clock
+        self.assertEqual(got[12][4], -2e-5)  # not seeded: the rewrite at once
+        self.assertIn("[11] keep", self.logs[-1])
+        st["held_by"] = {"chain": set()}  # the seed drops: no file change needed
+        self.assertEqual(_sky(st, 100.0)[11][4], -2e-5)
+        self.assertIn("all on the last table read", self.logs[-1])
+
     def test_a_missing_table_predicts_nothing_until_it_lands(self):
         st = sky.gw_store(ge, self.path)
         self.assertEqual(st["eph"], {})

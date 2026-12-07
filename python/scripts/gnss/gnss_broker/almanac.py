@@ -185,6 +185,11 @@ def stage_almanac_predict(ctx):
             # measured Doppler, and that spread is its tell. The wall clock serves only before
             # the F-engine anchor is known, when there is no other time.
             t_pred = axis_now_utc(ctx) or ctx.alm_now()
+            if isinstance(ctx.brdc_alm, dict) and "gw_path" in ctx.brdc_alm:
+                # A TLE table's satellites this chain holds seeds on keep their records
+                # through a rewrite of the table (sky._gw_hold).
+                held = set(getattr(ctx, "seeds", None) or ())
+                ctx.brdc_alm.setdefault("held_by", {})[id(ctx)] = held
             if ctx.brdc_alm is not None:
                 raw = brdc_predict(
                     ctx.brdc_alm,

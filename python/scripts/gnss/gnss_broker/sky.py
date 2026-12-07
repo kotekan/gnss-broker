@@ -324,7 +324,9 @@ def gw_store(ge, path, sysc="W"):
 
 def gw_refresh(state, now):
     """Reload a gw_store's table when its file's mtime changes. A failed read keeps the last
-    table, and a file that fails to load is not read again until it changes."""
+    table, and a file that fails to load is not read again until it changes. A satellite a
+    chain holds a seed on keeps its records from before the reload until the seed drops
+    (_gw_hold)."""
     path = state["gw_path"]
     try:
         mtime = os.stat(path).st_mtime_ns
@@ -335,23 +337,59 @@ def gw_refresh(state, now):
             % (path, e, len(state["eph"]), state.get("sysc", "W")),
             every_s=600.0,
         )
+        mtime = state.get("gw_mtime")
+    if mtime != state.get("gw_mtime"):
+        state["gw_mtime"] = mtime
+        try:
+            eph = state["mod"].load_gw_table(path, sysc=state.get("sysc", "W"))
+        except Exception as e:
+            _log(
+                "gw table: %s failed to load (%s); keeping the last table (%d %s prns)"
+                % (path, e, len(state["eph"]), state.get("sysc", "W"))
+            )
+        else:
+            state["eph_file"], state["eph_t"] = eph, now
+            _log(
+                "gw table: %s loaded (%d %s prns, %d pass segments)"
+                % (
+                    path,
+                    len(eph),
+                    state.get("sysc", "W"),
+                    sum(len(v) for v in eph.values()),
+                )
+            )
+    _gw_hold(state)
+
+
+def _gw_hold(state):
+    """state["eph"] from the last table read (state["eph_file"]), except for the satellites a
+    chain holds a seed on (state["held_by"]: chain -> PRNs, set by the almanac stage each cycle):
+    those keep the records they had. The table is rewritten as per-pass corrections arrive
+    (kotekan scripts/gnss/site/cs_corr_apply.py), and a mid-pass correction steps the model's
+    Doppler by up to ~17 Hz; a locked satellite keeps its model until its seed drops, and one
+    not yet seeded takes the correction at once."""
+    new = state.get("eph_file")
+    if new is None:
         return
-    if mtime == state.get("gw_mtime"):
+    held = set().union(*list(state.get("held_by", {}).values()))
+    sig = (id(new), frozenset(held))
+    if sig == state.get("hold_sig"):
         return
-    state["gw_mtime"] = mtime
-    try:
-        eph = state["mod"].load_gw_table(path, sysc=state.get("sysc", "W"))
-    except Exception as e:
+    eph = dict(new)
+    kept = []
+    for key, recs in state["eph"].items():
+        if key[1] in held and recs is not new.get(key):
+            eph[key] = recs
+            kept.append(key[1])
+    kept.sort()
+    if kept != state.get("hold_kept", []):
         _log(
-            "gw table: %s failed to load (%s); keeping the last table (%d %s prns)"
-            % (path, e, len(state["eph"]), state.get("sysc", "W"))
+            "gw table: seeded prn(s) %s keep their previous records until their seeds drop"
+            % kept
+            if kept
+            else "gw table: no seeded prn keeps previous records; all on the last table read"
         )
-        return
-    state["eph"], state["eph_t"] = eph, now
-    _log(
-        "gw table: %s loaded (%d %s prns, %d pass segments)"
-        % (path, len(eph), state.get("sysc", "W"), sum(len(v) for v in eph.values()))
-    )
+    state["eph"], state["hold_sig"], state["hold_kept"] = eph, sig, kept
 
 
 def gw_transit_store(path):
