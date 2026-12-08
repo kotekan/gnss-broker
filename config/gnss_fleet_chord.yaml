@@ -147,6 +147,10 @@ common:
     # Fleet lanes (docs/CHORD_FLEET_LANES.md): GnssN2Project takes lanes the relay carries from the
     # other nodes; fleet-lane-transfer is the relay's table (site-only, not a generator flag).
     fleet-lanes: true
+    # Every GPU reports its measured lanes to the gather's GnssFleetLanePlan (kotekan
+    # docs/CHORD_FLEET_LANE_PLAN.md) and projects as before; only a node with fleet-lane-plan
+    # takes the plan the gather sends back (KV 12-08).
+    fleet-lane-report: true
     # GPS L1 C/A's lanes served by GnssN2Project from its L1 channel (not projected: L1 is not
     # science data), for the relay to carry to L2: the Block IIR satellites G02, G16, G19 and
     # G22 send P(Y) there and no L2C, so no L2-band chain has a lane of them.
@@ -1100,8 +1104,7 @@ nodes:
     # the stage on its default slot; 8 lanes per channel first (12:53Z: stage 30% of its core,
     # lanes on every band), then every tracked satellite (40). Five slots, not six: the rotation
     # adds the GPU index, so slot 9 on GPU 1 is pool[0], the cudaProcess core.
-    # Lane plan step 1 canary (KV 12-08): cx51 alone reports its lanes to the gather.
-    cx51: {fleet-lane-report: true}
+    cx51: {}
     # cx47 and cx52 joined 2026-10-25 (#216: the whole band, all sixteen combs), taken out of
     # production for the purpose (choco maintenance mode). To give either back: `role: off`,
     # regenerate, restart, and choco maintenance mode off. cx47 given back 2026-10-30 (baseband work),
