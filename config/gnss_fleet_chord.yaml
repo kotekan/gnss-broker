@@ -1100,7 +1100,8 @@ nodes:
     # the stage on its default slot; 8 lanes per channel first (12:53Z: stage 30% of its core,
     # lanes on every band), then every tracked satellite (40). Five slots, not six: the rotation
     # adds the GPU index, so slot 9 on GPU 1 is pool[0], the cudaProcess core.
-    cx51: {}
+    # Lane plan step 1 canary (KV 12-08): cx51 alone reports its lanes to the gather.
+    cx51: {fleet-lane-report: true}
     # cx47 and cx52 joined 2026-10-25 (#216: the whole band, all sixteen combs), taken out of
     # production for the purpose (choco maintenance mode). To give either back: `role: off`,
     # regenerate, restart, and choco maintenance mode off. cx47 given back 2026-10-30 (baseband work),
