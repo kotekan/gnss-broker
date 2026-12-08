@@ -227,7 +227,7 @@ common:
     # (row H's Y pol, 120-127, since 2026-10-24 18:00Z) come out at generation (the generator's
     # "tracker elements outside the stations" warning counts only B04X). eigen-channels live
     # runs the eigen path only on the channels it writes, which pays for the ~4x of 95
-    # stations against 47. cx19 overrides n2-project to "off" (see nodes).
+    # stations against 47.
     # The E and L lanes as rotations of the prompt, one chip walk per hop (#189): every comb
     # chain, L2C excepted by the generator. Canary cx51 10-17 17:33Z, fleet from the remap cycle.
     epl-from-prompt: true
@@ -1075,12 +1075,7 @@ nodes:
     # after the aggregator (#211). A host must already be in config/chord_gnss_node.yaml with
     # its combs read from its taps.
     #
-    # cx19 is the N2-projection control: without GnssN2Project, recv1's files keep the
-    # satellites at full power on cx19's channels beside the projected nodes' (same sky, same
-    # time); a stock node cannot serve, as it excises the lobes. "off" is quoted because a bare
-    # `off` is YAML boolean false, which flags_from() omits, and cx19 would inherit common's
-    # `live`.
-    cx19: {n2-project: "off"}
+    cx19: {}
     cx27: {}
     cx42: {}
     # rows-capture: a REST-armed gate on GPU 0's shared tiles and control-block arrays (every
