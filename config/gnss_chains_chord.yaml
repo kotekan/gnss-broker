@@ -84,16 +84,17 @@ common:
     alt: 528.4
     mask-deg: 0
     interval: 2
-  # Satellites in no broadcast product, from decoded broadcast records: gx10's GLONASS decodes
-  # (gnss_oddsat_rinex.py, one RINEX file a day on the shared home), merged with BRDC per
+  # Satellites in no broadcast product, from decoded broadcast records: the site receiver's GLONASS
+  # decodes (cx46, scripts/gnss/site/standalone: gnss_oddsat_rinex.py, one RINEX file a day in its
+  # outbox on the shared home), then gx10's from before the handover, merged with BRDC per
   # satellite, BRDC winning a same-toe tie. Today only slot 25, the spare COSMOS 2433 (k = 8),
   # whose records carry health 1: tracked and projected, kept out of the shared estimates.
   # Then CHORD's own pointing records (gnss_oddsat_pointing.py, TLE orbits with an unknown clock)
   # for BeiDou-3S M2-S (C58), whose broadcast D1 is unusable: seeded by the search (bds_b2a) and
   # from bds_b2a's track (bds_b2b, bds_b3i), never from the model. The same file carries slot
-  # 25 predicted from its newest decode (--history): seeded from the model at rise, before gx10
-  # decodes the pass.
-    extra-nav: /home/gnss_tunnel/oddsats/gx10_nav/gx10_decoded_*.rnx,/home/kvand/gnss/fixtures/obs/oddsat_pointing/chord_pointing.rnx
+  # 25 predicted from its newest decode (--history): seeded from the model at rise, before the
+  # pass is decoded.
+    extra-nav: /home/kvand/gnss/standalone/run/oddsat/outbox/gx10_decoded_*.rnx,/home/gnss_tunnel/oddsats/gx10_nav/gx10_decoded_*.rnx,/home/kvand/gnss/fixtures/obs/oddsat_pointing/chord_pointing.rnx
   # One publisher serves every chain (broker_multi.py takes the first publish-port); select a
   # chain with /<chain>/get_status or ?chain=<id>.
     publish-port: 12060
