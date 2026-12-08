@@ -910,9 +910,9 @@ chains:
         fleet-trim-bandwidth: 2.5
         fleet-trim-readback: 1
     # The chain exists only on a GPU that holds an L2C channel (freq_id % 16 picks the GPU,
-    # gpu_offsets_mod16 in config/chord_gnss_node.yaml): on 10-25, 6286 cx19/1, 6284 cx42/1,
-    # 6287 cx43/1, 6285 cx51/1, 6288 cx27/0; 6283 is on cx47 and cx44 holds none. `fleet`
-    # lists exactly those GPUs and follows a comb or fleet change.
+    # gpu_offsets_mod16 in config/chord_gnss_node.yaml, which the F-engine can change at any
+    # start). `fleet` lists exactly those GPUs and follows a comb or fleet change; nothing here
+    # names a node or a freq_id.
         trackers: fleet
         combiner: fleet
         spectrum-endpoints: fleet
@@ -962,8 +962,8 @@ chains:
     # than half a chip (73 m) off its glo_l3oc residual, against the pooled L2OC-L3OC level, for
     # 30 s is released and restarts from the seed (trimarm.py XREF_*).
         xband-referee: glo_l3oc
-    # Every GPU of the 10-25 fleet holds a channel of the lobe. The derived combiner is
-    # cx19 GPU 0 (6388, ~6% of the power); its GPU 1 holds the near-empty lobe edges.
+    # The combiner is derived (`fleet`) from the GPUs that hold the lobe's channels, so it follows
+    # a comb or fleet change; nothing here names a node or a freq_id.
         trackers: fleet
         combiner: fleet
     # No phase-slope fit (null: no endpoints, not `fleet`): only the five two-channel instances (16 ids apart) would inform it, its free
