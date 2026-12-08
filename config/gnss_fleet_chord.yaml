@@ -1096,7 +1096,8 @@ nodes:
     # 2026-12-04: cx43 carried the in-channel update and protection as canaries (12:47Z, 20:32Z); both are in
     # common since the fleet cycle of the 12-04/05 night.
     # cx43 ran the native deflation on three workers first (12-04 21:12Z, cores fixed 22:06Z); now common.
-    cx43: {rows-capture: "0", lane-dump-period-s: 0.04}
+    # Lane plan step 2 (KV 12-08): cx43 projects its carried channels from the gather's plan.
+    cx43: {rows-capture: "0", lane-dump-period-s: 0.04, fleet-lane-plan: true}
     cx44: {}
     # #190 canary, second attempt (the first, 10-20 12:16-12:27Z, relaunched every ~3 min: the
     # assembler slot was already at ~99% on the fleet binary at 96 elements, the elem
