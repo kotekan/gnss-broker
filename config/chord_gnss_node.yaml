@@ -77,17 +77,16 @@ nodes:
     # This is the SITE table: every host whose combs are known, whether or not it runs the GNSS
     # branch. Which ones do is the fleet list, config/gnss_fleet_chord.yaml nodes:; the rest run
     # production and are the stock references. A host joins the fleet only once it is here.
-    cx19: {gpu_offsets_mod16: [4, 14]}
-    cx27: {gpu_offsets_mod16: [0, 8]}
-    cx42: {gpu_offsets_mod16: [5, 12]}
-    cx43: {gpu_offsets_mod16: [6, 15]}
-    cx44: {gpu_offsets_mod16: [2, 10]}
-    cx47: {gpu_offsets_mod16: [3, 11]}
-    cx51: {gpu_offsets_mod16: [7, 13]}
-    cx52: {gpu_offsets_mod16: [1, 9]}
+    cx19: {gpu_offsets_mod16: [6, 10]}
+    cx27: {gpu_offsets_mod16: [7, 11]}
+    cx42: {gpu_offsets_mod16: [4, 12]}
+    cx43: {gpu_offsets_mod16: [1, 14]}
+    cx44: {gpu_offsets_mod16: [0, 13]}
+    cx47: {gpu_offsets_mod16: [2, 9]}
+    cx51: {gpu_offsets_mod16: [3, 15]}
+    cx52: {gpu_offsets_mod16: [5, 8]}
 
-    # chord_band_plan.py's default report order. cx19 and cx27 (offsets 4, 0) first: together
-    # they form a uniform stride-4 comb with an analytic delay response.
+    # chord_band_plan.py's default report order.
     bringup_order: [cx19, cx27, cx42, cx43, cx44, cx47, cx51, cx52]
 
 array:
