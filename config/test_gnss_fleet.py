@@ -29,9 +29,27 @@ def check(ok, what):
         _fails.append(what)
 
 
+#: The combs these tests' expectations are written against (the site table of 10-17 .. 12-07). The F-engine can
+#: move every comb at a start (12-08), so the tests pin them, as six() pins the node list.
+COMBS = {
+    "cx19": [4, 14],
+    "cx27": [0, 8],
+    "cx42": [5, 12],
+    "cx43": [6, 15],
+    "cx44": [2, 10],
+    "cx47": [3, 11],
+    "cx51": [7, 13],
+    "cx52": [1, 9],
+}
+
+
 def site():
+    """The repo's node table with COMBS in place of the site's wiring."""
     with open(gf.NODE_FILE) as fh:
-        return yaml.safe_load(fh)
+        t = yaml.safe_load(fh)
+    for h, c in COMBS.items():
+        t["nodes"][h] = dict(t["nodes"].get(h) or {}, gpu_offsets_mod16=list(c))
+    return t
 
 
 def manifest(nodes, extra=None):
@@ -856,7 +874,8 @@ def test_write_combs_edits_one_line():
     check(
         got["cx19"]["gpu_offsets_mod16"] == [4, 12]
         and got["cx99"]["gpu_offsets_mod16"] == [0, 1]
-        and got["cx27"]["gpu_offsets_mod16"] == [0, 8]
+        and got["cx27"]["gpu_offsets_mod16"]
+        == yaml.safe_load(orig)["nodes"]["cx27"]["gpu_offsets_mod16"]
         and "bringup_order" in got,
         "the host's comb is set, a new host added, the rest kept",
     )

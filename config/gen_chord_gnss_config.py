@@ -70,7 +70,9 @@ import gnss_chain_table  # noqa: E402
 from gnss_fleet import broker_chain_name, signal_tag  # noqa: E402
 from gnss_broker import iface  # noqa: E402
 
-NODE_FILE = os.path.join(CONF, "chord_gnss_node.yaml")
+# GNSS_NODE_FILE names another node table: the generator's tests pin the combs with it, so a rewiring
+# at the F-engine (which moves them) does not move the tests' expectations.
+NODE_FILE = os.environ.get("GNSS_NODE_FILE") or os.path.join(CONF, "chord_gnss_node.yaml")
 # The broker's chains file, read only by check_telem_windows.
 CHAINS_FILE = os.path.join(CONF, "gnss_chains_chord.yaml")
 

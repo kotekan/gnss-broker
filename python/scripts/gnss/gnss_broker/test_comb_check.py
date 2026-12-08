@@ -11,6 +11,7 @@ import os
 import sys
 import tempfile
 
+import yaml
 import gnss_arraymap
 from gnss_broker import fleet
 
@@ -78,8 +79,14 @@ def main():
     )
 
     repo = gnss_arraymap.node_combs()
+    with open(gnss_arraymap.NODE_CONFIG) as fh:
+        table = {
+            h: v["gpu_offsets_mod16"]
+            for h, v in (yaml.safe_load(fh)["nodes"] or {}).items()
+            if isinstance(v, dict) and "gpu_offsets_mod16" in v
+        }
     check(
-        repo.get("cx19") == [4, 14] and repo.get("cx47") == [3, 11] and len(repo) >= 8,
+        repo == table and len(repo) >= 8,
         "node_combs reads the repo's table (%d hosts)" % len(repo),
     )
     with tempfile.TemporaryDirectory() as d:

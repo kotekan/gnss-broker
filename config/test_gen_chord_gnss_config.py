@@ -9,6 +9,7 @@ nothing, and every probe that does run here goes to a stubbed urllib.request.url
 """
 import argparse
 import ast
+import atexit
 import contextlib
 import copy
 import io
@@ -46,6 +47,45 @@ def check(ok, what):
     print("  [%s] %s" % ("PASS" if ok else "FAIL", what))
     if not ok:
         _fails.append(what)
+
+
+#: The combs these tests' expectations are written against (the site table of 10-17 .. 12-07). The F-engine can
+#: move every comb at a start (12-08), so the module pins them for every generator it runs, in process and as a
+#: subprocess (GNSS_NODE_FILE): the repo's node table with only these lines changed. config/test_gnss_fleet.py
+#: COMBS is the same table.
+COMBS = {
+    "cx19": [4, 14],
+    "cx27": [0, 8],
+    "cx42": [5, 12],
+    "cx43": [6, 15],
+    "cx44": [2, 10],
+    "cx47": [3, 11],
+    "cx51": [7, 13],
+    "cx52": [1, 9],
+}
+
+
+def _pinned_node_file():
+    with open(g.NODE_FILE) as fh:
+        txt = fh.read()
+    for h, (a, b) in COMBS.items():
+        txt, n = re.subn(
+            r"^(\s+%s:\s*\{[^}\n]*gpu_offsets_mod16:\s*)\[\d+,\s*\d+\]" % h,
+            r"\g<1>[%d, %d]" % (a, b),
+            txt,
+            flags=re.M,
+        )
+        if n != 1:
+            raise SystemExit("cannot pin %s's combs in %s" % (h, g.NODE_FILE))
+    d = tempfile.mkdtemp(prefix="gnss_node_pinned_")
+    atexit.register(shutil.rmtree, d, True)
+    path = os.path.join(d, os.path.basename(g.NODE_FILE))
+    with open(path, "w") as fh:
+        fh.write(txt)
+    return path
+
+
+g.NODE_FILE = os.environ["GNSS_NODE_FILE"] = _pinned_node_file()
 
 
 def node_cfg():
