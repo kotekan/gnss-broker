@@ -32,7 +32,9 @@ def gw_names(path, cache):
         m = os.stat(path).st_mtime_ns
         if cache.get("mtime") != m:
             with open(path) as fh:
-                recs = json.load(fh)["records"]
+                doc = json.load(fh)
+            # A corrected table (gw_nav_table --site-live) keeps its records under records_corr.
+            recs = doc.get("records_corr", doc["records"])
             names = {}
             for r in recs:
                 names.setdefault(r["prn"], []).append(
