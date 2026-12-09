@@ -4792,7 +4792,7 @@ def main():
         help="the W dumps for the gps_l2pw chain (GPS L2 P(Y), semi-codeless: the replica is P "
         "times the W bits the site standalone measures): a GnssPwRecv on this node, connected "
         "to scripts/gnss/site/mirror_relay.py's WBIT port at HOST (an IPv4 address). Without "
-        "it the chain's rows have no dumps and their lanes stay dark.",
+        "it the chain is not built on this node.",
     )
     ap.add_argument(
         "--pw-port", type=int, default=12095, help="the relay's WBIT port (12095)"
@@ -5823,6 +5823,16 @@ def main():
         "with a WARN otherwise.",
     )
     args = ap.parse_args()
+    # gps_l2pw (GPS_L2PW) is built only where the W dumps arrive (--pw-relay): without them the
+    # rows would hold empty code tables on every GPU, and the broker derives the chain's
+    # instances from the configs that build it, so a node without the stream is no instance.
+    if not args.pw_relay and any(
+        e.partition(":")[0] == "GPS_L2PW" for e in args.extra_signal or []
+    ):
+        args.extra_signal = [
+            e for e in args.extra_signal if e.partition(":")[0] != "GPS_L2PW"
+        ]
+        print("  gps_l2pw: not built (no --pw-relay)", file=sys.stderr)
     if args.psi_synth and not args.epl_from_prompt:
         raise SystemExit(
             "--psi-synth requires --epl-from-prompt: the fused synthesis packs two lanes per "
