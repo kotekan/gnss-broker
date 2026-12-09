@@ -673,18 +673,14 @@ chains:
   # codes no satellite in the library carries (PRNs 1-3), this chain's only signal-free rows.
   # Slots go by elevation, as on the GNSS chains, not by distance from the boresight: the
   # projection needs a lane of every satellite in the sky, and one that passes 20 deg from the
-  # boresight leaves as much in the N2 as one that crosses it. The mask is 15 deg and not the
-  # horizon because the chain's telemetry frame holds 14 rows (telem-rows in
-  # gnss_fleet_chord.yaml: 11 satellites and the 3 probes; over it the highest codes' records are
-  # dropped): above 15 deg at most 12 satellites with a known code are up at once, above the
-  # horizon 23. With telem-rows at the slot count these two lines go and the defaults apply.
+  # boresight leaves as much in the N2 as one that crosses it. The defaults' mask (a slot from
+  # the horizon) holds up to 23 satellites with a known code at once, 13 in the median, against
+  # the row's 21 satellite slots.
     gw_1202:
         # A GuoWang pass vetoes like a GNSS transit: this band overlaps GuoWang's 1202 lobe.
         gw-transits: 1
         signal: gw_1202
         gw-table: /var/tmp/gnss-guowang/gw_ephem.json
-        prn-reconfig-admit-deg: 15
-        prn-reconfig-evict-deg: 13
         probe-dark: true
         probe-dark-prns: "1,2,3"
         dr-clock-adopt: true
