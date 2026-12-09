@@ -57,12 +57,14 @@ CHAINS_YAML = os.path.join(CONF, "gnss_chains_chord.yaml")
 SEARCH_PORT_BASE = 11040
 #: Manifest node keys that are fleet facts, not generator flags (gen_fleet strips them).
 FLEET_KEYS = ("role",)
-#: Manifest `common:` keys read by site services, not the generator (gen_fleet strips them):
-#: the lane relay's transfer tables and gate (scripts/gnss/site/lane_relay.py).
+#: Manifest `common:` keys that are not generator flags (gen_fleet strips them): the lane
+#: relay's transfer tables and gate (scripts/gnss/site/lane_relay.py), and the lane plan's
+#: sibling chains, which the generator reads from the manifest itself (lane_plan_rules).
 SITE_KEYS = (
     "fleet-lane-transfer",
     "fleet-lane-transfer-bright",
     "fleet-lane-transfer-bright-db",
+    "lane-plan-siblings",
 )
 #: role values. A node without `role` is "gnss".
 ROLES = ("gnss", "off")
