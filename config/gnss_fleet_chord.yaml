@@ -1130,9 +1130,7 @@ nodes:
     # the stage on its default slot; 8 lanes per channel first (12:53Z: stage 30% of its core,
     # lanes on every band), then every tracked satellite (40). Five slots, not six: the rotation
     # adds the GPU index, so slot 9 on GPU 1 is pool[0], the cudaProcess core.
-    # The L2 P(Y) mirror canary (2026-12-09, KV): the independent receiver's mirror stream from the
-    # gnss VM's relay (gnss-mirror-relay), ~15 MB/s, on one node until the fleet's fast link.
-    cx51: {mirror-relay: 10.222.0.56}
+    cx51: {}
     # cx47 and cx52 joined 2026-10-25 (#216: the whole band, all sixteen combs), taken out of
     # production for the purpose (choco maintenance mode). To give either back: `role: off`,
     # regenerate, restart, and choco maintenance mode off. cx47 given back 2026-10-30 (baseband work),
