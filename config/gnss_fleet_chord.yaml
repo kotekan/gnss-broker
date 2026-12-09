@@ -327,16 +327,6 @@ common:
     # The eigen beam (the covariance and power iterations, ~3.7 ms of each frame per GPU)
     # is formed only for the frames a gate passes: off | gated | always.
     beam-dump-eig-mode: gated
-    # Track beam (cudaGnssBeamDump with beam_lane_owner, docs/CHORD_GUOWANG_TRACK_BEAM.md): on
-    # the 1202 main lobe (+-1.1 MHz about 1202.025 MHz, ~77 % of the signal's power) a beam per
-    # tracked GuoWang satellite, steered by the gw_1202 chain's lane directions, for the two
-    # strongest by row power, beside the eigen beam. Every satellite sends the same message
-    # stream, so the two closest to the boresight give one continuous CSK readout with
-    # overlap across handovers. Written continuously under <record_dir>/trackbeam while
-    # scripts/gnss/track_beam_arm.py (cron on the gnss VM) keeps the gnss<g>_trackbeam_gate
-    # armed, ~2.4 MB/s per GPU; the cf05 decode loop pulls and deletes the files.
-    track-beam-freq-ids: "6149-6159"
-    track-beam-chain: gw_1202
     # Lane dump (GnssN2Project.hpp): every 2 s, per live channel, the raw N2 block and every
     # lane candidate with its Gram-Schmidt verdict, written only while
     # scripts/gnss/lane_dump_sched.py arms the gnss<g>_lanedump_gate around a bright pass
@@ -1017,7 +1007,7 @@ chains:
       prns: 1@1,2@-4,3@5,4@6,5@1,6@-4,7@5,8@6,9@-2,10@-7,11@0,12@-1,13@-2,14@-7,15@0,16@-1,17@4,18@-3,19@3,20@2,21@4,22@-3,23@3,24@2,25@8
       dll-spacing-chips: 0.5
       record-cp-mod-chips: 5110
-      telem-rows: 14
+      telem-rows: 20
       proj-sys: R
       shared-ref-band: l2p
       # The 1 s m-sequence has no shorter period: a Psi table would be the whole code (~490 MB
