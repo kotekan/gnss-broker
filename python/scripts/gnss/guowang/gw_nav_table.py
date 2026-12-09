@@ -27,7 +27,11 @@ shift and the whole clock, gnss_ephemeris._gw_state and _gw_clk) with its clk_si
 keeps its orbit, and takes a clock correction only when the site measured its issue's arrivals
 more than SITE_CLOCK_DISAGREE_S off what the arc predicts (the outbox's arc_checks, no TLE
 involved): some senders broadcast a bias microseconds off. The table is rewritten when an applied
-term moves by SITE_REWRITE_CLK_S or SITE_REWRITE_DT_S.
+term moves by SITE_REWRITE_CLK_S or SITE_REWRITE_DT_S. With --clock-offset-from-site the arcs'
+offset is the site's measurement of it instead of --clock-offset-us: the feed's reference offset
+less its receiver constant (the median of its decoded issues' measured minus arc arrival), while
+the feed is fresh and the constant rests on SITE_REF_MIN_N issues; the terms are already on that
+scale, so arcs and terms move together.
 
 With --decode-health-file it also exports each code's decode state for the viewer's
 decode-health panel (decode_health.py): subframes decoded, whether its symbols decode now, and
@@ -81,6 +85,8 @@ SITE_CLOCK_DISAGREE_S = 0.3e-6
 # 30 s); the feed's file is ignored once SITE_STALE_S old (it rewrites it at least every minute),
 # so a stopped feed cannot carry a drifting clock into later passes.
 SITE_REACH_S = 300.0
+SITE_REF_MIN_N = 20
+SITE_REWRITE_OFFSET_S = 5e-9
 SITE_STALE_S = 180.0
 SITE_ARC_SIGMA_S = 0.1e-6
 SITE_ARC_MIN_ROWS = 100
@@ -213,11 +219,13 @@ def arc_check(checks, r):
     return None
 
 
-def build(tle, nav, terms=None, checks=()):
+def build(tle, nav, terms=None, checks=(), term_shift_s=0.0):
     """The TLE table with the nav records in and each satellite's TLE records cut around its own
     arcs (codes are shared: another satellite on the code keeps its TLE). With `terms` (the
     site's, --site-live), the corrected form: a TLE record with no arc takes its pass's term,
-    and an arc whose arrivals the site measured off (`checks`) takes the measured clock.
+    and an arc whose arrivals the site measured off (`checks`) takes the measured clock. The
+    terms are on the feed's reference offset; term_shift_s (the arcs' offset less that) moves
+    them with the arcs.
     """
     doc = copy.deepcopy(tle)
     spans = {}
@@ -244,6 +252,7 @@ def build(tle, nav, terms=None, checks=()):
             r["clk_s"] = 0.0
             r["clk_sigma_s"] = t["clk_sigma_s"]
             r["corr"] = dict(t["corr"])
+            r["corr"]["clk_s"] = t["corr"]["clk_s"] + term_shift_s
             n_tle += 1
     for r in nav:
         # measured later than the arc predicts = the sender's clock earlier than it broadcasts
@@ -275,6 +284,22 @@ def site_live(live, now):
     if live is None or now - live.get("generated_unix", 0.0) > SITE_STALE_S:
         return [], []
     return live.get("terms", []), live.get("arc_checks", [])
+
+
+def arc_offset_s(configured_us, live, now):
+    """The arcs' clock offset (s): the site's measurement (--clock-offset-from-site) when its feed
+    is fresh and its receiver constant rests on SITE_REF_MIN_N issues, else the configured one.
+    """
+    terms, _ = site_live(live, now)
+    if (
+        live is not None
+        and (terms or live.get("arc_checks"))
+        and live.get("rx_const_us") is not None
+        and (live.get("rx_const_n") or 0) >= SITE_REF_MIN_N
+        and now - live.get("generated_unix", 0.0) <= SITE_STALE_S
+    ):
+        return (live["clock_offset_us"] - live["rx_const_us"]) * 1e-6
+    return configured_us * 1e-6
 
 
 def site_key(terms):
@@ -326,6 +351,11 @@ def main():
     )
     ap.add_argument(
         "--site-live", help="the site receiver's per-pass terms (gw_pass_feed.py)"
+    )
+    ap.add_argument(
+        "--clock-offset-from-site",
+        action="store_true",
+        help="the arcs' offset from the --site-live feed's measurement, else --clock-offset-us",
     )
     a = ap.parse_args()
     dhw = decode_health.DecodeHealthWriter(
@@ -413,6 +443,8 @@ def main():
             time.sleep(a.every)
             continue
         terms, checks = None, []
+        if a.site_live and a.clock_offset_from_site:
+            offset_s = arc_offset_s(a.clock_offset_us, live, time.time())
         if a.site_live:
             t_now = time.time()
             terms, checks = site_live(live, t_now)
@@ -465,20 +497,25 @@ def main():
                 if abs(c["arc_err_us"]) * 1e-6 > SITE_CLOCK_DISAGREE_S
                 and c["n_rows"] >= SITE_ARC_MIN_ROWS
             ),
+            round(offset_s / SITE_REWRITE_OFFSET_S),
         )
         if state != written and (
             written is not None or time.time() - t_start >= FIRST_WRITE_S
         ):
-            doc = build(tle, nav, terms, checks)
+            shift = 0.0
+            if terms is not None and live is not None and "clock_offset_us" in live:
+                shift = offset_s - live["clock_offset_us"] * 1e-6
+            doc = build(tle, nav, terms, checks, shift)
             write(doc, a.out)
             written = state
             print(
-                "%s wrote %s: %d nav arc(s) %s%s"
+                "%s wrote %s: %d nav arc(s) %s; arc offset %.3f us%s"
                 % (
                     time.strftime("%H:%M:%S"),
                     a.out,
                     len(nav),
                     " ".join("%d@%d" % k for k in keys),
+                    offset_s * 1e6,
                     (
                         "; site terms on %(tle_records)d TLE record(s), %(arcs)d arc clock(s)"
                         % doc["site_corr"]

@@ -322,6 +322,42 @@ class Build(unittest.TestCase):
         self.assertEqual(nt.site_live(live, 5000.0 + nt.SITE_STALE_S + 1), ([], []))
         self.assertEqual(nt.site_live(None, 5000.0), ([], []))
 
+    def test_the_arc_offset_from_the_site_only_when_it_is_measured(self):
+        live = dict(
+            generated_unix=5000.0,
+            clock_offset_us=0.47,
+            rx_const_us=0.066,
+            rx_const_n=45,
+            terms=[],
+            arc_checks=[1],
+        )
+        self.assertAlmostEqual(nt.arc_offset_s(0.47, live, 5010.0), 0.404e-6)
+        for bad in (
+            dict(rx_const_n=5),
+            dict(rx_const_us=None),
+            dict(generated_unix=4000.0),
+        ):
+            self.assertAlmostEqual(
+                nt.arc_offset_s(0.47, dict(live, **bad), 5010.0), 0.47e-6, places=15
+            )
+        self.assertAlmostEqual(nt.arc_offset_s(0.47, None, 5010.0), 0.47e-6, places=15)
+        # The feed measures against its own reference, never against what the writer wrote, so
+        # the writer's configured offset does not enter (no loop): only the feed's does.
+        self.assertAlmostEqual(nt.arc_offset_s(0.40, live, 5010.0), 0.404e-6, places=15)
+
+    def test_terms_move_with_the_arcs_offset(self):
+        # The feed's terms are on its reference scale (0.47 us less its constant), as the arcs at
+        # 0.47 are; arcs written at another offset take the terms along by the difference.
+        t = [term(2, 1050.0, 1150.0, -125e-6)]
+        r0 = by_cat(nt.build(self.tle, self.nav, t))[(2, "tle")][0]
+        r1 = by_cat(nt.build(self.tle, self.nav, t, term_shift_s=-0.066e-6))[
+            (2, "tle")
+        ][0]
+        self.assertAlmostEqual(
+            r1["corr"]["clk_s"] - r0["corr"]["clk_s"], -0.066e-6, places=15
+        )
+        self.assertEqual(t[0]["corr"]["clk_s"], -125e-6)  # the feed's term is untouched
+
     def test_the_rewrite_key_moves_past_the_quanta_only(self):
         a = nt.site_key([term(2, 1050.0, 1150.0, -125e-6)])
         self.assertEqual(a, nt.site_key([term(2, 1050.0, 1160.0, -125e-6 + 1e-9)]))
