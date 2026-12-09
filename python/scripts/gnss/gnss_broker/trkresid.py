@@ -15,13 +15,11 @@ the same quantity from the search's detections (ctx.drp.offs) against the solved
 from the stage that resolves ~0.5 chips rather than ~1e-2. It exists on every chain, detectors
 or not: a model-primary chain has no detections, but it has records.
 
-Why records are averaged. Slot 1 is float32, so its ulp at a few kHz is ~2-5e-4 Hz, and the
-lift above multiplies it by t_abs * f_chip / f_c, thousands of chips per Hz at any real
-uptime. One record's reconstruction therefore carries ~0.1-0.3 chips of quantization noise,
-white from record to record because the propagated Doppler crosses many ulps per record.
-Averaging every instance's records over the newest windows takes it to ~1e-2 chips. The
-instances agree to one ulp (one seed, one fleet trim: nothing here is per-node), so the
-fleet's records are one population, not one per instance.
+Why records are averaged. Slot 2 is expressed at slot 1's float32 Doppler (kotekan
+gnssTrackChain record_specs), so one record reconstructs the replica's phase exactly; what is
+left per record is the tracker's thermal noise. Averaging every instance's records over the
+newest windows reduces that. The instances agree to one ulp (one seed, one fleet trim: nothing
+here is per-node), so the fleet's records are one population, not one per instance.
 
 Why the nominal ramp is integer arithmetic. t_abs * f_chip is ~1e12 chips; taken as a double
 and reduced mod L it keeps ~1e-3 chips, which is fine, but the exact form costs one bigint
