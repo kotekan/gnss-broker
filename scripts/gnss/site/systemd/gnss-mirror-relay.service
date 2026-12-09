@@ -1,0 +1,18 @@
+[Unit]
+Description=CHORD GNSS mirror relay (the independent receiver's L2 P(Y) mirror stream to the nodes)
+Documentation=file:///home/kvand/gnss/gnss-broker/scripts/gnss/site/mirror_relay.py
+# This host only: the user copies sit in the NFS-shared home (see gnss-stack.target).
+ConditionHost=|gnss
+ConditionHost=|gnss.site.chord-observatory.ca
+RequiresMountsFor=/home/kvand
+
+[Service]
+Type=simple
+# Through run_component.sh like every stack unit: argv and environment from one definition.
+ExecStart=/home/kvand/gnss/gnss-broker/scripts/gnss/site/run_component.sh mirrorrelay
+Restart=on-failure
+RestartSec=10
+MemoryAccounting=yes
+MemoryMax=1G
+StandardOutput=append:/var/tmp/gnss-logs/mirror_relay.log
+StandardError=inherit

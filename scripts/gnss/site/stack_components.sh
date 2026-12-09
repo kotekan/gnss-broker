@@ -200,6 +200,16 @@ gnss_component() {
                    --capture "$GNSS_OBS_OUT/nav_symbols")
         ;;
 
+    mirrorrelay)
+        # The independent receiver's L2 P(Y) mirror stream (MIRR samples, MPHS phase models) to
+        # every node's GnssMirrorRecv: the site sender connects to 12090/12091 on the fleet's
+        # network, the nodes to 12092/12093. Standalone; no capture unless asked for. ~20 MB/s
+        # in and ~20 MB/s out per node attached: one node (cx51) until the fleet's fast link.
+        GNSS_EXEC=(/usr/bin/python3 -u "$GNSS_K/scripts/gnss/site/mirror_relay.py" run
+                   --listen-mirr 10.222.0.56:12090 --listen-mphs 10.222.0.56:12091
+                   --serve 10.222.0.56)
+        ;;
+
     fengine)
         # The F-engine gain requests and the transit forecast, for choco and grafana: GET
         # /fengine_gains (the request), /transit_windows (the next 2 h of transits and quiet
