@@ -65,6 +65,8 @@ MIN_SCORE = 0.8  # fit_steps: mean cosine of an input's residuals at its step, a
 MIN_MARGIN = 0.05
 # fit_steps: share of the inputs read by enough bands that must get a step
 MIN_FIT = 0.75
+# fit_steps: times the bands' constants are taken again from the fitted inputs, at most
+MAX_PASSES = 10
 
 
 def load(path=TABLE):
@@ -148,7 +150,11 @@ def _group(phases):
     """The largest group of inputs that moved together: around each input read by the most
     bands, the inputs read by MIN_BANDS or more that sit within GROUP_DEG of it in at least
     GROUP_FRAC of the bands that read both. An input no band reads is never a member, so dark
-    inputs cannot make up the group."""
+    inputs cannot make up the group.
+
+    Inputs 8 samples apart can pass for one group: 8 samples is one cycle of 400 MHz, under
+    GROUP_DEG in most of the GNSS bands. So the group only starts _fit; the constants it
+    keeps come from the fitted inputs (_constants)."""
     read = np.isfinite(phases)
     n_read = read.sum(axis=0)
     best = np.zeros(phases.shape[1], dtype=bool)
@@ -164,19 +170,24 @@ def _group(phases):
     return best
 
 
-def _fit(phases, turn):
-    """One pass of fit_steps over the bands given: (steps, residuals). steps holds None where
-    too few bands read the input or no step fits. residuals[b][i] is input i's phase in band b
-    less the band's constant and the input's best step, in radians, NaN where the input was not
-    read."""
+def _constants(phases, turn, steps):
+    """Each band's constant from every fitted input: the mean of their phases with their steps
+    taken out. NaN for a band that reads none of them."""
+    fitted = np.array([s is not None for s in steps])
+    n = np.array([s or 0 for s in steps], dtype=float)
+    z = np.exp(1j * (phases - turn[:, None] * n[None, :]))[:, fitted]
+    const = np.angle(np.nansum(z, axis=1))
+    const[~np.isfinite(z).any(axis=1)] = np.nan
+    return const
+
+
+def _fit_once(phases, turn, const):
+    """The step of each input against the bands' constants: (steps, residuals), as _fit."""
     n_in = phases.shape[1]
-    # The inputs that moved together give each band its constant.
-    group = _group(phases)
-    const = np.array([np.angle(np.nansum(np.exp(1j * p[group]))) for p in phases])
     lags = np.arange(-MAX_STEP, MAX_STEP + 1)
     steps, resid = [None] * n_in, np.full(phases.shape, np.nan)
     for i in range(n_in):
-        ok = np.isfinite(phases[:, i])
+        ok = np.isfinite(phases[:, i]) & np.isfinite(const)
         if ok.sum() < MIN_BANDS:
             continue
         d = phases[ok, i] - const[ok]
@@ -185,6 +196,29 @@ def _fit(phases, turn):
         resid[ok, i] = np.angle(np.exp(1j * (d - lags[first] * turn[ok])))
         if score[first] >= MIN_SCORE and score[first] - score[second] >= MIN_MARGIN:
             steps[i] = int(lags[first])
+    return steps, resid
+
+
+def _fit(phases, turn, const=None):
+    """fit_steps over the bands given: (steps, residuals). steps holds None where too few
+    bands read the input or no step fits. residuals[b][i] is input i's phase in band b less
+    the band's constant and the input's best step, in radians, NaN where the input was not
+    read.
+
+    The constants start from `const`, or from the inputs that moved together (_group), and
+    are then taken from every fitted input with its step out, until the steps stop
+    changing."""
+    if const is None:
+        group = _group(phases)
+        const = np.array([np.angle(np.nansum(np.exp(1j * p[group]))) for p in phases])
+    steps, resid = _fit_once(phases, turn, const)
+    for _ in range(MAX_PASSES):
+        if all(s is None for s in steps):
+            break
+        was = steps
+        steps, resid = _fit_once(phases, turn, _constants(phases, turn, steps))
+        if steps == was:
+            break
     return steps, resid
 
 
@@ -198,7 +232,7 @@ def fit_steps(phases, freqs_hz, sample_ns):
     together, None where fewer than MIN_BANDS bands read the input or no step fits them clear
     of the next best; and the rms residual of the fitted inputs in degrees. A band whose
     residuals are well above the other bands' (MAX_BAND_RMS_DEG, BAND_RMS_FACTOR) is left out
-    and the rest fitted again.
+    and the rest fitted again, starting from the steps already found.
 
     Raises ValueError when fewer than MIN_FIT of the inputs read by enough bands get a step."""
     phases = np.asarray(phases, dtype=float)
@@ -211,7 +245,11 @@ def fit_steps(phases, freqs_hz, sample_ns):
         )
         good = ~(band_rms > limit)
     if MIN_BANDS <= good.sum() < len(good):
-        steps, resid = _fit(phases[good], turn[good])
+        # Not from _group again: with a band gone, two groups 8 samples apart can pass for
+        # one (2026-12-09, pol 1: a step fitted 2 of 57 inputs).
+        steps, resid = _fit(
+            phases[good], turn[good], _constants(phases[good], turn[good], steps)
+        )
     fitted = [s for s in steps if s is not None]
     n_read = int(np.isfinite(resid).any(axis=0).sum())
     if not fitted or len(fitted) < MIN_FIT * n_read:
