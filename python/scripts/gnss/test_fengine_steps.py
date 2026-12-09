@@ -32,6 +32,13 @@ SETTLED_1126_HZ = (
     + [1202.025e6, 1207.14e6, 1207.14e6, 1246.0e6, 1268.52e6, 1278.75e6, 1561.098e6]
     + [1575.42e6] * 3
 )
+# The bands whose models had settled 80 minutes after the 2026-12-09 start, Hz.
+SETTLED_1209_HZ = (
+    [1575.42e6, 1561.098e6, 1176.45e6, 1207.14e6, 1268.52e6, 1575.42e6, 1176.45e6]
+    + [1207.14e6, 1278.75e6]
+    + [1575.42e6] * 3
+    + [1227.6e6, 1246.0e6, 1202.025e6, 1176.45e6, 1176.45e6]
+)
 
 
 def table():
@@ -199,6 +206,20 @@ class TestFitSteps(unittest.TestCase):
         self.assertGreaterEqual(fs._group(p).sum(), 16)
         steps, _ = fs.fit_steps(p, GNSS_HZ, TS_NS)
         self.assertEqual(steps, self.steps)
+
+    def test_groups_eight_samples_apart_are_told_apart(self):
+        """2026-12-09, pol 1: inputs at +5 and at -3. 8 samples is one cycle of 400 MHz, so the
+        two sit within GROUP_DEG of one another in most of these bands and passed for one group
+        once the noisy band was left out; every band's constant then lay between them, and a
+        step fitted 2 of 57 inputs."""
+        steps = [5] * 8 + [-3] * 8 + [0] * 8 + [5] * 6 + [4] * 2 + [0] * 2 + [1] * 14
+        steps += [-4, -4, 5, 5, -4, -4, -3, -3] + [0] * 8
+        rng = np.random.default_rng(3)
+        p = gained(rng, steps, SETTLED_1209_HZ, noise_deg=11.0)
+        p[16] += np.radians(30.0) * rng.standard_normal(len(steps))
+        got, rms = fs.fit_steps(p, SETTLED_1209_HZ, TS_NS)
+        self.assertEqual(got, steps)
+        self.assertLess(rms, 15.0)
 
     def test_dark_inputs_are_never_the_group(self):
         p = gained(self.rng, self.steps, GNSS_HZ)
