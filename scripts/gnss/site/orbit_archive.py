@@ -139,6 +139,18 @@ SOURCES = {
         3600,
         "the broker's merge of today's broadcast ephemerides, as it stood",
     ),
+    "gw-census": (
+        "/home/kvand/gnss/builds/gwcensus",
+        ["census.json", "slots.json"],
+        600,
+        "the GuoWang transmit/silence census (site monitor, every 10 min)",
+    ),
+    "gw-census-events": (
+        "/home/kvand/gnss/builds/gwcensus",
+        ["events.jsonl"],
+        21600,
+        "the census's event log (append-only: a copy every 6 h)",
+    ),
     "gw-library": (
         GW_REPO + "/python/scripts/gnss/guowang",
         ["guowang_1202_db.json"],
