@@ -133,7 +133,7 @@ def brdc_predict(
     if lock.acquire(blocking=state["eph"] is None):
         try:
             if sysc in TLE_SYS:
-                gw_refresh(state, now)
+                gw_refresh(state, now, ge.gpst_of_utc(t_utc))
             elif state["eph"] is None or (
                 now - state["eph_t"] > gate and now >= state.get("eph_retry_t", 0.0)
             ):
@@ -322,7 +322,7 @@ def gw_store(ge, path, sysc="W"):
     return state
 
 
-def gw_refresh(state, now):
+def gw_refresh(state, now, t_gpst=None):
     """Reload a gw_store's table when its file's mtime changes. A failed read keeps the last
     table, and a file that fails to load is not read again until it changes. A satellite a
     chain is tracking keeps corrected records from before the reload while it shows signal
@@ -358,14 +358,26 @@ def gw_refresh(state, now):
                     sum(len(v) for v in eph.values()),
                 )
             )
-    _gw_hold(state)
+    _gw_hold(state, t_gpst)
 
 
-def _gw_hold(state):
+def _corrected_at(recs, t_gpst):
+    """True if a record of `recs` carries a correction ("corr") and covers t_gpst (to a minute;
+    any record when t_gpst is None). A code is shared by several satellites, each with its own
+    records, and only the one in the sky now counts."""
+    return any(
+        "corr" in r
+        and (t_gpst is None or r["t0_gpst"] - 60.0 <= t_gpst <= r["t1_gpst"] + 60.0)
+        for r in recs
+    )
+
+
+def _gw_hold(state, t_gpst=None):
     """state["eph"] from the last table read (state["eph_file"]), except for the satellites a
     chain is tracking (state["held_by"]: chain -> PRNs seeded and showing signal, set by the
-    almanac stage each cycle, almanac.tracked_prns) whose records carry a correction ("corr")
-    before or after the reload: those keep the records they had. The table is rewritten as
+    almanac stage each cycle, almanac.tracked_prns) whose records for the present time
+    (t_gpst) carry a correction ("corr") before or after the reload (_corrected_at): those
+    keep the records they had. The table is rewritten as
     per-pass corrections arrive (kotekan scripts/gnss/site/cs_corr_apply.py), and a mid-pass
     correction steps the model's Doppler by up to ~17 Hz; a satellite showing signal keeps its
     model, and one that is not seeded or has lost its signal takes the newest correction at
@@ -375,18 +387,20 @@ def _gw_hold(state):
     if new is None:
         return
     held = set().union(*list(state.get("held_by", {}).values()))
-    sig = (id(new), frozenset(held))
+    sig = (id(new), frozenset(held), None if t_gpst is None else int(t_gpst // 10))
     if sig == state.get("hold_sig"):
         return
-    eph = dict(new)
-    kept = []
+    old = {}
     for key, recs in state["eph"].items():
         if key[1] not in held or recs is new.get(key):
             continue
-        if any("corr" in r for r in list(recs) + list(new.get(key, ()))):
-            eph[key] = recs
-            kept.append(key[1])
-    kept.sort()
+        if _corrected_at(recs, t_gpst) or _corrected_at(new.get(key, ()), t_gpst):
+            old[key] = recs
+    eph = new
+    if old:
+        eph = dict(new)
+        eph.update(old)
+    kept = sorted(key[1] for key in old)
     if kept != state.get("hold_kept", []):
         _log(
             "gw table: tracked prn(s) %s keep their previous records while they show signal"

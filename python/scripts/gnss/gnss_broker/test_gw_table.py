@@ -145,6 +145,24 @@ class TestStore(unittest.TestCase):
         self.assertEqual(got[11][4], -1e-5)  # tracked on the elements alone: held
         self.assertAlmostEqual(got[12][4], -1e-5 + 1e-6, places=12)
 
+    def test_a_shared_code_is_held_only_for_the_satellite_in_the_sky(self):
+        # PRN 11 is DIGUI-11's code (0-300 s, decoded arcs) and DIGUI-99's (600-900 s, a
+        # correction). While DIGUI-11 is tracked its next arc is taken; while DIGUI-99 is, a
+        # new correction waits.
+        arc = _rec(11, "DIGUI-11", 0.0, 100.0)
+        later = dict(_rec(11, "DIGUI-99", 600.0, 900.0), corr=dict(clk_s=1e-6))
+        _write(self.path, [arc, later], 1000.0)
+        st = sky.gw_store(ge, self.path)
+        st["held_by"] = {"chain": {11}}
+        self.assertEqual(sorted(_sky(st, 50.0)), [11])
+        _write(self.path, [arc, _rec(11, "DIGUI-11", 100.0, 300.0), later], 2000.0)
+        self.assertEqual(sorted(_sky(st, 200.0)), [11])  # the next arc came through
+        got = _sky(st, 700.0)
+        _write(self.path, [arc, dict(later, corr=dict(clk_s=3e-6))], 3000.0)
+        self.assertAlmostEqual(_sky(st, 700.0)[11][4], got[11][4], places=12)  # held
+        st["held_by"] = {"chain": set()}
+        self.assertAlmostEqual(_sky(st, 700.0)[11][4], got[11][4] + 2e-6, places=12)
+
     def test_tracked_is_seeded_and_showing_signal(self):
         gone = [(0.0, 4.0, PRESENT), (6.0, None, ABSENT), (12.0, None, ABSENT)]
         hist = {
