@@ -181,5 +181,155 @@ class Sender(unittest.TestCase):
             self.assertEqual(r["source"], "nav")
 
 
+EPOCH = 1480000000.0
+
+
+def tle_rec(catnum, t0=1000.0, n=31):
+    return dict(
+        prn=1586,
+        name="DIGUI-%d" % catnum,
+        catnum=catnum,
+        t0_gpst=t0,
+        t1_gpst=t0 + 10.0 * (n - 1),
+        dt=10.0,
+        pos=[[7e6 + k, 0.0, 0.0] for k in range(n)],
+        vel=[[0.0, 7e3, 0.0]] * n,
+        clk_s=-5e-6,
+        tle_epoch_gpst=EPOCH,
+    )
+
+
+def arc_rec(catnum, t0, t1, clk_s):
+    n = int(round((t1 - t0) / 10.0)) + 1
+    return dict(
+        tle_rec(catnum, t0, n),
+        source="nav",
+        clk_s=clk_s,
+        clk_sigma_s=nt.CLK_SIGMA_NAV_S,
+        toe_gpst=0.5 * (t0 + t1),
+    )
+
+
+def term(catnum, first_lock, fit_to, clk_s, ended=False, gated=True, epoch=EPOCH):
+    return dict(
+        prn=1586,
+        catnum=catnum,
+        tle_epoch_gpst=epoch,
+        first_lock_gpst=first_lock,
+        fit_from_gpst=first_lock,
+        fit_to_gpst=fit_to,
+        ended=ended,
+        gated=gated,
+        clk_sigma_s=1e-7,
+        corr=dict(
+            along_dt_s=0.02,
+            dR_m=0.0,
+            dN_m=0.0,
+            clk_s=clk_s,
+            clk_rate=0.0,
+            clk_ref_gpst=0.5 * (first_lock + fit_to),
+            src="site",
+        ),
+    )
+
+
+def by_cat(doc, key="records_corr"):
+    out = {}
+    for r in doc[key]:
+        out.setdefault((r["catnum"], r.get("source", "tle")), []).append(r)
+    return out
+
+
+class Build(unittest.TestCase):
+    """build(): two satellites share code 1586; satellite 1 has a decoded arc over 1100..1200."""
+
+    def setUp(self):
+        self.tle = dict(
+            schema="chord-gnss-gw-ephem/0", records=[tle_rec(1), tle_rec(2)]
+        )
+        self.nav = [arc_rec(1, 1100.0, 1200.0, 4.0e-6)]
+
+    def test_an_arc_cuts_only_its_own_satellite(self):
+        doc = nt.build(self.tle, self.nav)
+        g = by_cat(doc, "records")
+        self.assertEqual(
+            [(r["t0_gpst"], r["t1_gpst"]) for r in g[(1, "tle")]],
+            [(1000.0, 1100.0), (1200.0, 1300.0)],
+        )
+        self.assertEqual(
+            [(r["t0_gpst"], r["t1_gpst"]) for r in g[(2, "tle")]], [(1000.0, 1300.0)]
+        )
+        self.assertNotIn("records_corr", doc)
+
+    def test_a_satellite_without_an_arc_takes_its_term(self):
+        doc = nt.build(self.tle, self.nav, [term(2, 1050.0, 1150.0, -125e-6)])
+        self.assertEqual(doc["schema"], "chord-gnss-gw-ephem/1")
+        self.assertEqual(doc["records"], [nt.SENTINEL])
+        r = by_cat(doc)[(2, "tle")][0]
+        self.assertEqual((r["clk_s"], r["clk_sigma_s"]), (0.0, 1e-7))
+        self.assertEqual(r["corr"]["clk_s"], -125e-6)
+        self.assertEqual(r["name"], "DIGUI-2")
+        self.assertNotIn("corr", by_cat(doc)[(1, "tle")][0])
+        self.assertEqual(doc["site_corr"], dict(tle_records=1, arcs=0))
+        self.assertNotIn("corr", nt.build(self.tle, self.nav)["records"][-1])
+
+    def test_terms_of_other_elements_passes_or_ungated_are_not_applied(self):
+        for t in (
+            term(2, 1050.0, 1150.0, -1e-4, epoch=EPOCH + 5.0),
+            term(2, 300.0, 500.0, -1e-4, ended=True),
+            term(2, 1050.0, 1150.0, -1e-4, gated=False),
+        ):
+            doc = nt.build(self.tle, self.nav, [t])
+            self.assertNotIn("corr", by_cat(doc)[(2, "tle")][0])
+
+    def test_an_arc_takes_the_measured_clock_only_past_the_disagreement(self):
+        def check(err, n=100):
+            return [dict(catnum=1, prn=1586, toe_gpst=1150.0, n_rows=n, arc_err_us=err)]
+
+        for checks in (check(0.1), check(1.4, n=10), []):
+            doc = nt.build(self.tle, self.nav, [], checks)
+            self.assertNotIn("corr", by_cat(doc)[(1, "nav")][0])
+        # a TLE-based term alone never touches an arc: its clock carries the TLE's orbit error
+        doc = nt.build(self.tle, self.nav, [term(1, 1050.0, 1250.0, 5.6e-6)])
+        self.assertNotIn("corr", by_cat(doc)[(1, "nav")][0])
+        doc = nt.build(self.tle, self.nav, [], check(1.4))
+        r = by_cat(doc)[(1, "nav")][0]
+        self.assertAlmostEqual(r["corr"]["clk_s"], -1.4e-6)
+        self.assertEqual(
+            (r["corr"]["along_dt_s"], r["corr"]["src"], r["corr"]["clk_ref_gpst"]),
+            (0.0, "site arc check", 1150.0),
+        )
+        self.assertEqual(r["clk_sigma_s"], nt.SITE_ARC_SIGMA_S)
+        self.assertEqual(doc["site_corr"], dict(tle_records=0, arcs=1))
+        self.assertEqual(
+            self.nav[0]["clk_sigma_s"], nt.CLK_SIGMA_NAV_S
+        )  # input untouched
+
+    def test_a_running_term_reaches_minutes_not_the_next_orbit(self):
+        far = 1000.0 - nt.SITE_REACH_S - 60.0  # last fitted row long before the record
+        doc = nt.build(self.tle, self.nav, [term(2, far - 600.0, far, -1e-4)])
+        self.assertNotIn("corr", by_cat(doc)[(2, "tle")][0])
+        doc = nt.build(self.tle, self.nav, [term(2, 900.0, 1000.0 - 60.0, -1e-4)])
+        self.assertIn("corr", by_cat(doc)[(2, "tle")][0])
+
+    def test_a_stale_feed_gives_nothing(self):
+        live = dict(
+            generated_unix=5000.0,
+            terms=[term(2, 1050.0, 1150.0, -1e-4)],
+            arc_checks=[1],
+        )
+        self.assertEqual(len(nt.site_live(live, 5000.0 + nt.SITE_STALE_S - 1)[0]), 1)
+        self.assertEqual(nt.site_live(live, 5000.0 + nt.SITE_STALE_S + 1), ([], []))
+        self.assertEqual(nt.site_live(None, 5000.0), ([], []))
+
+    def test_the_rewrite_key_moves_past_the_quanta_only(self):
+        a = nt.site_key([term(2, 1050.0, 1150.0, -125e-6)])
+        self.assertEqual(a, nt.site_key([term(2, 1050.0, 1160.0, -125e-6 + 1e-9)]))
+        self.assertNotEqual(a, nt.site_key([term(2, 1050.0, 1150.0, -125e-6 + 20e-9)]))
+        self.assertEqual(
+            nt.site_key([term(2, 1050.0, 1150.0, -125e-6, gated=False)]), ()
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
