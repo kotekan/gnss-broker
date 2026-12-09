@@ -917,6 +917,33 @@ chains:
         spectrum-endpoints: fleet
         dll-combiners: fleet
 
+  # -- 1227.60 MHz: gps_l2pw --
+  # GPS L2 P(Y), semi-codeless. Y = P xor W; the site standalone wipes each satellite's carrier
+  # and P and streams the 22-chip W dumps (WBIT, scripts/gnss/site/mirror_relay.py), and the
+  # nodes despread P times those dumps as a code replica (kotekan gnssPwCode.hpp), on every
+  # channel of the P(Y) lobe that their comb holds. The pair is gps_l2c's shape: the 20 ms
+  # segment (GPS_L2PW_SEG, 204600 chips) and the X1 epoch (GPS_L2PW, 1.5 s), so the model and the
+  # seeds are mod the epoch, the segment placed from absolute time, and the clock kept mod 20 ms.
+  # Code phases are P chips (10.23 Mcps, 29.3 m). Model-primary with no detectors: the seed is
+  # the ephemeris and the adopted joint clock, and the fleet loop closes on the node's own
+  # despread of P(Y). It consumes the joint state and contributes no band of its own (gps_l2c
+  # already gives L2's). Satellites as gps_l2c's: the site's carrier and code for a satellite
+  # come from its L2C track, so a satellite without L2C has no dumps and its lanes stay dark.
+    gps_l2pw:
+        signal: gps_l2pw
+        signal-capability: gps_l2c
+        dr-clock-adopt: true
+        seed-phase-transport: true
+        presence-admit-displaced: true
+        joint-consume: clk,rate
+        fleet-trim-url: "http://127.0.0.1:12051/fleet_trim"
+        fleet-trim-bandwidth: 2.5
+        fleet-trim-readback: 1
+        trackers: fleet
+        combiner: fleet
+        spectrum-endpoints: fleet
+        dll-combiners: fleet
+
   # -- 1248.06 MHz: glo_l2oc --
   # GLONASS L2OC-p, the CDMA pilot on L2, broadcast by the K generations only (GLO-K1B, K1+, K2;
   # the M+ slots carry L3OC alone): a second GLONASS carrier, so tau_band and TEC for the K

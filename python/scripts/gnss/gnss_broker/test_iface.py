@@ -71,6 +71,21 @@ KOTEKAN_SERVED = {
         "signals": "fnv1a64:20e75449b8b4e256",
         "telem": "fnv1a64:4fc6ec77e47425b8",
     },
+    # kotekan kv/gps-pw 7a66c5f46 (a CUDA 13.5 build on cf05): signals gains GPS_L2PW and
+    # GPS_L2PW_SEG (semi-codeless P(Y)); nothing else moves.
+    "fnv1a64:cc75ed3c8d326099": {
+        "cube": "fnv1a64:9d8189ee49526cd3",
+        "enums": "fnv1a64:ce7f87e79a2838f6",
+        "gpu_chain": "fnv1a64:1f5f16e80dbb5c93",
+        "metadata": "fnv1a64:ff0b089558622884",
+        "record.chan": "fnv1a64:df5e8f24a8e017fe",
+        "record.cmb": "fnv1a64:e049ac69f9ee836a",
+        "record.elem": "fnv1a64:b61468c5a83782d3",
+        "record.row": "fnv1a64:436522cd6437ce2d",
+        "rest": "fnv1a64:298a8e39a9e0c354",
+        "signals": "fnv1a64:7999ac5211c48612",
+        "telem": "fnv1a64:4fc6ec77e47425b8",
+    },
     # kotekan kv/glo-l1-fold bf52e2cd2: signals gains GLO_L1OF and GLO_L1OF_MC, nothing else
     # moves.
     "fnv1a64:cb42015ec4a2eee4": {
