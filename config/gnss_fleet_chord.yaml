@@ -130,7 +130,7 @@ common:
     # (builds/fleet-ccd212f26-cu135).
     # GLO_L2P: the 4 ms P symbols of the data satellites (the pilots stream constant runs), on
     # the waveform path; needs a binary with the waveform-path wipe (kv/l2p-symwipe).
-    nav-symbols: "BDS_B2B_I,BDS_B3I_NH,GLO_L2P"
+    nav-symbols: "BDS_B2B_I,BDS_B3I_NH,GLO_L2P,QZSS_L6D,QZSS_L6E"
     # Every GPU's voltage copy holds each frame until it is 0.5 s old, so those symbols (~0.2-0.4 s
     # old at the relay) arrive first; host buffers +12 frames (~13.6 GB/node). Every node at once:
     # the fleet trim waits one window for a late node. Restart the broker after the cycle.
@@ -1064,6 +1064,34 @@ chains:
       telem-rows: 16
       proj-sys: G
       shared-ref-band: cs1176
+
+    # 1278.75 MHz: QZSS L6, two codes time-multiplexed chip by chip into one 5.115 Mcps stream
+    # on gal_e6's channels: L6D (Code 1, PRNs 193..202, the even chips) and L6E (Code 2, PRNs
+    # 203..212, the odd), each 10230 chips per 4 ms (IS-QZSS-L6). Both are code shift keyed:
+    # each 4 ms symbol is the code rotated by 0..255 chips, which the site standalone decodes and
+    # streams (NSYM sig 11/12, nav-symbols above); a record without every rotation held is dark.
+    # One chain per code, as the relay maps one signal to one descriptor. 201 is QZS-7 (J09) at
+    # 175 W, az 243 el 11-16 all day; 194/195/196 the inclined satellites. L6E's PRN is L6D's +
+    # 10, and the broker models it from the same J record (gnss_ephemeris.QZSS_L6E_OFFSET).
+    # Probes as qzss_l5's (199, 200 below the horizon; 193 no satellite). Model-primary.
+    - id: 24
+      key: qzss_l6d
+      descriptor: QZSS_L6D
+      prns: 201,194,195,196,199,200,193
+      dll-spacing-chips: 0.5
+      telem-rows: 14
+      proj-sys: G
+      shared-ref-band: qzss_l6d
+      psi-synth: false
+    - id: 25
+      key: qzss_l6e
+      descriptor: QZSS_L6E
+      prns: 211,204,205,206,209,210,203
+      dll-spacing-chips: 0.5
+      telem-rows: 14
+      proj-sys: G
+      shared-ref-band: qzss_l6e
+      psi-synth: false
 
 nodes:
     # THE FLEET LIST: every host that runs the GNSS branch, and nothing else names one.

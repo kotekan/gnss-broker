@@ -3071,7 +3071,12 @@ def _dr_apply_reload(ctx, res):
         )
         ctx.dr_state["eph_t"] = ctx.drp.now_w - _DR_EPH_REFRESH_S + 600.0
         return
-    ctx.dr_state["eph"] = res["eph"]
+    # qzss_l6e's PRNs are its satellites' L6D PRNs + 10: model them from the same J records.
+    ctx.dr_state["eph"] = (
+        ctx.dr_eph_mod.with_qzss_l6e(res["eph"])
+        if getattr(ctx.args, "signal", None) == "qzss_l6e"
+        else res["eph"]
+    )
     ctx.dr_state["eph_t"] = ctx.drp.now_w
     if res["has_dcb"]:
         ctx.dr_state["dcb"] = res["dcb"]

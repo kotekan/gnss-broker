@@ -285,7 +285,10 @@ def _eph_refresh(state, ge, now, t_utc):
         _old_eph = state["eph"]
         # block only while there is no sky at all; with one in hand the fetch must not
         # stall the pass (gnss_brdc_supply: the refresh runs on a thread).
-        state["eph"] = ge.parse_rinex_nav(ge.fetch_brdc(t_utc, block=_old_eph is None))
+        # QZSS records also under their L6E PRNs, for qzss_l6e's map and sky (with_qzss_l6e).
+        state["eph"] = getattr(ge, "with_qzss_l6e", dict)(
+            ge.parse_rinex_nav(ge.fetch_brdc(t_utc, block=_old_eph is None))
+        )
         state["eph_t"] = now
         _n = len(state["eph"])
         # Log only when the count changed: a line every 15 min regardless would bury a

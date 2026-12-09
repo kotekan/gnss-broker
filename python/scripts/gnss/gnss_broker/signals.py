@@ -93,6 +93,11 @@ _CHAINS = {
     # QZSS L2C: GPS L2C's structure on the QZSS rows of the L2C tables (PRNs 193..202), the
     # same CM/CL pair as gps_l2c. Block III (QZS-5/6/7) sends no L2 signal.
     "qzss_l2c": ("QZSS_L2C_CM", "QZSS_L2C_CL", None),
+    # QZSS L6: Code 1 (L6D, PRNs 193..202) and Code 2 (L6E, 203..212) of the TDM L62 stream, code
+    # shift keyed 4 ms symbols the nodes take streamed; one code period each, no secondary. L6E's
+    # satellite is its PRN - 10 (gnss_ephemeris.QZSS_L6E_OFFSET).
+    "qzss_l6d": ("QZSS_L6D", None, None),
+    "qzss_l6e": ("QZSS_L6E", None, None),
     # E1-C is the dataless OS pilot under the shared CS25; the tracker code bakes it into one
     # 100 ms code, as the E5a-Q CS100, and the model places it from absolute time.
     "gal_e1c": ("GAL_E1C", "GAL_E1C_CS", None),

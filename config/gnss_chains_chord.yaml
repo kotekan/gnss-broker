@@ -1231,6 +1231,53 @@ chains:
         spectrum-endpoints: fleet
         dll-combiners: fleet
 
+  # -- 1278.75 MHz: qzss_l6d, qzss_l6e --
+  # QZSS L6, Code 1 (L6D, PRNs 193..202) and Code 2 (L6E, 203..212) of the TDM L62 stream on
+  # gal_e6's channels. Each 4 ms symbol is the code rotated by 0..255 chips; the site standalone
+  # decodes the rotations and streams them (NSYM sig 11/12) to the nodes, which shift the
+  # replica per symbol. dr-nav-symbols puts on every seed the absolute index of its 4 ms period
+  # in GPS time (QZSST), the key the nodes hold the rotations under. Orbits from the BRDC's J
+  # records; L6E's PRN is the satellite's L6D PRN + 10 (gnss_ephemeris.QZSS_L6E_OFFSET). The
+  # health gate reads the L5 bit (no L6 bit in RINEX); 201/211 pass by HEALTH_GATE_EXEMPT. No
+  # group delay (none is broadcast for L6). Model-primary with qzss_l5's key set: no search, the
+  # dead-reckon seed from the ephemeris, the joint clock adopted. The probes: 199/200 and
+  # 209/210, below the horizon, and 193/203, codes no satellite sends; the nodes despread a PRN
+  # that was never streamed on the bare code, so they measure the floor.
+    qzss_l6d:
+        signal: qzss_l6d
+        dr-nav-symbols: true
+        prn-reconfig-prns: "201,194,195,196,199,200,193"
+        probe-dark: true
+        probe-dark-prns: "199,200,193"
+        presence-admit-displaced: true
+        seed-phase-transport: true
+        dr-clock-adopt: true
+        joint-consume: clk,rate
+        fleet-trim-url: "http://127.0.0.1:12051/fleet_trim"
+        fleet-trim-bandwidth: 2.5
+        fleet-trim-readback: 1
+        trackers: fleet
+        combiner: fleet
+        spectrum-endpoints: fleet
+        dll-combiners: fleet
+    qzss_l6e:
+        signal: qzss_l6e
+        dr-nav-symbols: true
+        prn-reconfig-prns: "211,204,205,206,209,210,203"
+        probe-dark: true
+        probe-dark-prns: "209,210,203"
+        presence-admit-displaced: true
+        seed-phase-transport: true
+        dr-clock-adopt: true
+        joint-consume: clk,rate
+        fleet-trim-url: "http://127.0.0.1:12051/fleet_trim"
+        fleet-trim-bandwidth: 2.5
+        fleet-trim-readback: 1
+        trackers: fleet
+        combiner: fleet
+        spectrum-endpoints: fleet
+        dll-combiners: fleet
+
   # -- 1227.60 MHz: qzss_l2c --
   # QZSS L2C: GPS L2C's structure on PRNs 193..202, gps_l2c's channels and code-phase units
   # (component chips, comb_mult 2); the nodes despread CL, the pilot (QZSS_L2C_CL), as on

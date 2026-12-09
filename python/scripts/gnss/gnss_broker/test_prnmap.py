@@ -385,6 +385,8 @@ def set_prns_range(desc):
     gnss::max_prn, gnssSignal.hpp)."""
     if desc in ("GW_1202", "CS_1176"):  # numbered by code shift + 1 (max_prn)
         return 1, 2047
+    if desc == "QZSS_L6E":  # L6's Code 2: the satellite's PRN + 10
+        return 203, 212
     if desc.startswith("QZSS_"):
         return 193, 202
     return (120, 158) if desc.startswith("SBAS_") else (1, 63)

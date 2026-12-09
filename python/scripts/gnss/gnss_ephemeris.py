@@ -76,6 +76,10 @@ TLE_SYS = ("W", "X")
 # RINEX numbers QZSS satellites Jnn = PRN - 192 (J09 = PRN 201, QZS-7). The records are keyed by
 # the PRN, the number the L5 code table and the chains use, as SBAS is.
 QZSS_PRN_OFFSET = 192
+# QZSS L6 sends two codes per satellite: Code 1 (L6D) on the satellite's own PRN, 193..202, and
+# Code 2 (L6E) on that PRN + 10, 203..212 (IS-QZSS-L6). A chain on L6E's code models its
+# satellite from the J record of the L6D PRN (with_qzss_l6e).
+QZSS_L6E_OFFSET = 10
 # The L5 and L2C bits of the QZSS health word (IS-QZSS-PNT 4.1.2.3: of the 6-bit word in RINEX,
 # 32 is L1, 16 L1C/A, 8 L2C, 4 L5, 2 L1C, 1 L1C/B).
 QZSS_HEALTH_L5 = 4
@@ -1054,7 +1058,20 @@ HEALTH_GATE_EXEMPT = {
     # On 2026-11-25 its L5 signal was in the visibilities all night from az 243 el 11-16, a mode
     # fixed in the array frame with the spectrum of a 10.23 Mcps code at 1176.45 MHz.
     ("J", 201): "QZS-7",
+    # The same satellite's L6E code (201 + QZSS_L6E_OFFSET), which with_qzss_l6e files under 211.
+    ("J", 211): "QZS-7 (L6E)",
 }
+
+
+def with_qzss_l6e(eph):
+    """`eph` with every QZSS record also filed under its L6E PRN (PRN + QZSS_L6E_OFFSET), for the
+    chains on L6's Code 2. A new dict; the records are shared, not copied. A key already present
+    is left as it is."""
+    out = dict(eph)
+    for (sysc, prn), recs in eph.items():
+        if sysc == "J" and QZSS_PRN_OFFSET < prn <= QZSS_PRN_OFFSET + QZSS_L6E_OFFSET:
+            out.setdefault(("J", prn + QZSS_L6E_OFFSET), recs)
+    return out
 
 
 class EphRecords(list):
