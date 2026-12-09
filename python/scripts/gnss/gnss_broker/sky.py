@@ -325,7 +325,7 @@ def gw_store(ge, path, sysc="W"):
 def gw_refresh(state, now):
     """Reload a gw_store's table when its file's mtime changes. A failed read keeps the last
     table, and a file that fails to load is not read again until it changes. A satellite a
-    chain holds a seed on keeps its records from before the reload until the seed drops
+    chain is tracking keeps corrected records from before the reload while it shows signal
     (_gw_hold)."""
     path = state["gw_path"]
     try:
@@ -363,11 +363,14 @@ def gw_refresh(state, now):
 
 def _gw_hold(state):
     """state["eph"] from the last table read (state["eph_file"]), except for the satellites a
-    chain holds a seed on (state["held_by"]: chain -> PRNs, set by the almanac stage each cycle):
-    those keep the records they had. The table is rewritten as per-pass corrections arrive
-    (kotekan scripts/gnss/site/cs_corr_apply.py), and a mid-pass correction steps the model's
-    Doppler by up to ~17 Hz; a locked satellite keeps its model until its seed drops, and one
-    not yet seeded takes the correction at once."""
+    chain is tracking (state["held_by"]: chain -> PRNs seeded and showing signal, set by the
+    almanac stage each cycle, almanac.tracked_prns) whose records carry a correction ("corr")
+    before or after the reload: those keep the records they had. The table is rewritten as
+    per-pass corrections arrive (kotekan scripts/gnss/site/cs_corr_apply.py), and a mid-pass
+    correction steps the model's Doppler by up to ~17 Hz; a satellite showing signal keeps its
+    model, and one that is not seeded or has lost its signal takes the newest correction at
+    once. Records with no correction are never held: a GuoWang satellite's decoded arc is good
+    for ten minutes and gw_nav_table.py writes the next one every five."""
     new = state.get("eph_file")
     if new is None:
         return
@@ -378,16 +381,18 @@ def _gw_hold(state):
     eph = dict(new)
     kept = []
     for key, recs in state["eph"].items():
-        if key[1] in held and recs is not new.get(key):
+        if key[1] not in held or recs is new.get(key):
+            continue
+        if any("corr" in r for r in list(recs) + list(new.get(key, ()))):
             eph[key] = recs
             kept.append(key[1])
     kept.sort()
     if kept != state.get("hold_kept", []):
         _log(
-            "gw table: seeded prn(s) %s keep their previous records until their seeds drop"
+            "gw table: tracked prn(s) %s keep their previous records while they show signal"
             % kept
             if kept
-            else "gw table: no seeded prn keeps previous records; all on the last table read"
+            else "gw table: no tracked prn keeps previous records; all on the last table read"
         )
     state["eph"], state["hold_sig"], state["hold_kept"] = eph, sig, kept
 

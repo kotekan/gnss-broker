@@ -21,6 +21,7 @@ from gnss_broker import deadreckon
 from gnss_broker import timebase
 from gnss_broker import prnmap
 from gnss_broker import signals
+from gnss_broker.detectors import PRESENT
 
 # The geometry post's cadence (--post-sat-geometry). A GNSS satellite takes many minutes to
 # cross the assemblers' 4-8 deg transit cones (elem_proj_deg, elem_sum_shared_freeze_deg, the
@@ -164,6 +165,22 @@ def adopt_freq_bias(ctx, adopt_fb):
     return False
 
 
+def tracked_prns(ctx, absent_s=10.0):
+    """The seeded PRNs that showed signal in the last `absent_s` seconds of the fleet presence
+    series (ctx.qpop). A satellite that has shown none for that long is not tracked: its
+    model is free to change. Every seed counts as tracked on a context with no series."""
+    seeds = set(getattr(ctx, "seeds", None) or ())
+    qpop = getattr(ctx, "qpop", None)
+    if qpop is None:
+        return seeds
+    out = set()
+    for prn in seeds:
+        hist = qpop.hist.get(prn) or []
+        if any(st == PRESENT and hist[-1][0] - t <= absent_s for t, _q, st in hist):
+            out.add(prn)
+    return out
+
+
 def stage_almanac_predict(ctx):
     """2: orbit-predicted Doppler and visibility, and the receiver clock-bias EMA (--almanac).
         
@@ -186,10 +203,9 @@ def stage_almanac_predict(ctx):
             # the F-engine anchor is known, when there is no other time.
             t_pred = axis_now_utc(ctx) or ctx.alm_now()
             if isinstance(ctx.brdc_alm, dict) and "gw_path" in ctx.brdc_alm:
-                # A TLE table's satellites this chain holds seeds on keep their records
-                # through a rewrite of the table (sky._gw_hold).
-                held = set(getattr(ctx, "seeds", None) or ())
-                ctx.brdc_alm.setdefault("held_by", {})[id(ctx)] = held
+                # A TLE table's satellites this chain is tracking keep their corrected
+                # records through a rewrite of the table (sky._gw_hold).
+                ctx.brdc_alm.setdefault("held_by", {})[id(ctx)] = tracked_prns(ctx)
             if ctx.brdc_alm is not None:
                 raw = brdc_predict(
                     ctx.brdc_alm,

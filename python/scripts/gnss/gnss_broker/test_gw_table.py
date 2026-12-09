@@ -17,7 +17,9 @@ import unittest
 from datetime import datetime, timedelta, timezone
 
 import gnss_ephemeris as ge
+from gnss_broker import almanac
 from gnss_broker import deadreckon as dr
+from gnss_broker.detectors import ABSENT, PRESENT
 from gnss_broker import sky
 
 LAT, LON, ALT = 49.3199845, -119.62262691, 528.4
@@ -103,21 +105,62 @@ class TestStore(unittest.TestCase):
         os.remove(self.path)
         self.assertEqual(sorted(_sky(st, 100.0)), [21])
 
-    def test_a_seeded_satellite_keeps_its_records_through_a_rewrite(self):
-        _write(self.path, TABLE, 1000.0)
+    def test_a_seeded_satellite_keeps_its_corrected_records_through_a_rewrite(self):
+        corrected = [dict(r, corr=dict(clk_s=0.0)) for r in TABLE]
+        _write(self.path, corrected, 1000.0)
         st = sky.gw_store(ge, self.path)
         old = st["eph"][("W", 11)]
         st["held_by"] = {"chain": {11}}
-        moved = [dict(r, clk_s=-2e-5) for r in TABLE]
+        moved = [dict(r, clk_s=-2e-5) for r in corrected]
         _write(self.path, moved, 2000.0)
         got = _sky(st, 100.0)
         self.assertIs(st["eph"][("W", 11)], old)
         self.assertEqual(got[11][4], -1e-5)  # held: the old clock
         self.assertEqual(got[12][4], -2e-5)  # not seeded: the rewrite at once
         self.assertIn("[11] keep", self.logs[-1])
-        st["held_by"] = {"chain": set()}  # the seed drops: no file change needed
+        st["held_by"] = {"chain": set()}  # it loses its signal: no file change needed
         self.assertEqual(_sky(st, 100.0)[11][4], -2e-5)
         self.assertIn("all on the last table read", self.logs[-1])
+
+    def test_a_seeded_satellite_takes_a_rewrite_of_uncorrected_records(self):
+        # gw_nav_table.py: a decoded arc ends 600 s after its toe, and the next issue's arc
+        # comes in a rewrite of the table while the satellite is tracked.
+        first = [_rec(11, "DIGUI-11", 0.0, 300.0)]
+        _write(self.path, first, 1000.0)
+        st = sky.gw_store(ge, self.path)
+        st["held_by"] = {"chain": {11}}
+        self.assertEqual(sorted(_sky(st, 100.0)), [11])
+        self.assertEqual(_sky(st, 400.0), {})  # past the first arc
+        _write(self.path, first + [_rec(11, "DIGUI-11", 300.0, 600.0)], 2000.0)
+        self.assertEqual(sorted(_sky(st, 400.0)), [11])
+        self.assertEqual(len(st["eph"][("W", 11)]), 2)
+        self.assertNotIn("keep their previous records", self.logs[-1])
+
+    def test_a_first_correction_waits_for_a_tracked_satellite(self):
+        _write(self.path, TABLE, 1000.0)
+        st = sky.gw_store(ge, self.path)
+        st["held_by"] = {"chain": {11}}
+        _write(self.path, [dict(r, corr=dict(clk_s=1e-6)) for r in TABLE], 2000.0)
+        got = _sky(st, 100.0)
+        self.assertEqual(got[11][4], -1e-5)  # tracked on the elements alone: held
+        self.assertAlmostEqual(got[12][4], -1e-5 + 1e-6, places=12)
+
+    def test_tracked_is_seeded_and_showing_signal(self):
+        gone = [(0.0, 4.0, PRESENT), (6.0, None, ABSENT), (12.0, None, ABSENT)]
+        hist = {
+            11: [(t, 4.0, PRESENT) for t in (0.0, 2.0, 4.0)],  # present now
+            12: gone[:2],  # present 6 s ago
+            13: gone,  # present 12 s ago
+            14: [(t, None, ABSENT) for t in (0.0, 2.0)],  # never
+            15: [(4.0, 4.0, PRESENT)],  # present, not seeded
+        }
+        c = types.SimpleNamespace(
+            seeds={11: 0, 12: 0, 13: 0, 14: 0, 16: 0},
+            qpop=types.SimpleNamespace(hist=hist),
+        )
+        self.assertEqual(almanac.tracked_prns(c), {11, 12})
+        c = types.SimpleNamespace(seeds={11: 0})  # no presence series: every seed
+        self.assertEqual(almanac.tracked_prns(c), {11})
 
     def test_a_missing_table_predicts_nothing_until_it_lands(self):
         st = sky.gw_store(ge, self.path)
@@ -196,7 +239,7 @@ class RangeAccelerationTest(unittest.TestCase):
         n = math.sqrt(sum(x * x for x in e))
         e = [x / n for x in e]
         R = r0 + 1.2e6
-        w = math.sqrt(3.986004418e14 / R ** 3)  # circular orbit through the zenith
+        w = math.sqrt(3.986004418e14 / R**3)  # circular orbit through the zenith
         g0 = ge.gpst_of_utc(T0)
         pos, vel = [], []
         for k in range(61):
