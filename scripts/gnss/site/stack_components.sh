@@ -59,6 +59,7 @@ GNSS_SITE_LL=${GNSS_SITE_LL:-"--lat 49.3199845 --lon -119.62262691 --alt 528.4"}
 # L2OF's carrier is the k = 0 centre (each satellite sits k x 437.5 kHz off it) and code_len the
 # 511-chip C/A primary, not the 20 ms Manchester-tiled code; 587 m chips at 511 kcps.
 # L2P's are 5.11 Mcps chips (58.7 m) on L2OF's carriers; code_len the 1 ms primary, not the 1 s code.
+# QZSS L6D and L6E are each one code of the TDM L62 stream: 2.5575 Mcps component chips, 10230 per 4 ms.
 # A TLE-table chain (sys W or X) adds a sixth column: its table (the broker's gw-table), the
 # obs writer's geometry.
 #   chain  sys carrier_hz   chip_rate_hz  code_len  [table]
@@ -84,6 +85,8 @@ gps_l1c G 1575420000  1023000 10230
 sbas_l1 S 1575420000  1023000  1023
 qzss_l5 J 1176450000 10230000 10230
 qzss_l2c J 1227600000   511500 10230
+qzss_l6d J 1278750000  2557500 10230
+qzss_l6e J 1278750000  2557500 10230
 cs_1176 X 1176450000  2046000  2046 /var/tmp/gnss-guowang/cs_ephem.json
 "
 

@@ -47,6 +47,7 @@ from gnss_ephemeris import (
     load_gw_table,
     parse_rinex_nav,
     predict_all,
+    with_qzss_l6e,
 )
 from gnss_brdc_supply import cached_brdc
 from gnss_pvt import CODE_RESID_SIGN
@@ -448,7 +449,8 @@ def main():
                     raise RuntimeError(
                         "nav cache empty -- the broker has not fetched yet"
                     )
-                eph = parse_rinex_nav(srcs)
+                # A QZSS L6E chain's PRNs are its satellites' PRNs + 10 (with_qzss_l6e).
+                eph = with_qzss_l6e(parse_rinex_nav(srcs))
                 # Klobuchar coefficients beside the ephemeris (gnss_atmos): the row's iono_m
                 _iono = gnss_atmos.iono_params(srcs, write=False)
                 eph_t = now
