@@ -3427,6 +3427,10 @@ def merge_n2dual_gpu(blocks, cfg, args, node, gpu, chains, spds):
             )
     if args.inject_host:
         inject_host_form(injects, gpu)
+        # The host answers for every row of the half but the mirror's, which its own command
+        # fills (cudaGnssChordTrackState, gnss_rows_elsewhere).
+        if mirror_cmd is not None:
+            injects[0]["gnss_rows_elsewhere"] = [mirror_cmd["gnss_row"]["name"]]
     if mirror_cmd is not None:
         injects.append(mirror_cmd)
     if args.record_host:
