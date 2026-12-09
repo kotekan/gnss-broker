@@ -2663,6 +2663,11 @@ def test_fleet_lane_plan_gather():
         "targets keeps the common reach"
         % (reach.get("gps_l1ca"), g.LANE_PLAN_REACH_MHZ),
     )
+    check(
+        plan["chain_siblings"] == ["gal_e5b:gal_e5a", "bds_b2b:bds_b2a"],
+        "the E5b and B2b lanes also take their E5a and B2a siblings' lanes as sources (%s)"
+        % ", ".join(plan["chain_siblings"]),
+    )
     only = [p.split(":") for p in plan["chain_prn_only"]]
     check(
         len(only) == 1

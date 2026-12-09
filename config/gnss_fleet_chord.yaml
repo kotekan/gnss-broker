@@ -452,6 +452,13 @@ common:
     # them, but E14 still radiates in E6 (1.5-3.6e-2 per input unprojected at 1280.9 MHz, 11-28):
     # their E5b lanes over all of E6. IGS DRAO and WILL log no E6 for either (11-27).
     lane-transfer-prns: [gal_e5b:1248.3-1304.9:14+18]
+    # The fleet lane plan's sibling chains (kotekan docs/CHORD_FLEET_LANE_PLAN.md,
+    # chain_siblings): a lane of the first chain also takes the others' measured lanes of the
+    # same PRN as sources. The E5 gap lies between the E5a / B2a lobe and the E5b / B2b lobe of the
+    # same satellites, so its E5b and B2b lanes get a source on each side instead of a carry
+    # from above alone (cx43's lane dump of 2026-12-09: a channel 5.7 MHz from its source matches
+    # at 0.84-0.90, with the sibling lobe's nearest channel mixed in at 0.87-0.91).
+    lane-plan-siblings: [gal_e5b:gal_e5a, bds_b2b:bds_b2a]
 
     # Ship the N^2 products as a stock node does: the buffer_send_n2_* legs (full n2_buffer and
     # the eigen subset, both GPUs) and the bad-feed mask legs, to the standard receiver recv1
