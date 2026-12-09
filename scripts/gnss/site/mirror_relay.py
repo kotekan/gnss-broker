@@ -2,13 +2,17 @@
 """Mirror relay: the mirror stream from the independent receiver (GnssMirrorSend and
 mirror_phase.py on kv/bladerf-mirror) to every node's GnssMirrorRecv.
 
-  run   [--listen-mirr HOST:PORT] [--listen-mphs HOST:PORT] [--serve HOST] [--serve-mirr PORT]
-        [--serve-mphs PORT] [--queue N] [--capture DIR] [--capture-mirr] [--keep-hours H]
+  run   [--listen-mirr HOST:PORT] [--listen-mphs HOST:PORT] [--listen-wbit HOST:PORT]
+        [--serve HOST] [--serve-mirr PORT] [--serve-mphs PORT] [--serve-wbit PORT] [--queue N]
+        [--queue-wbit N] [--capture DIR] [--capture-mirr] [--capture-wbit] [--keep-hours H]
         Accept the sender's MIRR stream on --listen-mirr (127.0.0.1:12090, GnssMirrorSend's
         default) and its MPHS stream on --listen-mphs (127.0.0.1:12091); a new sender replaces
         the old. Serve every record whole and in order to each node connected on --serve-mirr
         (12092) and --serve-mphs (12093). A node more than --queue records behind is dropped,
-        and reconnects. The records are not changed: each node keeps its own channels. With
+        and reconnects. The same for the WBIT stream (the W dumps of the semi-codeless P(Y)
+        chain, GnssPwDespread on kv/bladerf-gnss to the nodes' GnssPwRecv): --listen-wbit
+        (127.0.0.1:12094) to --serve-wbit (12095), with its own lag allowance --queue-wbit
+        (2048 records: every satellite sends 67 a second); captured only with --capture-wbit. The records are not changed: each node keeps its own channels. With
         --capture, every MPHS record (and with --capture-mirr every MIRR record, 74 GB an hour)
         goes with its arrival time to an hourly file in DIR; files older than H hours are
         deleted. Once a minute the log gives per stream the records in and out, the nodes, and
@@ -29,6 +33,9 @@ mirror_phase.py), little-endian and packed:
   MPHS: u32 magic, u16 version 1, u16 flags, u32 seq, u8 sys, u8 sig, u16 prn, u32 arc_id, i64
   gpst_s, i64 sample0, i32 offset_ns, i64 cycles_int, f64 cycles_frac, f64 hz, f64 hz_per_s,
   f64 t_out, f32 fit_rms_cycles, f32 fit_span_s (92 bytes with the length; prn 0 a heartbeat).
+  WBIT: u32 magic, u16 version 1, u16 flags, u32 seq, u8 sys, u8 sig, u16 prn, u16 week, u16 N,
+  i64 j0 (first dump's index in the week), u32 n_samp, f32 scale, f32 code_offset_chips, f32
+  axis_cycles, f64 t_out (GPS s at sending), then a byte per dump (kotekan gnssPwRecord.hpp).
 A capture record is the arrival time (f64 UTC) then the record with its length.
 """
 import argparse
@@ -44,6 +51,7 @@ import time
 
 MIRR_MAGIC = 0x5252494D
 MPHS_MAGIC = 0x5348504D
+WBIT_MAGIC = 0x54494257
 MIRR_HEAD = struct.Struct("<IIHHIqqiHHId")  # with the length: 52 bytes
 MPHS = struct.Struct("<IIHHIBBHIqqiqddddff")  # with the length: 92 bytes
 HOP_NS = 5120
@@ -64,9 +72,11 @@ def gps_now():
 
 
 def record_time(rec):
-    """The GPS time (s) a record speaks for: a MIRR's last sample, an MPHS's model time; None
-    for a heartbeat."""
+    """The GPS time (s) a record speaks for: a MIRR's last sample, an MPHS's model time, a
+    WBIT's sending time; None for a heartbeat."""
     magic = struct.unpack_from("<I", rec, 4)[0]
+    if magic == WBIT_MAGIC:
+        return struct.unpack_from("<d", rec, 4 + 44)[0]
     if magic == MIRR_MAGIC:
         f = MIRR_HEAD.unpack_from(rec)
         return f[5] + ((f[6] + f[10] - 1) * HOP_NS + f[7]) * 1e-9
@@ -145,8 +155,9 @@ class Node:
 class Stream:
     """One stream: the sender in, the nodes out."""
 
-    def __init__(self, name, magic, a, capture):
+    def __init__(self, name, magic, a, capture, queue=None):
         self.name, self.magic, self.a, self.capture = name, magic, a, capture
+        self.queue = a.queue if queue is None else queue
         self.lock = threading.Lock()
         self.nodes = []
         self.sender = None
@@ -160,7 +171,7 @@ class Stream:
             conn, peer = srv.accept()
             conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             with self.lock:
-                self.nodes.append(Node(conn, peer, self.a.queue))
+                self.nodes.append(Node(conn, peer, self.queue))
             log("%s: node %s:%d connected" % (self.name, peer[0], peer[1]))
 
     def take_senders(self, listen):
@@ -237,7 +248,11 @@ class Capture:
         self.files = {}
 
     def __call__(self, name, t_arr, rec):
-        if not self.a.capture or (name == "mirr" and not self.a.capture_mirr):
+        if (
+            not self.a.capture
+            or (name == "mirr" and not self.a.capture_mirr)
+            or (name == "wbit" and not self.a.capture_wbit)
+        ):
             return
         hour = time.strftime("%Y%m%d_%H", time.gmtime(t_arr))
         with self.lock:
@@ -276,6 +291,11 @@ def run(a):
     streams = [
         (Stream("mirr", MIRR_MAGIC, a, cap), a.listen_mirr, a.serve_mirr),
         (Stream("mphs", MPHS_MAGIC, a, cap), a.listen_mphs, a.serve_mphs),
+        (
+            Stream("wbit", WBIT_MAGIC, a, cap, a.queue_wbit),
+            a.listen_wbit,
+            a.serve_wbit,
+        ),
     ]
     for s, listen, port in streams:
         threading.Thread(target=s.take_senders, args=(listen,), daemon=True).start()
@@ -338,6 +358,16 @@ def mphs_bytes(seq, prn, t_ns, hz, cycles):
     )
 
 
+def wbit_bytes(seq, prn, j0, n_samp, t_out, axis_cycles=0.25, week=0):
+    """A WBIT record (with its length) of n_samp dumps from week index j0, every dump +1 +1."""
+    body = struct.pack(
+        "<IHHIBBHHHqIfffd",
+        WBIT_MAGIC, 1, 0, seq, ord("G"), 3, prn, week, 22, j0, n_samp, 1.0, 0.0,
+        axis_cycles, t_out,
+    ) + bytes([0x0A]) * n_samp  # fmt: skip
+    return struct.pack("<I", len(body)) + body
+
+
 def synth(a):
     """2-bit noise in real time on the grid of frame0 + tau, as a sender would."""
     frame0_gps = a.frame0_unix_ns - GPS_EPOCH_UNIX * 10**9 + GPS_UTC_S * 10**9
@@ -376,9 +406,15 @@ def main():
     ap.add_argument("file", nargs="?", help="parse: a capture file")
     ap.add_argument("--listen-mirr", default="127.0.0.1:12090")
     ap.add_argument("--listen-mphs", default="127.0.0.1:12091")
+    ap.add_argument("--listen-wbit", default="127.0.0.1:12094")
     ap.add_argument("--serve", default="0.0.0.0", help="address the nodes connect to")
     ap.add_argument("--serve-mirr", type=int, default=12092)
     ap.add_argument("--serve-mphs", type=int, default=12093)
+    ap.add_argument("--serve-wbit", type=int, default=12095)
+    ap.add_argument(
+        "--queue-wbit", type=int, default=2048, help="WBIT records a node may lag"
+    )
+    ap.add_argument("--capture-wbit", action="store_true", help="capture WBIT too")
     ap.add_argument("--queue", type=int, default=32, help="records a node may lag (32)")
     ap.add_argument("--capture", help="directory for the hourly capture files")
     ap.add_argument("--capture-mirr", action="store_true", help="capture MIRR too")

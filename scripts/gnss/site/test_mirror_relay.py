@@ -52,6 +52,55 @@ class Layout(unittest.TestCase):
         self.assertAlmostEqual(R.record_time(rec), t * 1e-9)
 
 
+class Wbit(unittest.TestCase):
+    """The W dump stream: relayed whole and in order with its own lag allowance, its time the
+    record's sending time, and captured only on request."""
+
+    def test_layout_and_time(self):
+        r = R.wbit_bytes(7, 20, 123456789, 6975, 1480890000.25)
+        self.assertEqual(len(r), 4 + 52 + 6975)
+        self.assertEqual(struct.unpack_from("<I", r, 4)[0], R.WBIT_MAGIC)
+        self.assertEqual(struct.unpack_from("<q", r, 4 + 20)[0], 123456789)
+        self.assertEqual(R.record_time(r), 1480890000.25)
+
+    def test_relayed_and_not_captured(self):
+        tmp = tempfile.TemporaryDirectory()
+        p = [free_port() for _ in range(2)]
+        a = types.SimpleNamespace(
+            queue=4, queue_wbit=64, capture=tmp.name, capture_mirr=False,
+            capture_wbit=False, keep_hours=1.0,
+        )  # fmt: skip
+        s = R.Stream("wbit", R.WBIT_MAGIC, a, R.Capture(a), a.queue_wbit)
+        self.assertEqual(s.queue, 64)
+        threading.Thread(
+            target=s.take_senders, args=("127.0.0.1:%d" % p[0],), daemon=True
+        ).start()
+        threading.Thread(
+            target=s.serve_nodes, args=("127.0.0.1", p[1]), daemon=True
+        ).start()
+        time.sleep(0.2)
+        node = socket.create_connection(("127.0.0.1", p[1]))
+        node.settimeout(5)
+        for _ in range(50):
+            with s.lock:
+                if len(s.nodes) == 1:
+                    break
+            time.sleep(0.05)
+        snd = socket.create_connection(("127.0.0.1", p[0]))
+        recs = [
+            R.wbit_bytes(k, 5 + k % 2, 1000 + 6975 * k, 6975, R.gps_now())
+            for k in range(20)
+        ]
+        for r in recs:
+            snd.sendall(r)
+        for r in recs:
+            self.assertEqual(R.read_record(node, R.WBIT_MAGIC), r)
+        snd.close()
+        node.close()
+        self.assertEqual(os.listdir(tmp.name), [])
+        tmp.cleanup()
+
+
 class Relay(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
