@@ -28,6 +28,7 @@ record after a u32 byte length:
   1980-01-06 on the system's own scale: GPST (QZSST too), GST, or BDT = GPST - 14 s. A capture
   record is the arrival time (f64 UTC) and the record's length and bytes.
 """
+
 import argparse
 import glob
 import http.client
@@ -283,7 +284,9 @@ class Relay:
         self.lock = threading.Lock()
         self.pending = {}  # descriptor -> rows
         self.ages = {}  # signal name -> ages (s) this minute
-        self.counts = {}  # signal name -> [records, unresolved, symbols]
+        self.counts = (
+            {}
+        )  # signal name -> [records, unresolved, symbols, kind mismatches]
         self.gaps = 0
         nodes = set(a.nodes.split(",")) if a.nodes else None
         self.urls = targets(a.root, nodes)
@@ -317,7 +320,7 @@ class Relay:
 
     def take(self, rec, t_arr):
         name = SIG_NAME.get(rec["sig"], str(rec["sig"]))
-        c = self.counts.setdefault(name, [0, 0, 0])
+        c = self.counts.setdefault(name, [0, 0, 0, 0])
         c[0] += 1
         c[1] += 0 if rec["resolved"] else 1
         c[2] += rec["n"]
@@ -326,10 +329,13 @@ class Relay:
             self.ages.setdefault(name, []).append(t_arr - tx)
         desc = SIG_DESC.get(rec["sig"])
         unresolved_ok = self.a.accept_unresolved or rec["sig"] in ACCEPT_UNRESOLVED
+        # A value signal's record without values, or values on a sign signal: a sender out of step
+        # with this table. Counted (the minute's line shows it) and dropped.
+        if (rec["sig"] in VALUE_SIGS) != (rec["values"] is not None):
+            c[3] += 1
+            return
         if desc in self.targets and (rec["resolved"] or unresolved_ok):
             if rec["sig"] in VALUE_SIGS:
-                if rec["values"] is None:
-                    return  # a value signal without its values: nothing to wipe with
                 row = dict(
                     prn=rec["prn"],
                     sym0=rec["sym0"],
@@ -362,15 +368,23 @@ class Relay:
             parts = []
             for name, c in sorted(self.counts.items()):
                 ages = sorted(self.ages.get(name, []))
-                q = (
-                    lambda f: "%.0f"
-                    % (1e3 * ages[min(len(ages) - 1, int(f * len(ages)))])
+                q = lambda f: (
+                    "%.0f" % (1e3 * ages[min(len(ages) - 1, int(f * len(ages)))])
                     if ages
                     else "-"
                 )
                 parts.append(
-                    "%s %d rec %d sym (%d unresolved) age ms p50 %s p99 %s max %s"
-                    % (name, c[0], c[2], c[1], q(0.5), q(0.99), q(1.0))
+                    "%s %d rec %d sym (%d unresolved) age ms p50 %s p99 %s max %s%s"
+                    % (
+                        name,
+                        c[0],
+                        c[2],
+                        c[1],
+                        q(0.5),
+                        q(0.99),
+                        q(1.0),
+                        " (%d DROPPED: values/signs mismatch)" % c[3] if c[3] else "",
+                    )
                 )
             self.counts, self.ages = {}, {}
             tg = [t for ts in self.targets.values() for t in ts]

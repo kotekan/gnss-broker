@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """nav_symbol_relay: the record format, the age of a symbol, target discovery, and one record
 from the sender's socket to a node endpoint."""
+
 import http.server
 import json
 import os
@@ -127,6 +128,16 @@ class Take(unittest.TestCase):
         r = self.relay()
         r.take(R.parse(R.pack(1, "J", 11, 201, 4, True, 7, [1, 1])[4:]), time.time())
         self.assertNotIn("QZSS_L6D", r.pending)
+        self.assertEqual(r.counts["L6D"][3], 1)
+
+    def test_values_on_a_sign_signal_are_dropped(self):
+        r = self.relay()
+        r.take(
+            R.parse(R.pack(1, "G", 1, 5, 0, True, 8, [], values=[3, 200])[4:]),
+            time.time(),
+        )
+        self.assertNotIn("GPS_L2C_CM", r.pending)
+        self.assertEqual(r.counts["L2C_CM"][3], 1)
 
 
 class KeepAlive(unittest.TestCase):
