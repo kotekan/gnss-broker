@@ -33,6 +33,35 @@ class Format(unittest.TestCase):
         with self.assertRaises(ValueError):
             R.parse(bytes(rec))
 
+    def test_values_round_trip(self):
+        # QZSS L6D: 4 ms CSK symbols, one shift 0..255 each; the sign bytes are zero
+        vals = [26, 207, 252, 29, 0, 3, 255]
+        rec = R.pack(9, "J", 11, 201, 4, True, 70_000_000_000_000, [], values=vals)
+        r = R.parse(rec[4:])
+        self.assertEqual((r["sys"], r["sig"], r["prn"], r["n"]), ("J", 11, 201, 7))
+        self.assertEqual(r["values"], vals)
+        self.assertEqual(r["signs"], "+" * 7)
+        self.assertTrue(r["resolved"])
+
+    def test_values_after_conf(self):
+        # flag bit 1 (conf) and bit 2 (values): the values follow the conf bytes
+        vals = [1, 2, 3]
+        body = bytearray(R.pack(1, "J", 12, 211, 0, True, 5, [], values=vals)[4:])
+        flags_at = 4 + 2 + 4 + 1 + 1 + 2 + 4
+        body[flags_at] |= 2
+        nb = (len(vals) + 7) // 8
+        body[R.HEAD.size + nb : R.HEAD.size + nb] = bytes([9, 9, 9])
+        self.assertEqual(R.parse(bytes(body))["values"], vals)
+
+    def test_short_values(self):
+        rec = R.pack(1, "J", 11, 201, 0, True, 5, [], values=[1, 2, 3])[4:]
+        with self.assertRaises(ValueError):
+            R.parse(rec[:-1])
+
+    def test_sign_records_have_no_values(self):
+        r = R.parse(R.pack(1, "G", 1, 5, 0, True, 0, [1, -1])[4:])
+        self.assertIsNone(r["values"])
+
     def test_transmit_time(self):
         # B2b: index in BDT ms; 14 s behind GPST, then GPST - 18 s to UTC
         r = dict(sig=2, sys="C", sym0=1_400_000_000_000)
@@ -68,6 +97,36 @@ class Targets(unittest.TestCase):
         self.assertTrue(
             t["BDS_B2B_I"][0].endswith("/gnss0_bds_b2b_inject/set_nav_symbols")
         )
+
+
+class Take(unittest.TestCase):
+    def relay(self):
+        r = R.Relay.__new__(R.Relay)
+        r.a = types.SimpleNamespace(accept_unresolved=False)
+        r.lock = threading.Lock()
+        r.pending, r.ages, r.counts = {}, {}, {}
+        r.targets = {"QZSS_L6D": [], "GPS_L2C_CM": []}
+        return r
+
+    def test_values_and_signs_rows(self):
+        r = self.relay()
+        now = time.time()
+        r.take(
+            R.parse(R.pack(1, "J", 11, 201, 4, True, 7, [], values=[26, 207])[4:]), now
+        )
+        r.take(R.parse(R.pack(2, "G", 1, 5, 3, True, 8, [1, -1])[4:]), now)
+        self.assertEqual(
+            r.pending["QZSS_L6D"],
+            [dict(prn=201, sym0=7, values=[26, 207], stream_id=4)],
+        )
+        self.assertEqual(
+            r.pending["GPS_L2C_CM"], [dict(prn=5, sym0=8, signs="+-", stream_id=3)]
+        )
+
+    def test_value_signal_without_values_is_dropped(self):
+        r = self.relay()
+        r.take(R.parse(R.pack(1, "J", 11, 201, 4, True, 7, [1, 1])[4:]), time.time())
+        self.assertNotIn("QZSS_L6D", r.pending)
 
 
 class KeepAlive(unittest.TestCase):

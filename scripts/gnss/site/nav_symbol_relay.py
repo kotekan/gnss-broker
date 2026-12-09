@@ -18,13 +18,15 @@ gx10, through an SSH tunnel to this host) to the node chains that wipe them from
 Stream (agreed with the gx10 session, 2026-11-24), little-endian, one TCP connection, each
 record after a u32 byte length:
   u32 magic 0x4D59534E ("NSYM"), u16 version 1, u32 seq (per connection), u8 sys (ASCII G E C
-  R S W), u8 sig (1 L2C_CM, 2 B2B_I, 3 L5_I, 4 E5A_I, 5 E5B_I, 6 B2A_D, 7 B3I_D1, 8 GLO_L2OF,
-  9 GW_1202, 10 GLO_L2P), u16 prn, u32 stream_id, u16 flags (bit 0 resolved, bit 1 conf), u16 n,
-  i64 sym0, f64 t_dec, f64 t_out, f64 rx_utc_sym0; then ceil(n/8) bytes of signs (bit 1 = -1,
-  LSB first) and, with flag bit 1, n u8 conf (|proj|/sigma x 16). n = 0 is a heartbeat.
-  sym0 = floor(t / T_sym), t the satellite-clock transmit time in seconds since 1980-01-06 on
-  the system's own scale: GPST, GST, or BDT = GPST - 14 s. A capture record is the arrival
-  time (f64 UTC) and the record's length and bytes.
+  R S W J), u8 sig (1 L2C_CM, 2 B2B_I, 3 L5_I, 4 E5A_I, 5 E5B_I, 6 B2A_D, 7 B3I_D1, 8 GLO_L2OF,
+  9 GW_1202, 10 GLO_L2P, 11 QZSS_L6D, 12 QZSS_L6E), u16 prn, u32 stream_id, u16 flags (bit 0
+  resolved, bit 1 conf, bit 2 values), u16 n, i64 sym0, f64 t_dec, f64 t_out, f64 rx_utc_sym0;
+  then ceil(n/8) bytes of signs (bit 1 = -1, LSB first), with flag bit 1 n u8 conf
+  (|proj|/sigma x 16), and with flag bit 2 n u8 values: a code-shift-keyed symbol's shift
+  (QZSS L6: the code rotated by N = 0..255 chips; the sign bytes are then zero). n = 0 is a
+  heartbeat. sym0 = floor(t / T_sym), t the satellite-clock transmit time in seconds since
+  1980-01-06 on the system's own scale: GPST (QZSST too), GST, or BDT = GPST - 14 s. A capture
+  record is the arrival time (f64 UTC) and the record's length and bytes.
 """
 import argparse
 import glob
@@ -50,7 +52,16 @@ PORT = 12048
 MAGIC = 0x4D59534E
 HEAD = struct.Struct("<IHIBBHIHHqddd")
 # The chain descriptor of each stream signal CHORD wipes, and every signal's symbol period
-SIG_DESC = {1: "GPS_L2C_CM", 2: "BDS_B2B_I", 7: "BDS_B3I_NH", 10: "GLO_L2P"}
+SIG_DESC = {
+    1: "GPS_L2C_CM",
+    2: "BDS_B2B_I",
+    7: "BDS_B3I_NH",
+    10: "GLO_L2P",
+    11: "QZSS_L6D",
+    12: "QZSS_L6E",
+}
+# Signals whose symbols are values (flag bit 2), posted as "values" instead of "signs".
+VALUE_SIGS = {11, 12}
 # Signals whose unresolved symbols go out too: the wipe needs them coherent within a record
 # only, and a sign common to a whole stream is a constant carrier phase the fleet loop takes up.
 # The gx10 resolves GLONASS P's signs from the frame sync of the P message; a stream it has not
@@ -67,6 +78,8 @@ SIG_NAME = {
     8: "GLO_L2OF",
     9: "GW_1202",
     10: "GLO_L2P",
+    11: "L6D",
+    12: "L6E",
 }
 SIG_T = {
     1: 0.02,
@@ -78,6 +91,8 @@ SIG_T = {
     7: 0.02,
     8: 0.01,
     10: 0.004,
+    11: 0.004,
+    12: 0.004,
 }
 GPS_EPOCH_UNIX = 315964800.0
 GPS_MINUS_UTC_S = 18.0  # leap seconds since the GPS epoch, unchanged since 2017
@@ -92,14 +107,27 @@ def log(msg):
 
 
 def pack(
-    seq, sys_, sig, prn, stream_id, resolved, sym0, signs, t_dec=0.0, t_out=0.0, rx=0.0
+    seq,
+    sys_,
+    sig,
+    prn,
+    stream_id,
+    resolved,
+    sym0,
+    signs,
+    t_dec=0.0,
+    t_out=0.0,
+    rx=0.0,
+    values=None,
 ):
-    """One record, with its length prefix (the sender's side; for tests and replays)."""
-    n = len(signs)
+    """One record, with its length prefix (the sender's side; for tests and replays). With
+    `values`, the signs are zero and the values follow (flag bit 2)."""
+    n = len(values) if values is not None else len(signs)
     bits = bytearray((n + 7) // 8)
-    for k, s in enumerate(signs):
-        if s < 0:
-            bits[k // 8] |= 1 << (k % 8)
+    if values is None:
+        for k, s in enumerate(signs):
+            if s < 0:
+                bits[k // 8] |= 1 << (k % 8)
     body = HEAD.pack(
         MAGIC,
         1,
@@ -108,18 +136,21 @@ def pack(
         sig,
         prn,
         stream_id,
-        1 if resolved else 0,
+        (1 if resolved else 0) | (4 if values is not None else 0),
         n,
         sym0,
         t_dec,
         t_out,
         rx,
     ) + bytes(bits)
+    if values is not None:
+        body += bytes(values)
     return struct.pack("<I", len(body)) + body
 
 
 def parse(body):
-    """A record's fields; signs as a string of '+' and '-'."""
+    """A record's fields; signs as a string of '+' and '-', values as a list (flag bit 2) or
+    None."""
     (
         magic,
         ver,
@@ -138,10 +169,15 @@ def parse(body):
     if magic != MAGIC or ver != 1:
         raise ValueError("not an NSYM v1 record (magic %#x, version %d)" % (magic, ver))
     nb = (n + 7) // 8
-    if len(body) < HEAD.size + nb + (n if flags & 2 else 0):
+    conf = n if flags & 2 else 0
+    if len(body) < HEAD.size + nb + conf + (n if flags & 4 else 0):
         raise ValueError("record shorter than its %d symbols" % n)
     bits = body[HEAD.size : HEAD.size + nb]
     signs = "".join("-" if bits[k // 8] >> (k % 8) & 1 else "+" for k in range(n))
+    values = None
+    if flags & 4:
+        at = HEAD.size + nb + conf
+        values = list(body[at : at + n])
     return dict(
         seq=seq,
         sys=chr(sys_) if sys_ else "",
@@ -152,6 +188,7 @@ def parse(body):
         n=n,
         sym0=sym0,
         signs=signs,
+        values=values,
         t_dec=t_dec,
         t_out=t_out,
         rx_utc=rx,
@@ -290,12 +327,22 @@ class Relay:
         desc = SIG_DESC.get(rec["sig"])
         unresolved_ok = self.a.accept_unresolved or rec["sig"] in ACCEPT_UNRESOLVED
         if desc in self.targets and (rec["resolved"] or unresolved_ok):
-            row = dict(
-                prn=rec["prn"],
-                sym0=rec["sym0"],
-                signs=rec["signs"],
-                stream_id=rec["stream_id"],
-            )
+            if rec["sig"] in VALUE_SIGS:
+                if rec["values"] is None:
+                    return  # a value signal without its values: nothing to wipe with
+                row = dict(
+                    prn=rec["prn"],
+                    sym0=rec["sym0"],
+                    values=rec["values"],
+                    stream_id=rec["stream_id"],
+                )
+            else:
+                row = dict(
+                    prn=rec["prn"],
+                    sym0=rec["sym0"],
+                    signs=rec["signs"],
+                    stream_id=rec["stream_id"],
+                )
             with self.lock:
                 self.pending.setdefault(desc, []).append(row)
 
