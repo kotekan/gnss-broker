@@ -1630,7 +1630,8 @@ def lane_plan_rules(cfg):
     chain_gives_way: of two chains of one system with PRNs in common whose relay targets
     overlap, the one whose carrier is farther from the overlap gives way (L1 C/A's lanes at
     L2 to L2C's), as the relay sends only the lane measured nearer. chain_prn_only: lane-transfer-prns' ranges,
-    less the chain's targets for every PRN."""
+    less the chain's targets for every PRN. chain_siblings: the manifest's lane-plan-siblings
+    (CHAIN:CHAIN,CHAIN), chains of one system with PRNs in common."""
     xfer, relay, prn = lane_manifest_tables()
     table = signal_table()
     rows = {broker_chain_name(r.descriptor): r for r in chain_rows()}
@@ -1686,6 +1687,31 @@ def lane_plan_rules(cfg):
             for run in freq_id_runs(ids).split(",")
             if run
         ]
+    with open(gnss_chain_table.MANIFEST) as f:
+        common = (yaml.safe_load(f) or {}).get("common") or {}
+    siblings = []
+    for spec in common.get("lane-plan-siblings") or []:
+        chain, _, others = str(spec).partition(":")
+        chain, others = chain.strip(), [o.strip() for o in others.split(",") if o.strip()]
+        for c in [chain] + others:
+            if c not in rows:
+                raise SystemExit(
+                    "the manifest's lane-plan-siblings names %r, not a chain of the chains table"
+                    % c
+                )
+        for o in others:
+            if rows[o].proj_sys != rows[chain].proj_sys or not set(
+                parse_slots(rows[o].prns)[0]
+            ) & set(parse_slots(rows[chain].prns)[0]):
+                raise SystemExit(
+                    "the manifest's lane-plan-siblings: %s and %s do not hold the same "
+                    "satellites under the same PRNs" % (chain, o)
+                )
+        if not others:
+            raise SystemExit(
+                "the manifest's lane-plan-siblings %r names no sibling" % spec
+            )
+        siblings.append("%s:%s" % (chain, ",".join(others)))
     return {
         "chain_reach_mhz": [
             "%s:%d" % (c, math.ceil(r))
@@ -1696,6 +1722,7 @@ def lane_plan_rules(cfg):
             "%s:%s" % (c, ",".join(sorted(o))) for c, o in sorted(gives_way.items())
         ],
         "chain_prn_only": prn_only,
+        "chain_siblings": siblings,
     }
 
 
