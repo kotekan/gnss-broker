@@ -409,6 +409,12 @@ class Fleet:
         return out
 
     def _chain_gpus(self, host, row):
+        # gps_l2pw is built only on a node that takes the W dumps (its pw-relay), as the
+        # generator builds it (gen_chord_gnss_config.py --pw-relay).
+        if row.descriptor == "GPS_L2PW" and not (
+            (self.man.get("nodes") or {}).get(host) or {}
+        ).get("pw-relay"):
+            return []
         offs = self.offsets(host)
         return sorted({offs.index(f % 16) for f in self._chain_channels(host, row)})
 
