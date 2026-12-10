@@ -58,6 +58,9 @@ GNSS_SITE_LL=${GNSS_SITE_LL:-"--lat 49.3199845 --lon -119.62262691 --alt 528.4"}
 # is in the code table), 146.5 m each; code_len is the 20 ms primary, not the 1 s baked code.
 # L2OF's carrier is the k = 0 centre (each satellite sits k x 437.5 kHz off it) and code_len the
 # 511-chip C/A primary, not the 20 ms Manchester-tiled code; 587 m chips at 511 kcps.
+# L1OF the same on L1: the k = 0 centre 1602 MHz (each satellite k x 562.5 kHz off it), tracked on
+# its folded image above Nyquist; the rows' carrier_hz is that centre, so a per-satellite wavelength
+# needs the slot's k (as for L2OF).
 # L2P's are 5.11 Mcps chips (58.7 m) on L2OF's carriers; code_len the 1 ms primary, not the 1 s code.
 # QZSS L6D and L6E are each one code of the TDM L62 stream: 2.5575 Mcps component chips, 10230 per 4 ms.
 # A TLE-table chain (sys W or X) adds a sixth column: its table (the broker's gw-table), the
@@ -75,6 +78,7 @@ gps_l2c G 1227600000   511500 10230
 glo_l3oc R 1202025000 10230000 10230
 glo_l2oc R 1248060000  2046000 40920
 glo_l2of R 1246000000   511000   511
+glo_l1of R 1602000000   511000   511
 glo_l2p R 1246000000  5110000  5110
 sbas_l5 S 1176450000 10230000 10230
 bds_b1i C 1561098000  2046000  2046
