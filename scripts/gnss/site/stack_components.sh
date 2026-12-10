@@ -203,9 +203,12 @@ gnss_component() {
         # posted to the chains that wipe them (set_nav_symbols). Standalone: reads the generated
         # configs and the sender's stream; a capture of every record for the offline checks. If
         # it dies the chains simply stop wiping. The sender connects directly from cx40 to the
-        # VM's site address.
+        # VM's site address. GNSS_NAVRELAY_NODES (NODE,NODE; a drop-in on gnss-navrelay) limits
+        # the targets to those nodes: a node lent out fails every post, and a relay posting to
+        # it falls behind on all the others.
         GNSS_EXEC=(/usr/bin/python3 -u "$GNSS_K/scripts/gnss/site/nav_symbol_relay.py" run
-                   --listen 10.222.0.56:12080 --capture "$GNSS_OBS_OUT/nav_symbols")
+                   --listen 10.222.0.56:12080 --capture "$GNSS_OBS_OUT/nav_symbols"
+                   ${GNSS_NAVRELAY_NODES:+--nodes "$GNSS_NAVRELAY_NODES"})
         ;;
 
     mirrorrelay)
