@@ -1127,7 +1127,12 @@ nodes:
     # after the aggregator (#211). A host must already be in config/chord_gnss_node.yaml with
     # its combs read from its taps.
     #
-    cx19: {}
+    # cx19 is the N2-projection control again (KV 2026-12-10): without GnssN2Project, recv1's files
+    # keep the satellites at full power on cx19's channels beside the projected nodes' (same sky, same
+    # time). "off" is quoted: a bare `off` is YAML false, which flags_from() omits, and cx19 would
+    # inherit common's `live`. The fleet's split: cx19 no projection; cx44, cx27, cx47 the old fixed
+    # lane transfers; cx43, cx42, cx51, cx52 the fleet lane plan.
+    cx19: {n2-project: "off"}
     cx27: {}
     cx42: {fleet-lane-plan: true}
     # rows-capture: a REST-armed gate on GPU 0's shared tiles and control-block arrays (every
@@ -1159,4 +1164,4 @@ nodes:
     # regenerate, restart, and choco maintenance mode off. cx47 given back 2026-10-30 (baseband work),
     # back in the fleet 2026-11-02 (all eight nodes).
     cx47: {}
-    cx52: {}
+    cx52: {fleet-lane-plan: true}
