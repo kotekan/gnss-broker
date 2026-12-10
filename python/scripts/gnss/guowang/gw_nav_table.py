@@ -33,6 +33,15 @@ less its receiver constant (the median of its decoded issues' measured minus arc
 the feed is fresh and the constant rests on SITE_REF_MIN_N issues; the terms are already on that
 scale, so arcs and terms move together.
 
+With --site-stream (gw_clock_stream.py --terms-out: the same terms refreshed every second from the
+site's fit so far, gated on the next seconds' error rather than the whole pass's) a satellite the site
+holds gets its term within seconds of first lock; both feeds' terms go in together, the newest fit
+winning. The stream also carries "last_pass" terms: each satellite's last site pass, for its later
+passes, whose record clk_sigma_s grows from sigma0_s at a rate (the clocks wander ~0.1-0.16 us an
+hour between passes, 12-10), so the broker's seed gate (half a chip) takes them only while young.
+A pass term always wins over a last-pass term. (A term's own "prior" key, from either feed, only
+says its fit used a prior; it is a pass term.) The stream's file is ignored once STREAM_STALE_S old.
+
 With --decode-health-file it also exports each code's decode state for the viewer's
 decode-health panel (decode_health.py): subframes decoded, whether its symbols decode now, and
 whether a broadcast arc is in the table. With --progress-file it writes nav_decode's progress
@@ -41,6 +50,7 @@ file: each code's subframe count and when each subframe ended, over the last 2 m
     gw_nav_table.py --tle-table gw_ephem_tle.json --out gw_ephem.json [--clock-offset-us 0]
                     [--symbols http://localhost:12048/gw_symbols] [--every 5] [--log PATH]
                     [--decode-health-file PATH] [--progress-file PATH] [--site-live PATH]
+                    [--site-stream PATH]
 """
 
 import argparse
@@ -93,6 +103,7 @@ SITE_ARC_MIN_ROWS = 100
 SITE_PAD_S = 120.0
 TLE_EPOCH_MATCH_S = 1.0
 SITE_REWRITE_CLK_S, SITE_REWRITE_DT_S = 10e-9, 5e-3
+STREAM_STALE_S = 15.0
 SENTINEL = {
     "prn": "this table needs a reader with records_corr (gnss_ephemeris._gw_clk)",
     "corr_table": 1,
@@ -189,9 +200,21 @@ def cut(rec, t0, t1):
 
 
 def site_term(terms, r):
-    """The newest gated site term of record r's satellite and elements whose pass overlaps r."""
+    """The newest gated site term of record r's satellite and elements whose pass overlaps r; a
+    last-pass term only when no pass term does."""
+    best = None
+    for last_pass in (False, True):
+        best = _site_term(terms, r, last_pass)
+        if best is not None:
+            break
+    return best
+
+
+def _site_term(terms, r, last_pass):
     best = None
     for t in terms:
+        if bool(t.get("last_pass")) != last_pass:
+            continue
         if t["catnum"] != r.get("catnum") or not t.get("gated") or "corr" not in t:
             continue
         if (
@@ -251,6 +274,9 @@ def build(tle, nav, terms=None, checks=(), term_shift_s=0.0):
         if t is not None:
             r["clk_s"] = 0.0
             r["clk_sigma_s"] = t["clk_sigma_s"]
+            if t.get("last_pass") and all(k in t for k in ("sigma_ref_gpst", "sigma0_s", "sigma_rate")):
+                age = max(0.0, r["t0_gpst"] - t["sigma_ref_gpst"])
+                r["clk_sigma_s"] = min(CLK_SIGMA_TLE_S, t["sigma0_s"] + t["sigma_rate"] * age)
             r["corr"] = dict(t["corr"])
             r["corr"]["clk_s"] = t["corr"]["clk_s"] + term_shift_s
             n_tle += 1
@@ -284,6 +310,13 @@ def site_live(live, now):
     if live is None or now - live.get("generated_unix", 0.0) > SITE_STALE_S:
         return [], []
     return live.get("terms", []), live.get("arc_checks", [])
+
+
+def stream_terms(stream, now):
+    """The stream's terms (--site-stream), or [] once its file is STREAM_STALE_S old."""
+    if stream is None or now - stream.get("generated_unix", 0.0) > STREAM_STALE_S:
+        return []
+    return stream.get("terms", [])
 
 
 def arc_offset_s(configured_us, live, now):
@@ -353,6 +386,10 @@ def main():
         "--site-live", help="the site receiver's per-pass terms (gw_pass_feed.py)"
     )
     ap.add_argument(
+        "--site-stream",
+        help="the site's per-second terms and last-pass priors (gw_clock_stream.py --terms-out)",
+    )
+    ap.add_argument(
         "--clock-offset-from-site",
         action="store_true",
         help="the arcs' offset from the --site-live feed's measurement, else --clock-offset-us",
@@ -368,6 +405,7 @@ def main():
     ephs, seen = {}, set()
     tle, tle_mtime, written = None, None, None
     live, site_mtime, stale = None, None, False
+    stream, stream_mtime = None, None
     logf = open(a.log, "a") if a.log else None
     while True:
         try:
@@ -387,6 +425,15 @@ def main():
                     site_mtime = m
             except (OSError, ValueError) as e:
                 print("site terms unreadable: %s" % e, flush=True)
+        if a.site_stream:
+            try:
+                m = os.stat(a.site_stream).st_mtime_ns
+                if m != stream_mtime:
+                    with open(a.site_stream) as fh:
+                        stream = json.load(fh)
+                    stream_mtime = m
+            except (OSError, ValueError) as e:
+                print("site stream unreadable: %s" % e, flush=True)
         try:
             rows = json.load(
                 urllib.request.urlopen(a.symbols + "/get_status", timeout=5)
@@ -448,6 +495,7 @@ def main():
         if a.site_live:
             t_now = time.time()
             terms, checks = site_live(live, t_now)
+            terms = terms + stream_terms(stream, t_now)
             old = live is None or t_now - live.get("generated_unix", 0.0) > SITE_STALE_S
             if old != stale:
                 stale = old
