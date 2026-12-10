@@ -798,25 +798,6 @@ chains:
       shared-ref-band: l2c
       psi-synth: false
 
-    # 1227.60 MHz: GPS L2 P(Y), semi-codeless. The replica is P times the 22-chip W dumps the
-    # site standalone streams per satellite (kotekan gnssPwCode.hpp, cudaGnssInject's
-    # enqueue_pw_fill), so the row has no fixed code table and takes the waveform path only
-    # (psi-synth false). Its covering band is the P(Y) main lobe, 1217.4-1237.8 MHz, so unlike
-    # gps_l2c every GPU holds several of its channels. The tracked code is the 1.5 s X1 epoch
-    # (15 345 000 chips); the record's code phase is kept mod the 20 ms segment, as gps_l2c's
-    # mod CM. Satellites and slots as gps_l2c's: the site has dumps only where it tracks L2C. A
-    # slot's table is 15 MB on the GPU (28 slots: 430 MB a GPU half).
-    - id: 26
-      key: gps_l2pw
-      descriptor: GPS_L2PW
-      prns: 1,3,4,5,6,7,8,9,10,11,12,13,14,15,17,18,20,21,23,24,25,26,27,28,29,30,31,32
-      dll-spacing-chips: 0.5
-      record-cp-mod-chips: 204600
-      telem-rows: 18
-      proj-sys: G
-      shared-ref-band: l2pw
-      psi-synth: false
-
     # 1202.025 MHz: GLONASS L3OC-p, the dataless pilot of GLONASS's CDMA signal, with the
     # shared NH10 tiled into a 10 ms code (GLO_L3OC_P_NH). The PRN is the L3OC code index,
     # taken to be the orbital slot (the number BRDC uses; the sky verifies it: a slot whose

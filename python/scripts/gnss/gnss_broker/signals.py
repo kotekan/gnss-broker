@@ -79,9 +79,6 @@ _CHAINS = {
     "gps_l1ca": ("GPS_L1CA", "GPS_L1CA_BIT", None),
     "gps_l1c": ("GPS_L1C_P", None, None),
     "gps_l2c": ("GPS_L2C_CM", "GPS_L2C_CL", None),
-    # GPS L2 P(Y), semi-codeless (P times the W dumps the site streams): the 20 ms segment and
-    # the 1.5 s X1 epoch, the pair's shape as gps_l2c's.
-    "gps_l2pw": ("GPS_L2PW_SEG", "GPS_L2PW", None),
     "gps_l5": ("GPS_L5_Q", "GPS_L5_Q_NH", None),
     # SBAS L5: the WAAS GEOs (PRNs 131, 133, 135, 138) on the I5 code of the GPS L5 family, the
     # only component (data, no pilot), under the 2 ms Manchester pair; RINEX S records give their
