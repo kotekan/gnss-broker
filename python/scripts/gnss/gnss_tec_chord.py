@@ -57,7 +57,47 @@ FREQ = {
     "gal_e1c": 1575.42e6,
     "bds_b1c": 1575.42e6,
     "gps_l1c": 1575.42e6,
+    # GLONASS FDMA: the k = 0 centres; each satellite sits k x FDMA_STEP[band] off (freq_hz).
+    "glo_l1of": 1602.0e6,
+    "glo_l2of": 1246.0e6,
 }
+# The FDMA bands' frequency-channel spacing. A satellite's own carrier is FREQ + k x step, with
+# its k from the chains table (config/gnss_fleet_chord.yaml, the slot@k lists the nodes track
+# by); the observables rows carry the k = 0 centre only.
+FDMA_STEP = {"glo_l1of": 562.5e3, "glo_l2of": 437.5e3}
+_FDMA_K = {}
+
+
+def fdma_k(band):
+    """{prn: k} of FDMA band `band` from its chains-table row; {} for a CDMA band."""
+    if band not in FDMA_STEP:
+        return {}
+    if band not in _FDMA_K:
+        conf = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "config"
+        )
+        if conf not in sys.path:
+            sys.path.insert(0, conf)
+        import gnss_chain_table
+
+        row = next(r for r in gnss_chain_table.load() if r.key == band)
+        _FDMA_K[band] = {
+            int(p.partition("@")[0]): int(p.partition("@")[2])
+            for p in str(row.prns).split(",")
+            if "@" in p
+        }
+    return _FDMA_K[band]
+
+
+def freq_hz(band, prn):
+    """Satellite `prn`'s carrier on `band`, Hz: FREQ for CDMA, FREQ + k x FDMA_STEP for FDMA, or
+    None for an FDMA satellite with no k in the chains table."""
+    if band not in FDMA_STEP:
+        return FREQ[band]
+    k = fdma_k(band).get(prn)
+    return None if k is None else FREQ[band] + k * FDMA_STEP[band]
+
+
 SYSOF = {"gps": "G", "gal": "E", "bds": "C", "glo": "R"}
 # Default pairs. Galileo: E5a x E1C (0.129 m/TECU), both pilots, the widest lever on the fleet.
 # Since 2026-12-06 (E5a x E6 before): against the IGS station DRAO's own carrier arcs on
@@ -68,8 +108,10 @@ SYSOF = {"gps": "G", "gal": "E", "bds": "C", "glo": "R"}
 # B2a x B3I (0.0407) and L5 x L2C (0.0237) until their L1 pilots (bds_b1c, gps_l1c: on the
 # fleet since 2026-12-06) have a night against DRAO; pass --pair bds_b2a:bds_b1c,
 # gps_l5:gps_l1c, bds_b2a:bds_b1i or gps_l5:gps_l1ca for the wide levers now. Each pair
-# carries its own receiver constant, which the per-arc mean removes. GLONASS's pair is
-# L3OC x L2OC (0.0202, the K slots only): pass --pair glo_l3oc:glo_l2oc.
+# carries its own receiver constant, which the per-arc mean removes. GLONASS: L1OF x L2OF
+# (0.1026 m/TECU at k = 0, every satellite; glo_l1of since 2026-12-10 16:37Z), each satellite at
+# its own pair of carriers (freq_hz), or L3OC x L2OC (0.0202, the K slots only): pass
+# --pair glo_l2of:glo_l1of (lower frequency first, as the others) or --pair glo_l3oc:glo_l2oc.
 DEFAULT_PAIRS = ["gal_e5a:gal_e1c", "bds_b2a:bds_b3i", "gps_l5:gps_l2c"]
 
 
@@ -542,8 +584,8 @@ def main():
     # prn), and gnss_tec_movie keys each arc on (sys, prn, arc).
     nseg = 0
     for a, b in pairs:
+        # The pair's nominal lever (k = 0 for FDMA); each satellite's own below.
         fa, fb = FREQ[a], FREQ[b]
-        la, lb = C / fa, C / fb
         mpt = K * (1.0 / fa ** 2 - 1.0 / fb ** 2)  # metres of gf per TECU
         sysid = SYSOF[a.split("_")[0]]
         A, B = data[a], data[b]
@@ -551,6 +593,14 @@ def main():
         boundaries, short = collections.Counter(), collections.Counter()
         repaired = collections.Counter()
         for prn in sorted(set(A) & set(B)):
+            # Each satellite's own carriers: an FDMA satellite's wavelengths and lever move
+            # with its k (up to 0.4 % at L1OF's k = +8), and its Doppler cycles are its own.
+            fa_p, fb_p = freq_hz(a, prn), freq_hz(b, prn)
+            if fa_p is None or fb_p is None:
+                short["no k"] += 1
+                continue
+            la, lb = C / fa_p, C / fb_p
+            mpt_p = K * (1.0 / fa_p**2 - 1.0 / fb_p**2)
             segs, why = joint_arcs(A, B, prn, max_gap_hops)
             # Per-hop correction (m) the half-cycle repair adds to the combination.
             corr = {}
@@ -609,7 +659,7 @@ def main():
                 # No minus. A check: the fitted slope of TEC against the obliquity factor (the
                 # vertical TEC) must come out positive.
                 gf = [
-                    (la * A[prn][h][0] - lb * B[prn][h][0] + corr.get(h, 0.0)) / mpt
+                    (la * A[prn][h][0] - lb * B[prn][h][0] + corr.get(h, 0.0)) / mpt_p
                     for h in seg
                 ]
                 m = sum(gf) / len(gf)
