@@ -204,14 +204,13 @@ gnss_component() {
         ;;
 
     mirrorrelay)
-        # The independent receiver's L2 P(Y) streams to the nodes: the raw mirror (MIRR samples,
-        # MPHS phase models; the site sender on 12090/12091, the nodes' GnssMirrorRecv on
-        # 12092/12093, ~20 MB/s per node) and the semi-codeless W dumps (WBIT; the site's
-        # GnssPwDespread on 12094, the nodes' GnssPwRecv on 12095, ~0.5 MB/s per satellite per
-        # node). Standalone; no capture unless asked for.
+        # The independent receiver's L2 P(Y) mirror stream (MIRR samples, MPHS phase models) to
+        # every node's GnssMirrorRecv: the site sender connects to 12090/12091 on the fleet's
+        # network, the nodes to 12092/12093. Standalone; no capture unless asked for. ~20 MB/s
+        # in and ~20 MB/s out per node attached: one node (cx51) until the fleet's fast link.
         GNSS_EXEC=(/usr/bin/python3 -u "$GNSS_K/scripts/gnss/site/mirror_relay.py" run
                    --listen-mirr 10.222.0.56:12090 --listen-mphs 10.222.0.56:12091
-                   --listen-wbit 10.222.0.56:12094 --serve 10.222.0.56)
+                   --serve 10.222.0.56)
         ;;
 
     fengine)
