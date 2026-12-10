@@ -212,11 +212,21 @@ class EndToEnd(unittest.TestCase):
             "http://127.0.0.1:%d/gnss0_bds_b3i_inject/set_nav_symbols"
             % node.server_port
         )
+        url_2of = (
+            "http://127.0.0.1:%d/gnss0_glo_l2of_inject/set_nav_symbols"
+            % node.server_port
+        )
+        url_1of = (
+            "http://127.0.0.1:%d/gnss1_glo_l1of_inject/set_nav_symbols"
+            % node.server_port
+        )
         orig = R.targets
         R.targets = lambda root, nodes=None: {
             "BDS_B2B_I": [url],
             "GLO_L2P": [url_p],
             "BDS_B3I_NH": [url_3],
+            "GLO_L2OF_MC": [url_2of],
+            "GLO_L1OF_MC": [url_1of],
         }
         try:
             with tempfile.TemporaryDirectory() as cap:
@@ -247,11 +257,13 @@ class EndToEnd(unittest.TestCase):
                     # B3I D1: 20 ms symbols on BDT, resolved from the subframe preamble.
                     + R.pack(6, "C", 7, 24, 9, True, 70000000000, [-1, 1])
                     + R.pack(7, "C", 7, 25, 9, False, 70000000000, [1])  # held back
+                    # GLONASS L2OF: one stream wipes both FDMA C/A chains, L2OF and L1OF.
+                    + R.pack(8, "R", 8, 5, 11, True, 148000000000, [1, 1, -1])
                 )
                 a_sock.close()
                 th.join(2.0)
                 t0 = time.time()
-                while len(got) < 3 and time.time() - t0 < 2.0:
+                while len(got) < 5 and time.time() - t0 < 2.0:
                     time.sleep(0.01)
                 caps = [
                     r
@@ -261,7 +273,7 @@ class EndToEnd(unittest.TestCase):
         finally:
             R.targets = orig
             node.shutdown()
-        self.assertEqual(len(got), 3)
+        self.assertEqual(len(got), 5)
         posts = dict(got)
         self.assertEqual(
             posts["/gnss0_bds_b2b_inject/set_nav_symbols"],
@@ -275,7 +287,10 @@ class EndToEnd(unittest.TestCase):
             posts["/gnss0_bds_b3i_inject/set_nav_symbols"],
             [dict(prn=24, sym0=70000000000, signs="-+", stream_id=9)],
         )
-        self.assertEqual([r["seq"] for r in caps], [1, 2, 3, 4, 5, 6, 7])
+        glo = dict(prn=5, sym0=148000000000, signs="++-", stream_id=11)
+        self.assertEqual(posts["/gnss0_glo_l2of_inject/set_nav_symbols"], [glo])
+        self.assertEqual(posts["/gnss1_glo_l1of_inject/set_nav_symbols"], [glo])
+        self.assertEqual([r["seq"] for r in caps], [1, 2, 3, 4, 5, 6, 7, 8])
         self.assertEqual(relay.gaps, 0)
 
 

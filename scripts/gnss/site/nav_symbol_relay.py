@@ -52,15 +52,24 @@ GEN = "config/generated/chord_gnss_%s_multi.yaml"
 PORT = 12048
 MAGIC = 0x4D59534E
 HEAD = struct.Struct("<IHIBBHIHHqddd")
-# The chain descriptor of each stream signal CHORD wipes, and every signal's symbol period
+# The chain descriptor(s) of each stream signal CHORD wipes, and every signal's symbol period.
+# GLONASS L2OF's symbols wipe L1OF too: the two FDMA C/A signals carry one navigation message on
+# one time grid (the string's bits and time mark), and the satellite's L1-L2 delay is ns.
 SIG_DESC = {
     1: "GPS_L2C_CM",
     2: "BDS_B2B_I",
     7: "BDS_B3I_NH",
+    8: ("GLO_L2OF_MC", "GLO_L1OF_MC"),
     10: "GLO_L2P",
     11: "QZSS_L6D",
     12: "QZSS_L6E",
 }
+
+
+def sig_descs(sig):
+    """The chain descriptors a stream signal's symbols go to (SIG_DESC), as a tuple."""
+    d = SIG_DESC.get(sig)
+    return () if d is None else (d,) if isinstance(d, str) else tuple(d)
 # Signals whose symbols are values (flag bit 2), posted as "values" instead of "signs".
 VALUE_SIGS = {11, 12}
 # Signals whose unresolved symbols go out too: the wipe needs them coherent within a record
@@ -327,14 +336,14 @@ class Relay:
         tx = tx_unix(rec)
         if tx is not None:
             self.ages.setdefault(name, []).append(t_arr - tx)
-        desc = SIG_DESC.get(rec["sig"])
+        descs = [d for d in sig_descs(rec["sig"]) if d in self.targets]
         unresolved_ok = self.a.accept_unresolved or rec["sig"] in ACCEPT_UNRESOLVED
         # A value signal's record without values, or values on a sign signal: a sender out of step
         # with this table. Counted (the minute's line shows it) and dropped.
         if (rec["sig"] in VALUE_SIGS) != (rec["values"] is not None):
             c[3] += 1
             return
-        if desc in self.targets and (rec["resolved"] or unresolved_ok):
+        if descs and (rec["resolved"] or unresolved_ok):
             if rec["sig"] in VALUE_SIGS:
                 row = dict(
                     prn=rec["prn"],
@@ -350,7 +359,8 @@ class Relay:
                     stream_id=rec["stream_id"],
                 )
             with self.lock:
-                self.pending.setdefault(desc, []).append(row)
+                for desc in descs:
+                    self.pending.setdefault(desc, []).append(row)
 
     def dispatch(self):
         while True:
