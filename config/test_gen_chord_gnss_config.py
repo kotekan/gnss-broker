@@ -3283,11 +3283,8 @@ def test_taps_take_the_tables_dll_spacing():
     resolved = gnss_fleet.Fleet().table()
     signals = ["%s:%s" % (r.descriptor, r.prns) for r in rows[1:]]
     # The fleet's two lanes per slot: at four, every chain does not fit the synth axis.
-    # --pw-relay: gps_l2pw is built only where the W dumps arrive.
     kw = dict(
-        signals=signals,
-        exempt="5940-6626,7982-8144",
-        flags=["--epl-from-prompt", "--pw-relay", "10.222.0.56"],
+        signals=signals, exempt="5940-6626,7982-8144", flags=["--epl-from-prompt"]
     )
     exc, cfg = _lane_transfer_node(**kw)
     check(exc is None, "cx51 generates with every chain of the table (%s)" % exc)
@@ -3332,8 +3329,7 @@ def test_psi_synth_follows_the_row():
     rows = gnss_chain_table.load()
     want = {r.key: r.psi_synth for r in rows}
     signals = ["%s:%s" % (r.descriptor, r.prns) for r in rows[1:]]
-    # --pw-relay: gps_l2pw is built only where the W dumps arrive.
-    flags = ["--epl-from-prompt", "--psi-synth", "--pw-relay", "10.222.0.56"]
+    flags = ["--epl-from-prompt", "--psi-synth"]
     for extra in ([], ["--fold-epl", "--gpu-rows", "--inject-host"]):
         exc, cfg = _lane_transfer_node(
             signals=signals, exempt="5940-6626,7982-8144", flags=flags + extra

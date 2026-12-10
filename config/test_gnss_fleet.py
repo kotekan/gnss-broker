@@ -65,12 +65,8 @@ SIX = ["cx19", "cx27", "cx42", "cx43", "cx44", "cx51"]
 
 
 def six():
-    """The 10-25 six-node fleet, fixed here so the tests do not follow the repo's list; cx51
-    takes the W dumps, so gps_l2pw (built only on such a node) has instances."""
-    return gf.Fleet(
-        manifest({h: ({"pw-relay": "10.222.0.56"} if h == "cx51" else {}) for h in SIX}),
-        site(),
-    )
+    """The 10-25 six-node fleet, fixed here so the tests do not follow the repo's list."""
+    return gf.Fleet(manifest({h: {} for h in SIX}), site())
 
 
 def refused(man, needle):
