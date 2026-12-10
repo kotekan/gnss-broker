@@ -4786,18 +4786,6 @@ def main():
         "cudaGnssMirrorInject and a GnssMirrorLanes, its channels on the comb.",
     )
     ap.add_argument(
-        "--pw-relay",
-        default=None,
-        metavar="HOST",
-        help="the W dumps for the gps_l2pw chain (GPS L2 P(Y), semi-codeless: the replica is P "
-        "times the W bits the site standalone measures): a GnssPwRecv on this node, connected "
-        "to scripts/gnss/site/mirror_relay.py's WBIT port at HOST (an IPv4 address). Without "
-        "it the chain's rows have no dumps and their lanes stay dark.",
-    )
-    ap.add_argument(
-        "--pw-port", type=int, default=12095, help="the relay's WBIT port (12095)"
-    )
-    ap.add_argument(
         "--mirror-freq-ids",
         default="6233:6338",
         metavar="LO:HI",
@@ -6762,34 +6750,6 @@ def main():
                     else out["gnss1_gps_l2py_lanes"]["cpu_affinity"]
                 ),
             }
-    # --pw-relay: the W dumps for the node's gps_l2pw rows (GPS_L2PW, semi-codeless P(Y)).
-    # The receiver shares a core with the assembler of one of those rows.
-    if args.pw_relay:
-        _pw = [
-            v["cpu_affinity"]
-            for k, v in sorted(out.items())
-            if isinstance(v, dict)
-            and "cpu_affinity" in v
-            and (
-                k.endswith("gps_l2pw_n2assemble")
-                or v.get("kotekan_stage") == "GnssGpuRecordAssemble"
-                and any(
-                    isinstance(r, dict) and any(str(c).endswith("gps_l2pw") for c in r)
-                    for r in v.values()
-                )
-            )
-        ]
-        if not _pw:
-            raise SystemExit(
-                "--pw-relay: this node has no gps_l2pw row to take the W dumps (the chain is "
-                "not in the chains table, or its channels are not on the comb)"
-            )
-        out["gnss_pw_recv"] = {
-            "kotekan_stage": "GnssPwRecv",
-            "relay_host": args.pw_relay,
-            "wbit_port": args.pw_port,
-            "cpu_affinity": _pw[0][-1:],
-        }
     # --lane-serve: the named chains' channels on each GPU, from its records block (built
     # after the projection stages), less the ones the stage projects.
     for _gpu in (0, 1):
