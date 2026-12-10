@@ -199,12 +199,13 @@ gnss_component() {
         ;;
 
     navrelay)
-        # Data symbols streamed from the gx10's bladeRF receiver through its SSH tunnel to
-        # 127.0.0.1:12080, posted to the chains that wipe them (set_nav_symbols). Standalone:
-        # reads the generated configs and the sender's stream; a capture of every record for
-        # the offline checks. If it dies the chains simply stop wiping.
+        # Data symbols streamed from the site receiver (cx40's GnssNavSymbolSend) on 12080,
+        # posted to the chains that wipe them (set_nav_symbols). Standalone: reads the generated
+        # configs and the sender's stream; a capture of every record for the offline checks. If
+        # it dies the chains simply stop wiping. 0.0.0.0 while the sender moves off the cx40 ssh
+        # tunnel (its 127.0.0.1 end) to a direct connection.
         GNSS_EXEC=(/usr/bin/python3 -u "$GNSS_K/scripts/gnss/site/nav_symbol_relay.py" run
-                   --capture "$GNSS_OBS_OUT/nav_symbols")
+                   --listen 0.0.0.0:12080 --capture "$GNSS_OBS_OUT/nav_symbols")
         ;;
 
     mirrorrelay)
