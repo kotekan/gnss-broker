@@ -17,6 +17,8 @@
 # env: NAVRELAY_LOG (default /var/tmp/gnss-logs/navrelay.log), NAVRELAY_PORT (12080),
 #      NAVRELAY_WATCHDOG_LOG (/var/tmp/gnss-logs/navrelay_watchdog.log), NAVRELAY_WATCHDOG_DRY (1: log only)
 set -u
+# cron gives no session environment; systemctl --user needs the user's runtime directory.
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 LOG=${NAVRELAY_LOG:-/var/tmp/gnss-logs/navrelay.log}
 PORT=${NAVRELAY_PORT:-12080}
 OUT=${NAVRELAY_WATCHDOG_LOG:-/var/tmp/gnss-logs/navrelay_watchdog.log}
