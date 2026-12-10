@@ -2827,6 +2827,10 @@ def rows_capture_form(blocks, cap_blocks, args, gpu, node, record_dir, sink_core
 # symbol per 20 ms.
 NAV_SYMBOL_CHIPS = {
     "GLO_L2P": {"nav_frame_chips": 5110, "nav_symbol_chips": 20440},
+    # GLONASS L2OF / L1OF: the broker counts 1 ms C/A periods (511 chips); the standalone's
+    # symbols are 10 ms, half the 20 ms meander-tiled code.
+    "GLO_L2OF_MC": {"nav_frame_chips": 511, "nav_symbol_chips": 5110},
+    "GLO_L1OF_MC": {"nav_frame_chips": 511, "nav_symbol_chips": 5110},
     "BDS_B3I_NH": {"nav_frame_chips": 10230, "nav_symbol_chips": 204600},
 }
 

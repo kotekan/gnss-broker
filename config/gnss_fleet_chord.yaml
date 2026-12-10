@@ -130,7 +130,10 @@ common:
     # (builds/fleet-ccd212f26-cu135).
     # GLO_L2P: the 4 ms P symbols of the data satellites (the pilots stream constant runs), on
     # the waveform path; needs a binary with the waveform-path wipe (kv/l2p-symwipe).
-    nav-symbols: "BDS_B2B_I,BDS_B3I_NH,GLO_L2P,QZSS_L6D,QZSS_L6E"
+    # GLO_L2OF_MC, GLO_L1OF_MC: the standalone's GLONASS L2OF symbols (NSYM sig 8, 10 ms, decided against
+    # the meander-tiled code: each data bit twice, the time mark as chip x meander), one stream for both
+    # FDMA C/A chains, which carry one message; 10 ms symbols need the Phi path (psi-synth false).
+    nav-symbols: "BDS_B2B_I,BDS_B3I_NH,GLO_L2P,QZSS_L6D,QZSS_L6E,GLO_L2OF_MC,GLO_L1OF_MC"
     # Every GPU's voltage copy holds each frame until it is 0.5 s old, so those symbols (~0.2-0.4 s
     # old at the relay) arrive first; host buffers +12 frames (~13.6 GB/node). Every node at once:
     # the fleet trim waits one window for a late node. Restart the broker after the cycle.
@@ -922,6 +925,9 @@ chains:
       telem-rows: 14
       proj-sys: R
       shared-ref-band: l2of
+      # The Phi path: the streamed 10 ms symbols (nav-symbols GLO_L2OF_MC) are half the 20 ms code,
+      # and under psi-synth a symbol must be a whole code period.
+      psi-synth: false
 
     # 1602.0 + k * 0.5625 MHz: GLONASS L1OF, the FDMA C/A signal on L1 (KV 12-10, for TEC: L1OF x L2OF
     # is a 5x longer ionosphere lever than L3OC x L2OC, on every satellite). Above the 1600 MHz Nyquist

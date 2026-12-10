@@ -148,13 +148,14 @@ def test_psi_synth():
         == [
             "gps_l2c",
             "gps_l2pw",
+            "glo_l2of",
             "glo_l1of",
             "qzss_l2c",
             "glo_l2p",
             "qzss_l6d",
             "qzss_l6e",
         ],
-        "psi-synth defaults to true; only the L2C CL rows, glo_l1of, glo_l2p and QZSS L6 turn it "
+        "psi-synth defaults to true; only the L2C CL rows, the GLONASS C/A rows, glo_l2p and QZSS L6 "
         "off (%s)"
         % off,
     )
