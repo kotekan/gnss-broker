@@ -114,12 +114,35 @@ def parse_slots(prn_s):
     return prns, ks
 
 
-def chain_covering_channels(chans, s, max_doppler_hz, ks=None):
+def fdma_spacing_hz(name):
+    """The frequency-channel spacing of an FDMA signal by descriptor name: L1OF's 562.5 kHz for
+    GLONASS L1OF, L2OF's 437.5 kHz for the L2 signals (L2OF, L2 P)."""
+    return (
+        L1OF_CHANNEL_SPACING_HZ
+        if str(name).startswith("GLO_L1OF")
+        else L2OF_CHANNEL_SPACING_HZ
+    )
+
+
+def node_channels_for(cfg, node, s):
+    """node_channels(cfg, node), or for a signal-table entry `s` whose carrier is above the
+    Nyquist frequency the same channels as the second Nyquist zone holds them (second_zone):
+    GLONASS L1OF at 1602 MHz folds onto the comb's top channels at CHORD's 3200 MS/s. Their ids
+    are then fft_length - freq_id (gpu_pairs_for maps them back)."""
+    chans = node_channels(cfg, node)
+    if float(s["carrier_hz"]) > float(cfg["fengine"]["sampling_rate_MHz"]) * 1e6 / 2.0:
+        return second_zone(chans, int(cfg["fengine"]["fft_length"]))
+    return chans
+
+
+def chain_covering_channels(chans, s, max_doppler_hz, ks=None, spacing_hz=None):
     """covering_channels for a signal-table entry `s`; for an FDMA chain (ks given) the union
-    of its satellites' lobes, carrier_hz + k * L2OF_CHANNEL_SPACING_HZ. Ordered by centre."""
+    of its satellites' lobes, carrier_hz + k * spacing_hz (L2OF_CHANNEL_SPACING_HZ unless given:
+    fdma_spacing_hz). Ordered by centre."""
     chans = list(chans)
     centre = {fid: c for fid, c, _ in chans}
-    dfs = sorted({k * L2OF_CHANNEL_SPACING_HZ for k in ks}) if ks else [0.0]
+    step = L2OF_CHANNEL_SPACING_HZ if spacing_hz is None else float(spacing_hz)
+    dfs = sorted({k * step for k in ks}) if ks else [0.0]
     fids = {
         fid
         for df in dfs

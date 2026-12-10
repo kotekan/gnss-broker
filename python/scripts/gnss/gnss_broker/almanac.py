@@ -114,7 +114,11 @@ def _refresh_fdma(ctx):
         for r in recs if sysc == "R" else ():
             if r.get("k") is not None:
                 ks[prn] = r["k"]
-    new = {p: k * signals.FDMA_SPACING_HZ for p, k in ks.items() if p not in df}
+    new = {
+        p: k * signals.fdma_spacing_hz(ctx.args.signal)
+        for p, k in ks.items()
+        if p not in df
+    }
     if new:
         df.update(new)
         _log(

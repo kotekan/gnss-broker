@@ -69,6 +69,7 @@ PINNED_DLL_SPACING = {
     "gps_l2c": 0.33,
     "glo_l2oc": 0.4,
     "glo_l2of": 0.33,
+    "glo_l1of": 0.33,
     "bds_b1i": 0.5,
     "gps_l1ca": 0.5,
     "gal_e1c": 0.2,

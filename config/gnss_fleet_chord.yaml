@@ -923,6 +923,28 @@ chains:
       proj-sys: R
       shared-ref-band: l2of
 
+    # 1602.0 + k * 0.5625 MHz: GLONASS L1OF, the FDMA C/A signal on L1 (KV 12-10, for TEC: L1OF x L2OF
+    # is a 5x longer ionosphere lever than L3OC x L2OC, on every satellite). Above the 1600 MHz Nyquist
+    # frequency, so each satellite is despread from its folded image in the comb's top channels,
+    # 3200 - f = 1593.5-1599.4 MHz (freq_ids 8159-8190), addressed by their second-Nyquist-zone ids
+    # 16384 - freq_id at the physical frequency (chord_band_plan.node_channels_for; kotekan
+    # Channelization::second_zone; the despread flips those channels' conjugation). The 12-07/08 search
+    # trial on the same channels found 11 slots with 9/7 x their L2 Doppler (fixtures/glo_l1/trial_1207).
+    # Only the slots whose lobe lies wholly above 1600 MHz: k -4 and -3 straddle the Nyquist frequency
+    # (two zones and a phase between them), and k -7 is below it, on the same comb channels as k 0's
+    # image (one chain cannot hold a channel twice): R02, R06, R18, R22, R10, R14 have no slot here.
+    # The Phi chip walk (psi-synth false): the Psi table carries the near carrier image only, and near
+    # the Nyquist frequency the far one is close. DLL spacing as L2OF's (a lobe of ~5 channels).
+    - id: 27
+      key: glo_l1of
+      descriptor: GLO_L1OF_MC
+      prns: 1@1,3@5,4@6,5@1,7@5,8@6,9@-2,11@0,12@-1,13@-2,15@0,16@-1,17@4,19@3,20@2,21@4,23@3,24@2,25@8
+      dll-spacing-chips: 0.33
+      telem-rows: 14
+      proj-sys: R
+      shared-ref-band: l1of
+      psi-synth: false
+
     # 1561.098 MHz: BeiDou B1I, the D1 data signal on BDS-2 and BDS-3, with the shared NH20
     # tiled into a 20 ms code (BDS_B1I_NH, as BDS_B3I_NH). The lobe, 1559.0-1563.1 MHz, is
     # 7982-8003 (exempt above), on the analog low-pass's shoulder: one or two channels per

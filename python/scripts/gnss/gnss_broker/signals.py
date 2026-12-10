@@ -130,6 +130,11 @@ _CHAINS = {
     # carrier, carrier_hz + k * FDMA_SPACING_HZ (prn_carrier_hz). The node takes k per slot from
     # its config; the tracker code tiles the 10 ms Manchester halves of a 20 ms bit.
     "glo_l2of": ("GLO_L2OF", "GLO_L2OF_MC", None),
+    # L1OF is the same FDMA C/A signal on L1, at 1602.0 + k * 0.5625 MHz: above CHORD's 1600 MHz
+    # Nyquist frequency, so the node despreads its folded image in the comb's top channels (the
+    # second Nyquist zone, ids fft_length - freq_id). Everything here is physical: carrier,
+    # Doppler and code rate as for any satellite.
+    "glo_l1of": ("GLO_L1OF", "GLO_L1OF_MC", None),
     # L2 P is GLONASS's high-accuracy FDMA signal on the L2OF carriers, in quadrature with it: one
     # 1 s code (5.11 Mcps, not in the ICD; glonassPCode.hpp) on every satellite. The primary is
     # its first millisecond, so the code phase and clock are kept mod 1 ms, as L2OF's are mod one
@@ -151,8 +156,15 @@ _CHAINS = {
 
 # Chains whose satellites are separated by carrier, and the channel spacing (glonassCACode.hpp
 # L2OF_CHANNEL_SPACING_HZ).
-FDMA_CHAINS = {"glo_l2of", "glo_l2p"}
+FDMA_CHAINS = {"glo_l2of", "glo_l2p", "glo_l1of"}
 FDMA_SPACING_HZ = 437.5e3
+# The chains whose channels are spaced otherwise: L1OF's 562.5 kHz.
+FDMA_SPACING_BY_CHAIN = {"glo_l1of": 562.5e3}
+
+
+def fdma_spacing_hz(key):
+    """The frequency-channel spacing of FDMA chain `key`, Hz."""
+    return FDMA_SPACING_BY_CHAIN.get(key, FDMA_SPACING_HZ)
 
 
 def fdma_offsets(key):
@@ -163,7 +175,7 @@ def fdma_offsets(key):
     import gnss_ephemeris
 
     return {
-        prn: k * FDMA_SPACING_HZ
+        prn: k * fdma_spacing_hz(key)
         for prn, k in gnss_ephemeris.glonass_freq_channels().items()
     }
 

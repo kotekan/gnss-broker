@@ -416,7 +416,10 @@ class Fleet:
         ).get("pw-relay"):
             return []
         offs = self.offsets(host)
-        return sorted({offs.index(f % 16) for f in self._chain_channels(host, row)})
+        # A second-Nyquist-zone id (above fft_length / 2) is comb channel fft_length - id.
+        n = int(self.site["fengine"]["fft_length"])
+        comb = (n - f if f > n // 2 else f for f in self._chain_channels(host, row))
+        return sorted({offs.index(f % 16) for f in comb})
 
     def _chain_channels(self, host, row):
         """The freq_ids of the chain's covering channels the host holds, by the rule the
@@ -427,7 +430,9 @@ class Fleet:
         from chord_band_plan import (
             chain_covering_channels,
             covering_channels,
+            fdma_spacing_hz,
             node_channels,
+            node_channels_for,
             parse_slots,
             signal_table,
         )
@@ -442,12 +447,15 @@ class Fleet:
             )
         else:
             # As gen_chord_gnss_config.py: an FDMA chain covers the union of its slots' lobes.
+            # A signal above the Nyquist frequency takes the second-zone ids (node_channels_for).
             ks = parse_slots(row.prns)[1]
+            s = signal_table()[row.descriptor]
             cov = chain_covering_channels(
-                chans,
-                signal_table()[row.descriptor],
+                node_channels_for(self.site, host, s),
+                s,
                 doppler + 1e6 * float(getattr(row, "cover_margin_mhz", 0.0) or 0.0),
                 ks,
+                spacing_hz=fdma_spacing_hz(row.descriptor),
             )
         return cov
 

@@ -140,11 +140,22 @@ def test_malformed_rows():
 def test_psi_synth():
     t = repo()
     off = [r.key for r in t if not r.psi_synth]
-    # The codes with no period shorter than the code, L2C CL (1.5 s) and GLONASS L2 P (1 s), and
-    # the code shift keyed QZSS L6 codes, which only the waveform path despreads.
+    # The codes with no period shorter than the code, L2C CL (1.5 s) and GLONASS L2 P (1 s), the
+    # code shift keyed QZSS L6 codes, which only the waveform path despreads, and GLONASS L1OF,
+    # whose folded carrier sits near the Nyquist frequency where the Psi table's far image is close.
     check(
-        off == ["gps_l2c", "gps_l2pw", "qzss_l2c", "glo_l2p", "qzss_l6d", "qzss_l6e"],
-        "psi-synth defaults to true; only the L2C CL rows, glo_l2p and QZSS L6 turn it off (%s)"
+        off
+        == [
+            "gps_l2c",
+            "gps_l2pw",
+            "glo_l1of",
+            "qzss_l2c",
+            "glo_l2p",
+            "qzss_l6d",
+            "qzss_l6e",
+        ],
+        "psi-synth defaults to true; only the L2C CL rows, glo_l1of, glo_l2p and QZSS L6 turn it "
+        "off (%s)"
         % off,
     )
     t[1] = t[1]._replace(psi_synth="no")

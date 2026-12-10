@@ -1021,6 +1021,24 @@ chains:
     # No phase-slope fit: a slot owns at most one channel per instance.
         spectrum-endpoints: null
         dll-combiners: fleet
+    glo_l1of:
+    # GLONASS L1OF: the FDMA C/A signal on L1, 1602.0 + k * 0.5625 MHz, despread on the nodes from its
+    # folded image above 1600 MHz (the second Nyquist zone; chains table glo_l1of). The broker sees a
+    # plain FDMA chain: physical carrier, Doppler and code rate, each satellite's k from broadcast
+    # ephemeris (signals.fdma_spacing_hz). Seeded by dead-reckoning, as glo_l2of; no search.
+        signal: glo_l1of
+        prn-reconfig: read
+        dr-clock-adopt: true
+        seed-phase-transport: true
+        presence-admit-displaced: true
+        joint-consume: clk,rate
+        fleet-trim-url: "http://127.0.0.1:12051/fleet_trim"
+        fleet-trim-bandwidth: 2.5
+        fleet-trim-readback: 1
+        trackers: fleet
+        combiner: fleet
+        spectrum-endpoints: null
+        dll-combiners: fleet
     glo_l2p:
     # GLONASS L2 P: the high-accuracy FDMA signal on the L2OF carriers, in quadrature with L2OF,
     # one 1 s code at 5.11 Mcps on every satellite (not in the ICD: Lennen's LFSR, measured on

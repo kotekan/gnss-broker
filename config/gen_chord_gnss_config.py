@@ -50,6 +50,8 @@ sys.path.insert(0, CONF)
 from chord_band_plan import (
     L1OF_CHANNEL_SPACING_HZ,  # noqa: E402
     L2OF_CHANNEL_SPACING_HZ,
+    fdma_spacing_hz,
+    node_channels_for,
     chain_covering_channels,
     covering_channels,
     node_channels,
@@ -341,13 +343,23 @@ def gpu_of_channel(cfg, node, freq_id):
 
 
 def gpu_pairs_for(cfg, node, gpu, chans):
-    """(freq_id, comb index) of the channels in `chans` that live on this GPU, in comb order."""
+    """(freq_id, comb index) of the channels in `chans` that live on this GPU, in comb order. A
+    second-Nyquist-zone id (above fft_length / 2: node_channels_for) is channel fft_length - id
+    of the comb, conjugated, and keeps its own id. Two ids on one comb channel are refused: a
+    chain's synthetic lanes for a channel would overwrite each other."""
+    n = int(cfg["fengine"]["fft_length"])
     out = []
     for fid in chans:
-        g, idx = gpu_of_channel(cfg, node, fid)
+        g, idx = gpu_of_channel(cfg, node, n - fid if fid > n // 2 else fid)
         if g == gpu:
             out.append((fid, idx))
-    return sorted(out)
+    idxs = [i for _, i in out]
+    if len(set(idxs)) != len(idxs):
+        raise SystemExit(
+            f"{node} gpu{gpu}: channels {sorted(chans)} put two ids on one comb channel "
+            "(a carrier and its second-Nyquist-zone image)"
+        )
+    return sorted(out, key=lambda p: p[1])
 
 
 _CHAIN_ROWS = []
@@ -566,12 +578,15 @@ def parse_extra_signals(cfg, args, node, primary_chans):
         tags.add(tag)
         # An FDMA chain covers the union of its satellites' lobes. A row's cover-margin-mhz
         # widens the band (its sidelobes' channels; gnss_chain_table.KEYS).
+        # A signal above the Nyquist frequency (GLONASS L1OF) is covered by the comb's
+        # second-Nyquist-zone ids (node_channels_for; gpu_pairs_for reads their channels).
         chans = chain_covering_channels(
-            node_channels(cfg, node),
+            node_channels_for(cfg, node, s),
             s,
             float(cfg["signals"]["max_doppler_hz"])
             + 1e6 * float(rows[name].cover_margin_mhz or 0.0),
             ks,
+            spacing_hz=fdma_spacing_hz(name),
         )
         if not chans:
             # A narrowband signal can legitimately miss a node. A wideband chain should not (L5
@@ -594,7 +609,7 @@ def parse_extra_signals(cfg, args, node, primary_chans):
                 "row": rows[name],
                 "prns": prns,
                 # per-slot FDMA carrier offsets, Hz; None for CDMA
-                "prn_df": [k * L2OF_CHANNEL_SPACING_HZ for k in ks] if ks else None,
+                "prn_df": [k * fdma_spacing_hz(name) for k in ks] if ks else None,
                 "tag": tag,
                 "ord": len(chains)
                 + 1,  # 0 is the primary chain; drives the core rotation
@@ -1544,6 +1559,7 @@ def lane_plan_wants(cfg, args):
                 table[name],
                 float(cfg["signals"]["max_doppler_hz"]) + 1e6 * margins.get(name, 0.0),
                 parse_slots(prns)[1] if prns else None,
+                spacing_hz=fdma_spacing_hz(name),
             )
         )
     for spec in (
@@ -1647,7 +1663,8 @@ def lane_plan_rules(cfg):
         s = table[rows[chain].descriptor]
         ks = parse_slots(rows[chain].prns)[1]
         return [
-            (s["carrier_hz"] + k * L2OF_CHANNEL_SPACING_HZ) / 1e6 for k in ks or [0]
+            (s["carrier_hz"] + k * fdma_spacing_hz(rows[chain].descriptor)) / 1e6
+            for k in ks or [0]
         ]
 
     def band(spec):
