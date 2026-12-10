@@ -61,6 +61,12 @@ SOURCES = {
         300,
         "site standalone: CentiSpace table, corrected and plain",
     ),
+    "site-cs-omm": (
+        SITE + "/cs/omm",
+        ["cs05_omm_latest.json"],
+        0,
+        "CelesTrak OMMs for CentiSpace-1 Group 05 (omm_refresh.py; the dated copies sit beside it)",
+    ),
     "site-naveph": (
         SITE + "/navdec",
         ["nav_eph_*.json"],
