@@ -30,7 +30,7 @@ STACK_TARGET = os.path.join(
 ChainRow = collections.namedtuple(
     "ChainRow",
     "id key descriptor prns primary dll_spacing_chips record_cp_mod_chips telem_rows "
-    "proj_sys shared_ref_band psi_synth",
+    "proj_sys shared_ref_band psi_synth cover_margin_mhz",
 )
 #: Row keys in the manifest, and their defaults (None: required).
 KEYS = {
@@ -45,8 +45,12 @@ KEYS = {
     "proj-sys": None,
     "shared-ref-band": None,
     "psi-synth": True,
+    # MHz added either side of the signal's main lobe (and the Doppler bound) when its covering
+    # channels are chosen: a strong narrow signal whose sidelobes reach the channels around it
+    # (GuoWang 1202, 2.046 Mcps) gets its own lanes there, measured, not carried.
+    "cover-margin-mhz": 0.0,
 }
-OPTIONAL = ("primary", "record-cp-mod-chips", "psi-synth")
+OPTIONAL = ("primary", "record-cp-mod-chips", "psi-synth", "cover-margin-mhz")
 PROJ_SYS = ("G", "E", "C", "R")
 #: The dll-spacing-chips that asks for the spacing derived from the fleet's channels of the
 #: chain (gnss_fleet.Fleet.dll_spacing), as `fleet` asks for derived endpoints in the chains
@@ -94,6 +98,7 @@ def rows(man):
                 proj_sys=v["proj-sys"],
                 shared_ref_band=v["shared-ref-band"],
                 psi_synth=v["psi-synth"],
+                cover_margin_mhz=v["cover-margin-mhz"],
             )
         )
     return out
@@ -175,6 +180,8 @@ def validate(table, descriptors=None):
             bad.append("%s: shared-ref-band must be a band name" % at)
         if not isinstance(r.psi_synth, bool):
             bad.append("%s: psi-synth must be true or false" % at)
+        if not (_num(r.cover_margin_mhz) and 0.0 <= r.cover_margin_mhz <= 30.0):
+            bad.append("%s: cover-margin-mhz must be a number of MHz in [0, 30]" % at)
     return bad
 
 

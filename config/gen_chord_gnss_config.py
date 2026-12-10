@@ -564,9 +564,14 @@ def parse_extra_signals(cfg, args, node, primary_chans):
                 "every buffer and endpoint is named from it"
             )
         tags.add(tag)
-        # An FDMA chain covers the union of its satellites' lobes.
+        # An FDMA chain covers the union of its satellites' lobes. A row's cover-margin-mhz
+        # widens the band (its sidelobes' channels; gnss_chain_table.KEYS).
         chans = chain_covering_channels(
-            node_channels(cfg, node), s, float(cfg["signals"]["max_doppler_hz"]), ks
+            node_channels(cfg, node),
+            s,
+            float(cfg["signals"]["max_doppler_hz"])
+            + 1e6 * float(rows[name].cover_margin_mhz or 0.0),
+            ks,
         )
         if not chans:
             # A narrowband signal can legitimately miss a node. A wideband chain should not (L5
@@ -1530,13 +1535,14 @@ def lane_plan_wants(cfg, args):
         (f, f * width, width) for f in range(sb["min_freq_id"], sb["max_freq_id"] + 1)
     ]
     wants = {}
+    margins = {r.descriptor: float(r.cover_margin_mhz or 0.0) for r in chain_rows()}
     specs = [cfg["signals"]["primary"] + ":"] + list(args.extra_signal or [])
     for name, _, prns in (e.partition(":") for e in specs):
         wants.setdefault(broker_chain_name(name), set()).update(
             chain_covering_channels(
                 chans,
                 table[name],
-                float(cfg["signals"]["max_doppler_hz"]),
+                float(cfg["signals"]["max_doppler_hz"]) + 1e6 * margins.get(name, 0.0),
                 parse_slots(prns)[1] if prns else None,
             )
         )

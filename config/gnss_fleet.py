@@ -444,7 +444,10 @@ class Fleet:
             # As gen_chord_gnss_config.py: an FDMA chain covers the union of its slots' lobes.
             ks = parse_slots(row.prns)[1]
             cov = chain_covering_channels(
-                chans, signal_table()[row.descriptor], doppler, ks
+                chans,
+                signal_table()[row.descriptor],
+                doppler + 1e6 * float(getattr(row, "cover_margin_mhz", 0.0) or 0.0),
+                ks,
             )
         return cov
 

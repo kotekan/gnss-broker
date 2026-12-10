@@ -854,6 +854,10 @@ chains:
       telem-rows: 24
       proj-sys: G
       shared-ref-band: "1202"
+      # The 2.046 Mcps signal's first two sidelobes either side (to +-6.1 MHz, 1194-1210 MHz),
+      # where the 1202 residual sits on every node (12-10 spectra): the chain measures its own
+      # lanes there instead of having them carried from the two main-lobe channels (KV 12-10).
+      cover-margin-mhz: 6.2
 
     # 1248.06 MHz: GLONASS L2OC-p, the CDMA pilot on L2 (BOC(1,1) under a data/pilot TDM;
     # the code table carries both, half its chips zero), with the shared 50-chip OC2 baked
