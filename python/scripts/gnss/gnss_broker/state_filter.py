@@ -468,13 +468,37 @@ class JointReceiverState:
         if key in self._rr_idx:
             self._drop_rr([key])
 
+    def _decorrelate_clk_rate(self):
+        """Remove the clk/clk_rate cross-covariance without breaking P.
+
+        Setting P[0,1] to zero alone is not a covariance operation: while clk and clk_rate
+        are both correlated with the bias rows (after a hold they are strongly), the matrix
+        it leaves can be indefinite. Then P[1,1] goes negative within a few updates, the
+        gains change sign, and the state diverges (12-10 09:59Z: P11 -0.0017, clk 151 ->
+        -3.7e18, NaN at 10:03Z). Adding the rank-one positive semidefinite
+            c * [[r, -s], [-s, 1/r]],  c = |P01|, s = sign(P01), r = sqrt(P00 / P11)
+        cancels P01 exactly and keeps P positive semidefinite. It costs a factor of at most
+        (1 + |rho|) on P00 and P11, rho the clk/rate correlation."""
+        c = float(self.P[0, 1])
+        if c == 0.0:
+            return
+        p00, p11 = float(self.P[0, 0]), float(self.P[1, 1])
+        if not (p00 > 0.0 and p11 > 0.0):
+            self.P[0, 1] = self.P[1, 0] = 0.0
+            return
+        r = math.sqrt(p00 / p11)
+        self.P[0, 0] += abs(c) * r
+        self.P[1, 1] += abs(c) / r
+        self.P[0, 1] = self.P[1, 0] = 0.0
+
     def _membership_changed(self):
         """Handle the gauge step a satellite joining or leaving can cause.
 
         Under the median gauge a membership change can step clk (~1 chip at 6 sats). That
         step is a change of convention, not clock motion, and must not be differentiated
-        into clk_rate, so each mode zeroes the clk/rate cross-covariance (the exact relabel
-        only when it shifts something). Beyond that:
+        into clk_rate, so each mode removes the clk/rate cross-covariance
+        (_decorrelate_clk_rate; the exact relabel only when it shifts something). Beyond
+        that:
 
         prior: nothing; no satellite's prior mentions another, so nothing steps.
 
@@ -497,10 +521,10 @@ class JointReceiverState:
         if self.gauge_mode == "prior":
             # Nothing to relabel; only the slow equilibrium moves (by ~b_gone/N, paced by
             # gauge_prior_sigma), and that relaxation is gauge motion, not clock motion.
-            self.P[0, 1] = self.P[1, 0] = 0.0
+            self._decorrelate_clk_rate()
             return
         if not self.rereference:
-            self.P[0, 1] = self.P[1, 0] = 0.0
+            self._decorrelate_clk_rate()
             self.P[0, 0] += 4.0
             return
         np = self._np
@@ -531,7 +555,7 @@ class JointReceiverState:
         self.x = A @ self.x
         self.P = A @ self.P @ A.T
         # A relabelling is not clock motion, so it must not be differentiated into clk_rate.
-        self.P[0, 1] = self.P[1, 0] = 0.0
+        self._decorrelate_clk_rate()
 
     # -- filter ------------------------------------------------------------------
     @_locked
@@ -817,7 +841,7 @@ class JointReceiverState:
                         % (self._key_str(key), self._rej_run[key], spread, innov)
                     )
                     self.P[0, 0] += 25.0
-                    self.P[0, 1] = self.P[1, 0] = 0.0
+                    self._decorrelate_clk_rate()
                 else:
                     self._note(
                         "ESCAPE %s (bias only): %d consecutive rejections agreeing to %.2f "
@@ -970,7 +994,7 @@ class JointReceiverState:
             _was = float(self.x[1])
             self.x[1] = self.rate_max if _was > 0 else -self.rate_max
             self.P[1, 1] += _was ** 2
-            self.P[0, 1] = self.P[1, 0] = 0.0
+            self._decorrelate_clk_rate()
             self._note(
                 "RATE CLAMPED %+.3f -> %+.1f chips/s (bound %.1f, 0.1 ppm at 10.23 Mcps, "
                 "2500x the GPSDO drift): a common-mode step is an offset, never a "

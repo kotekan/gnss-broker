@@ -237,5 +237,97 @@ class TestGauge(unittest.TestCase):
         )
 
 
+def _min_eig(P):
+    import numpy as np
+
+    return float(np.linalg.eigvalsh(0.5 * (P + P.T)).min())
+
+
+def _hold_and_resume(seed):
+    """The tracker-fed state through a transit hold: converged on chains that share it, held
+    (predict only, as jtrk does in a transit) for up to 25 min, then the chains resume one
+    after another, a few satellites stepping. Returns (state, worst |clk error| after a
+    resume, smallest eigenvalue of P after any cycle). Seed 14 reproduced the 12-10 09:59Z
+    divergence: P indefinite at the first age-out, P11 negative, clk 12.9 chips off."""
+    import numpy as np
+
+    rng = np.random.default_rng(seed)
+    js = JointReceiverState(code_len=L, gauge_mode="prior", escape_clock_min_sats=3)
+    n = int(rng.integers(12, 30))
+    b = rng.normal(0, 0.15, n)
+    t = 1000.0
+
+    def clk(t):
+        return 151 + 0.0004 * (t - 1000)
+
+    chains = np.array_split(rng.permutation(n), int(rng.integers(2, 5)))
+
+    def feed(t, keys, jump=None):
+        out = []
+        for k in keys:
+            y = clk(t) + b[k] + rng.normal(0, 0.05)
+            if jump and k in jump:
+                y += jump[k]
+            out.append((int(k), y, float(rng.choice([0.1, 0.3]))))
+        return out
+
+    worst, min_eig = 0.0, float("inf")
+    for _ in range(int(rng.integers(60, 200))):
+        t += 2
+        for ch in chains:
+            js.cycle(feed(t, ch), t)
+    for _episode in range(4):
+        hold = float(rng.choice([60, 500, 880, 905, 960, 1500]))
+        t0 = t
+        while t < t0 + hold:
+            t += 2
+            js.predict(t)
+        jump = {
+            int(k): float(rng.choice([0, 0, 1.5, -2, 40, 300]))
+            for k in rng.choice(n, size=3)
+        }
+        order = rng.permutation(len(chains))
+        for c in range(int(rng.integers(20, 60))):
+            t += 2
+            for j, ci in enumerate(order):
+                if c < j:
+                    continue  # chains resume one after another
+                js.cycle(
+                    feed(t + 0.3 * j, chains[ci], jump if c < 30 else None), t + 0.3 * j
+                )
+                min_eig = min(min_eig, _min_eig(js.P))
+            worst = max(worst, abs(float(js.x[0]) - clk(t)))
+    return js, worst, min_eig
+
+
+class TestCovarianceStaysValid(unittest.TestCase):
+    def test_decorrelation_keeps_p_positive_semidefinite(self):
+        """Removing the clk/rate covariance must leave a covariance. With clk, clk_rate and a
+        bias all correlated 0.9, zeroing P[0,1] alone leaves a negative eigenvalue."""
+        import numpy as np
+
+        js = JointReceiverState(code_len=L, gauge_mode="prior")
+        js.x = np.array([150.0, 0.0004, 0.1])
+        sd = np.array([1.8, 0.003, 0.5])
+        corr = np.full((3, 3), 0.9) + 0.1 * np.eye(3)
+        js.P = corr * np.outer(sd, sd)
+        zeroed = js.P.copy()
+        zeroed[0, 1] = zeroed[1, 0] = 0.0
+        self.assertLess(_min_eig(zeroed), 0.0, "the test matrix must expose the defect")
+        js._membership_changed()
+        self.assertEqual(float(js.P[0, 1]), 0.0)
+        self.assertGreaterEqual(_min_eig(js.P), -1e-12)
+
+    def test_hold_and_staggered_resume_does_not_diverge(self):
+        """The 12-10 09:59Z sequence (seed 14) and its neighbours: P stays a covariance and
+        the clock stays on the truth after every hold."""
+        for seed in (11, 14, 21, 37):
+            js, worst, min_eig = _hold_and_resume(seed)
+            with self.subTest(seed=seed):
+                self.assertGreaterEqual(min_eig, -1e-9 * float(js.P[0, 0]))
+                self.assertGreater(float(js.P[1, 1]), 0.0)
+                self.assertLess(worst, 2.0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
