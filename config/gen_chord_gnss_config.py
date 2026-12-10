@@ -5295,6 +5295,14 @@ def main():
         help="the noise model's time constant (default %(default)s s)",
     )
     ap.add_argument(
+        "--n2-project-one-lane-coh",
+        type=float,
+        default=0.0,
+        help="GnssN2Project lane_one_per_sat_coh: a satellite whose most coherent native lane "
+        "(measured on this node, in the channel) reaches this coherence keeps that lane alone, "
+        "its carried, relayed, planned and other native lanes dropped (0: off)",
+    )
+    ap.add_argument(
         "--n2-project-lane-inchannel",
         action="store_true",
         help="GnssN2Project re-measures each transferred lane (xfer) in its own channel, from the "
@@ -6483,6 +6491,8 @@ def main():
                     _stage["noise_model"] = True
                     _stage["noise_model_tau_s"] = float(args.n2_project_noise_tau_s)
                     _stage["noise_model_pairs"] = noise_model_pairs(_stage)
+                if args.n2_project_one_lane_coh > 0.0:
+                    _stage["lane_one_per_sat_coh"] = float(args.n2_project_one_lane_coh)
                 if args.n2_project_lane_inchannel:
                     if not args.n2_project_noise_model:
                         raise SystemExit(

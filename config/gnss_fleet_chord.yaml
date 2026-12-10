@@ -283,6 +283,11 @@ common:
     # are taken out before the transfers step (L5 main 6.7 -> 4.0 x radiometer, E6 upper 12.5 -> 3.6, B3I
     # 78 -> 44 against the halves step on cx43); ~1.5x the in-channel compute, hence the third worker above.
     n2-project-lane-inchannel: true
+    # One lane per satellite per channel (KV 12-10): a satellite with a native lane of coherence
+    # >= 0.5 here keeps that lane alone; its carried, relayed, planned and weaker native twins are
+    # dropped (GnssN2Project lane_one_per_sat_coh; cx51 12-10 dump: L2 4.01 -> 4.12 floors, -0.8
+    # lanes per channel, other bands unchanged).
+    n2-project-one-lane-coh: 0.5
     n2-project-lane-inchannel-full-deflate: true
     n2-project-lane-inchannel-native-deflate: true
     n2-project-lane-protect: true
