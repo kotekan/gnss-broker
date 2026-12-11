@@ -1,6 +1,6 @@
 [Unit]
 Description=CHORD GNSS infrastructure stack (gather, broker, aggregator, viewer, rail recorder, lane relay, F-engine gains, observables writers)
-Documentation=file:///home/kvand/gnss/kotekan/docs/CHORD_GNSS_RUNBOOK.md
+Documentation=file:///home/kvand/gnss/gnss-broker/docs/CHORD_GNSS_RUNBOOK.md
 # On this host only, and every unit says so. The user-unit copies live in the NFS-shared home
 # (~/.config/systemd/user), so cf06 and the cx nodes see them too, and any login there starts
 # kvand's user manager, which pulls default.target -> this target -> the whole stack. A stray
@@ -13,7 +13,7 @@ ConditionHost=|gnss.site.chord-observatory.ca
 # Ordering within the target comes from the units' own After=; this only groups them so the
 # whole stack starts on boot (given user lingering) and stops together, so an unattended reboot
 # needs no operator.
-Wants=gnss-gather.service gnss-broker.service gnss-viewer.service gnss-aggregator.service gnss-rail.service gnss-lanerelay.service gnss-fengine.service
+Wants=gnss-gather.service gnss-broker.service gnss-aggregator.service gnss-rail.service gnss-lanerelay.service gnss-fengine.service
 Wants=gnss-obs@gps_l5.service gnss-obs@gps_l2c.service gnss-obs@gps_l2pw.service gnss-obs@gps_l1ca.service gnss-obs@gps_l1c.service
 Wants=gnss-obs@gal_e5a.service gnss-obs@gal_e5b.service gnss-obs@gal_e6.service gnss-obs@gal_e1c.service
 Wants=gnss-obs@bds_b2a.service gnss-obs@bds_b2b.service gnss-obs@bds_b3i.service
