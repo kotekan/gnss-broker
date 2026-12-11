@@ -1850,6 +1850,8 @@ def elem_proj_keys(args):
                 out["elem_dir_capture_cos2"] = float(args.elem_dir_capture_cos2)
             if getattr(args, "elem_dir_capture_gain", None) is not None:
                 out["elem_dir_capture_gain"] = float(args.elem_dir_capture_gain)
+            if getattr(args, "elem_dir_hold_agree_cos2", None) is not None:
+                out["elem_dir_hold_agree_cos2"] = float(args.elem_dir_hold_agree_cos2)
         if getattr(args, "elem_dir_coh_min", None) is not None:
             out["elem_dir_coh_min"] = float(args.elem_dir_coh_min)
     if mode not in ("shadow", "live"):
@@ -5614,6 +5616,15 @@ def main():
         help="with --elem-dir-capture-cos2: a lane counts as captured only when its coherence "
         "has also jumped this many times above the slot's best (the leakage is coherent; a "
         "weak lane's wander is not a jump); default the stage's 1.5 (nothing emitted)",
+    )
+    ap.add_argument(
+        "--elem-dir-hold-agree-cos2",
+        type=float,
+        default=None,
+        help="with --elem-dir-hold-s: a snapshot is taken only while the channel's mean agrees "
+        "with the slot's most coherent channel to this cos^2, so a pass's leakage into a channel "
+        "with no history (a lobe edge) is not held; default the stage's 0 = off (nothing "
+        "emitted)",
     )
     ap.add_argument(
         "--elem-dir-coh-min",
