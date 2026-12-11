@@ -118,6 +118,23 @@ class OverlayIndexOverLongPhase(unittest.TestCase):
             1_000_851,
         )
 
+    def test_b3i_symbol_is_the_bdt_bit(self):
+        """bds_b3i (BDS_B3I_NH: lc_seg 20, a 20 ms D1 bit per NH period): the node's symbol
+        index (gnssNavSymbolRing.hpp nav_symbol_index) is floor(BDT ms / 20), the site's sym0."""
+        k, within, bdt_ms = 13, 4321.5, 20 * 5_000_000 + 13
+        seed = dict(
+            code_phase_chips=k * 10230 + within,
+            code_phase_at_ref_chips=k * 10230 + within,
+            nav_frame_at_ref=bdt_ms,
+            nav_phase_at_ref=within,
+            nav_frame_chips=10230,
+        )
+        d = _push(seed, 20)
+        frame0, per = d["nav_frame_at_ref"], 20
+        a, r = frame0 // per, frame0 % per
+        node = a + int((r * 10230 + d["code_phase_at_ref_chips"]) // 204600)
+        self.assertEqual(node, bdt_ms // 20)
+
     def test_one_period_chain_unchanged(self):
         s = self._seed(0, 4321.5)
         self.assertEqual(_push(s, 1)["nav_frame_at_ref"], 1_000_000)

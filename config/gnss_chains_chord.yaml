@@ -824,6 +824,11 @@ chains:
         gdv-map: config/gdvmap_taua_20261030.json
         gdv-band: bds_b3i
         signal: bds_b3i
+        # The streamed D1 symbols' index on every seed (the node's set_nav_symbols wipe): the site's
+        # B3I stream (NSYM sig 7), 20 ms bits over the 1 ms primary (BDS_B3I_NH: nav_frame_chips 10230,
+        # nav_symbol_chips 204600), counted in BDT as on bds_b2b; the 20-period at-ref phase is handled
+        # as on bds_b1c (seeding: the index of phase 0's period).
+        dr-nav-symbols: true
         # C58 (BeiDou-3S M2-S): the aggregator's bds_b3i_search, on M2-S's B3I code over the B3I
         # comb (--search-band), seeds it and nothing else, its NH20 segment found by the search
         # (nh_search, reported as cp_long); every other PRN stays model-seeded. Its detections neither set the
