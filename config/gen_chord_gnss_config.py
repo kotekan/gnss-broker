@@ -236,7 +236,40 @@ CUBE_PORT = 11070
 # aggregator): a node GPU's tap for SIGNAL sends to its search port plus SIGNAL's offset here, so
 # the two sides agree on the port by name, clear of the L5 feeds (11040 + 2 x slot), TELEM_PORT
 # and CUBE_PORT.
-SEARCH_BAND_PORT_OFFSET = {"BDS_B3I": 100, "GLO_L1OF": 200}
+SEARCH_BAND_PORT_OFFSET = {"BDS_B3I": 100, "GLO_L1OF": 200, "GW_1202": 300}
+# The --search-band signals from low Earth orbit: SIGNAL -> its largest sky Doppler, Hz, which
+# widens the tap's covering channels (search_band_fids) and the search's covering bins
+# (doppler_margin_hz) past the node's MEO max_doppler_hz. GuoWang reaches +-30 kHz at 1202 MHz.
+SEARCH_BAND_DOPPLER_HZ = {"GW_1202": 40000.0}
+# A band search's own keys over search_stage's (which are L5's), by signal. GW_1202 takes the
+# site receiver's GuoWang search (standalone bladerf_site.yaml gw_search) where its settings
+# are physical: ten windows summed in |D|^2, reported from SNR 6 (peak over mean; the
+# pure-noise ceiling of a 10-window surface of 1e7-1e8 cells is ~3.5-3.9, which the stage logs
+# each pass), hints that live 30 s, a pass every 2 s, and no overlay to search. A window here
+# is 16 ms (below), four of GuoWang's 4 ms data signs, which cancel in part inside it (a
+# quarter of a pilot's power on average, none at all in 3 windows of 8); the sum over windows
+# carries no sign. Kept from search_stage, as the site's values do not carry over:
+#   doppler_step 62.5 Hz: CHORD's coherent window is the replica period, 3125 hops = 16 ms for
+#     GuoWang's 2 ms frame as for L5's 1 ms code (GnssChannelizedSearch), so its transform bin
+#     is 62.5 Hz where the site's 2 ms window's is 500 Hz (its 250 Hz step is half that bin).
+#     The stage's sub-grid refine needs the step to be one bin, and the data signs spread the
+#     signal over +-250 Hz anyway.
+#   doppler_min/max: the aggregator's /clock_profile sets the grid (+-4.2 kHz at 1202 MHz,
+#     which also sizes the GPU's Doppler table) and overrides them; each PRN is scanned over
+#     the broker's hint +- its margin (gw_1202's search-margin-hz, under 4 kHz).
+#   acquire_fine_step and refine_span: in samples of the comb, 0.31 ns at CHORD (1564 per
+#     chip) against the site's 8.1 ns, so the comb-derived values stand (128 samples, under
+#     the ~745-sample fine-lag lobe of the fleet's 22 main-lobe channels; +-512 samples).
+SEARCH_BAND_STAGE = {
+    "GW_1202": {
+        "doppler_margin_hz": SEARCH_BAND_DOPPLER_HZ["GW_1202"],
+        "acquire_windows": 10,
+        "acquire_snr": 6.0,
+        "hint_ttl_s": 30.0,
+        "pass_interval_s": 2.0,
+        "nh_search": False,
+    }
+}
 # The --search-band signals read in the second Nyquist zone (chord_band_plan.second_zone):
 # SIGNAL -> (FDMA channel spacing, lowest k, highest k). GLONASS L1OF's comb, 1602 MHz + k x
 # 562.5 kHz, lies above the F-engine's 1600 MHz Nyquist frequency from k = -3 up, and reaches the
@@ -746,10 +779,11 @@ def build_search_leg(cfg, node, gpu, chan_idx, args, freq_ids=None):
 
 def search_band_fids(cfg, node, name):
     """The freq_ids `node` holds that a --search-band NAME tap takes, ascending: NAME's
-    covering channels, or for a SEARCH_BAND_ZONE2 signal those its comb folds onto."""
+    covering channels (main lobe, widened by SEARCH_BAND_DOPPLER_HZ for a LEO signal), or for a
+    SEARCH_BAND_ZONE2 signal those its comb folds onto."""
     s = signal_table()[name]
     chans = node_channels(cfg, node)
-    dop = float(cfg["signals"]["max_doppler_hz"])
+    dop = SEARCH_BAND_DOPPLER_HZ.get(name, float(cfg["signals"]["max_doppler_hz"]))
     carrier, chip = float(s["carrier_hz"]), float(s["chip_rate_hz"])
     if name not in SEARCH_BAND_ZONE2:
         return sorted(covering_channels(chans, carrier, chip, dop))
@@ -3910,6 +3944,7 @@ def _aggregator_band_search(cfg, nodes, args, out, cores, spec, nth):
     )
     if zone2:
         out[key]["prn_freq_offset_hz"] = [k * zone2[0] for k in ks]
+    out[key].update(SEARCH_BAND_STAGE.get(name, {}))
     out[key]["acquire_threads"] = nth
     out[key]["cpu_affinity"] = list(cores[-max(nth, 6) :])
     if name in args.aggregator_nh_sync:
@@ -5830,7 +5865,9 @@ def main():
         default=None,
         help="with --aggregator-instance, a GnssChannelizedSearch for SIGNAL at its own "
         "carrier, on its own merged comb: every node GPU's --search-band SIGNAL feed. The "
-        "stage is named <chain>_search (BDS_B3I -> bds_b3i_search). Repeatable.",
+        "stage is named <chain>_search (BDS_B3I -> bds_b3i_search), and takes SIGNAL's own "
+        "keys from SEARCH_BAND_STAGE (GW_1202: the site receiver's GuoWang search). "
+        "Repeatable.",
     )
     ap.add_argument(
         "--aggregator-nh-sync",

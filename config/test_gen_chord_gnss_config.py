@@ -663,6 +663,124 @@ def test_search_band_second_zone():
     )
 
 
+def test_search_band_guowang():
+    """--search-band GW_1202 taps GuoWang's main lobe (1202.025 +- 2.046 MHz, widened by 40 kHz
+    of LEO Doppler, none of the sidelobes the chain's own taps take) and sends it to the GPU's
+    search port + 300; --aggregator-band-search GW_1202:PRNS searches it as gw_1202_search with
+    the site receiver's GuoWang settings where they are physical (ten |D|^2-summed windows, SNR
+    6, the 40 kHz covering margin, 30 s hints, a pass every 2 s, no overlay) and CHORD's own
+    Doppler step and comb-derived lag settings."""
+    agg = [
+        "--aggregator-instance",
+        "cx19:11040",
+        "cx27:11042",
+        "--aggregator-cores",
+        "0,1,2,3,4,5",
+    ]
+    prns = [10, 124, 133, 2028]
+    band = ["--aggregator-band-search", "GW_1202:" + ",".join(map(str, prns))]
+    rc0, out0, _ = run_gen("--base", BASE, "--node", "cx19", *agg)
+    rc, out, err = run_gen("--base", BASE, "--node", "cx19", *agg, *band)
+    a = yaml.safe_load(out0) if rc0 == 0 else {}
+    b = yaml.safe_load(out) if rc == 0 else {}
+    s = b.get("gw_1202_search", {})
+    site = {
+        "acquire_windows": 10,
+        "acquire_snr": 6.0,
+        "doppler_margin_hz": 40000.0,
+        "hint_ttl_s": 30.0,
+        "pass_interval_s": 2.0,
+        "nh_search": False,
+    }
+    check(
+        s.get("signal") == "GW_1202"
+        and s.get("prns") == prns
+        and s.get("f_offset") == 1202.025e6
+        and s.get("in_buf") == "agg_merged_gw_1202_buf"
+        and all(s.get(k) == v for k, v in site.items()),
+        "gw_1202_search at 1202.025 MHz on its own comb, the site's settings (rc %d %s)"
+        % (rc, err.strip()[-200:]),
+    )
+    check(
+        s.get("doppler_step") == 62.5
+        and "doppler_min" not in s
+        and "doppler_max" not in s
+        and s.get("acquire_fine_step") == g.ACQUIRE_FINE_STEP
+        and s.get("require_hint") is True,
+        "CHORD's 16 ms window's Doppler step, the clock profile's grid, the comb's lag step",
+    )
+    # 1202.025 MHz +- (2.046 MHz + 40 kHz) on the 195.3125 kHz grid: freq_ids 6143..6165.
+    lobe = set(range(6143, 6166))
+    ids = s.get("channel_ids") or []
+    check(
+        ids and set(ids) <= lobe,
+        "its comb is the main lobe only (%s..%s)" % (min(ids or [0]), max(ids or [0])),
+    )
+    ports = {
+        v["listen_port"]
+        for k, v in b.items()
+        if k.startswith("agg_gw_1202_") and k.endswith("_recv")
+    }
+    check(
+        ports and ports <= {11340, 11341, 11342, 11343},
+        "the band feeds listen on each node's base + 300 + gpu (%s)" % sorted(ports),
+    )
+    check(
+        rc0 == 0 and all(b.get(k) == v for k, v in a.items()),
+        "no other aggregator block changes",
+    )
+    # The other band searches keep search_stage's keys: SEARCH_BAND_STAGE is per signal.
+    rc3, out3, _ = run_gen(
+        "--base",
+        BASE,
+        "--node",
+        "cx19",
+        *agg,
+        "--aggregator-band-search",
+        "BDS_B3I:58",
+        *band,
+    )
+    b3 = (yaml.safe_load(out3) if rc3 == 0 else {}).get("bds_b3i_search", {})
+    check(
+        b3.get("acquire_windows") == g.ACQUIRE_WINDOWS
+        and b3.get("acquire_snr") == g.ACQUIRE_SNR
+        and b3.get("nh_search") is True,
+        "bds_b3i_search beside it keeps L5's search keys",
+    )
+    if kotekan_src.SRC is None:
+        print("  [SKIP] node config: no kotekan tree to render the base from")
+        return
+    n0, n1 = _node_config([]), _node_config(["--search-band", "GW_1202"])
+    if not isinstance(n0, dict) or not isinstance(n1, dict):
+        check(False, "node configs render (%r, %r)" % (n0, n1)[:200])
+        return
+    cfg = node_cfg()
+    fids = g.search_band_fids(cfg, "cx19", "GW_1202")
+    main = g.covering_channels(g.node_channels(cfg, "cx19"), 1202.025e6, 2.046e6, 40000.0)
+    check(
+        fids == sorted(main) and set(fids) <= lobe,
+        "cx19's tap takes its main-lobe channels (%s)" % fids,
+    )
+    for gpu in (0, 1):
+        pairs = g.gpu_pairs_for(cfg, "cx19", gpu, fids)
+        tap = n1.get("gnss%d_srch_gw_1202_tap" % gpu)
+        send = n1.get("gnss%d_srch_gw_1202_send" % gpu)
+        if not pairs:
+            check(tap is None, "gpu%d holds none of them: no band leg" % gpu)
+            continue
+        check(
+            tap is not None
+            and tap["chan_ids"] == [i for _, i in pairs]
+            and tap["n_elements"] == 1
+            and send["server_port"] == 11040 + 300 + gpu,
+            "gpu%d: GuoWang tap on %d channels, sent to 11340 + gpu" % (gpu, len(pairs)),
+        )
+    check(
+        all(n1.get(k) == v for k, v in n0.items() if k != "gnss_header"),
+        "no other node block changes",
+    )
+
+
 def test_unknown_descriptor_is_refused():
     for flags, where in (
         (["--gather-instance", "--extra-signal", "GPS_L9_X:1,2"], "--extra-signal"),
