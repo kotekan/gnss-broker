@@ -385,6 +385,57 @@ def test_inst_phase():
     check(r.phase_due(u) == r.phase, "but is after PHASE_REPOST_S")
 
 
+def test_model():
+    """--model: each lane_model GPU gets the emitters whose channels meet its live ones; []
+    clears; the field is left out when the list cannot be made."""
+    r = lane_relay.Relay.__new__(lane_relay.Relay)
+    r.rl = lane_relay.RateLimited()
+    r.msrc, r.model, r.model_names = [{"name": "SVN49"}], None, None
+    items = [
+        {"name": "SVN49", "fids": [[6255, 6255]], "g": [[1.0, 0.0]]},
+        {"name": "SVN49", "fids": [[6250, 6254], [6256, 6260]]},
+    ]
+    saved = lane_relay.model_sources.listing
+    lane_relay.model_sources.listing = lambda t, src: items
+    try:
+        got = r.make_model(1.8e9)
+    finally:
+        lane_relay.model_sources.listing = saved
+    check(got == items, "the listing is this cycle's field")
+    rx, rx2, other = (
+        _Unit("cx43/0", [6255]),
+        _Unit("cx43/1", [6252]),
+        _Unit("cx44/0", [6255]),
+    )
+    rx.model, rx2.model, other.model = True, True, False
+    check(
+        r.body_for(rx, {}, None, model=got).get("model") == items[:1],
+        "a GPU on the learned channel only gets its entry with g",
+    )
+    check(
+        r.body_for(rx2, {}, None, model=got).get("model") == items[1:],
+        "a GPU off the learned channel gets the band's entry only",
+    )
+    check(
+        "model" not in r.body_for(other, {}, None, model=got),
+        "a GPU without lane_model none",
+    )
+    check(
+        r.body_for(rx, {}, None, model=[]).get("model") == [],
+        "nothing up -> [] (clears the node's list)",
+    )
+    check(
+        "model" not in r.body_for(rx, {}, None, model=None), "None leaves the field out"
+    )
+    lane_relay.model_sources.listing = lambda *x: (_ for _ in ()).throw(
+        RuntimeError("boom")
+    )
+    try:
+        check(r.make_model(1.8e9) is None, "a failed ephemeris -> None (left out)")
+    finally:
+        lane_relay.model_sources.listing = saved
+
+
 def test_protect():
     """--protect: the listed sources go to lane_protect GPUs only; [] clears when none is
     listed; the field is left out when the list cannot be made."""
