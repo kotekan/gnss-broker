@@ -512,21 +512,21 @@ class TestFrames(unittest.TestCase):
         # the builder's PRN in row 0 is 1
         fl = fa.FleetAdr(hpr=HPR)
         n = fl.fold_windows(FakeClient(frames), "gps_l5", {1}, now=1000.0)
-        self.assertEqual(n, 11)
+        self.assertEqual(n, 12)
         pub = fl.publish(FC, 1000.0)
         self.assertIn(1, pub)
         st = fl.sats[1]
         self.assertEqual(st.arc, 1)
-        self.assertEqual(st.n, 11 * n_rec)
+        self.assertEqual(st.n, 12 * n_rec)
         want = dop_only(sky, st.hop, st.hop0)
         # float32 phasors and Doppler in the frame: ~1e-6 cycles each, no accumulation
         self.assertLess(abs(st.adr - want), 1e-3, (st.adr, want))
-        self.assertEqual(pub[1]["hop"], (111 * n_rec - 1) * HPR)
+        self.assertEqual(pub[1]["hop"], (112 * n_rec - 1) * HPR)
         self.assertLess(abs(pub[1]["dop_cycles"] - want), 1e-3)
         full = float(Fraction(want) + Fraction(st.hop - st.hop0) / fa.HPS * int(FC))
         self.assertLess(abs(pub[1]["cycles"] - full), 1e-2)
-        # the projection slots ride through: windows 110 and 111 carry it, 111 is the ring's
-        # unfinished newest window (lag 1), so this cycle folded window 110 only
+        # the projection slots ride through: windows 110 and 111 carry it, and both senders have
+        # delivered 111, so it is folded too
         self.assertAlmostEqual(pub[1]["proj_b"], 0.25, places=6)
         self.assertEqual(pub[1]["proj_k"], 2)
         self.assertEqual(pub[1]["proj_src"], 6)
@@ -579,12 +579,12 @@ class TestFrames(unittest.TestCase):
         lines = []
         fl = fa.FleetAdr(hpr=HPR, log=lines.append)
         old = FakeClient(self._frames(sky, range(100, 112)))
-        self.assertEqual(fl.fold_windows(old, "gps_l5", {1}, now=1000.0), 11)
+        self.assertEqual(fl.fold_windows(old, "gps_l5", {1}, now=1000.0), 12)
         self.assertEqual(fl.fold_windows(old, "gps_l5", {1}, now=1001.0), 0)
         new = FakeClient(self._frames(sky, range(0, 12)))
-        self.assertEqual(fl.fold_windows(new, "gps_l5", {1}, now=1002.0), 11)
+        self.assertEqual(fl.fold_windows(new, "gps_l5", {1}, now=1002.0), 12)
         st = fl.sats[1]
-        self.assertEqual((st.arc, st.hop0, st.n), (1, 0, 11 * 4))
+        self.assertEqual((st.arc, st.hop0, st.n), (1, 0, 12 * 4))
         self.assertLess(abs(st.adr - dop_only(sky, st.hop, st.hop0)), 1e-3)
         self.assertEqual(len(lines), 1)
         self.assertTrue(lines[0].startswith("FADR EPOCH RESET gps_l5:"), lines)
@@ -696,7 +696,7 @@ class TestFrames(unittest.TestCase):
         self.assertEqual(seen[hole], (2, ["cx19.0", "cx20.0"]))
         self.assertEqual(seen[hole + HPR], (3, sorted(insts)))
         st = fl.sats[1]
-        self.assertEqual((st.arc, st.n, st.n_inst), (1, 30 * 4, 3))
+        self.assertEqual((st.arc, st.n, st.n_inst), (1, 31 * 4, 3))
         self.assertIsNone(st.last_break)
         self.assertLess(abs(st.adr - dop_only(sky, st.hop, st.hop0)), 1e-3)
 
@@ -727,14 +727,64 @@ class TestFrames(unittest.TestCase):
                 "logged": True,
             },
         )
-        self.assertEqual((st.arc, st.hop0, st.n), (2, 133 * 4 * HPR, 6 * 4))
+        self.assertEqual((st.arc, st.hop0, st.n), (2, 133 * 4 * HPR, 7 * 4))
         self.assertLess(abs(st.adr - dop_only(sky, st.hop, st.hop0)), 1e-3)
         self.assertEqual(len(lines), 1)
         self.assertIn(
             " 1:gap13/dark12/silent0/noenergy0/usable2/vouch0/lag13,1", lines[0]
         )
         pub = fl.publish(FC, 1000.0)
-        self.assertEqual((pub[1]["arc"], pub[1]["n_rec"], pub[1]["n_inst"]), (2, 24, 2))
+        self.assertEqual((pub[1]["arc"], pub[1]["n_rec"], pub[1]["n_inst"]), (2, 28, 2))
+
+    def test_a_late_sender_is_waited_for(self):
+        """One of two senders is behind: its frames for windows 111-120 have not arrived when
+        the fold runs. The fold stops at 110 instead of folding those windows with one sender
+        (dark records, then a break as it catches up), and folds them once they arrive."""
+        sky = Sky(n_inst=2)
+        frames = self._frames(sky, range(100, 121))
+        held = {w: dict(f) for w, f in frames.items()}
+        for w in range(111, 121):
+            del held[w]["cx20.0"]
+        fl = fa.FleetAdr(hpr=HPR, log=self.fail)
+        n = fl.fold_windows(FakeClient(held), "gps_l5", {1}, now=1000.0)
+        self.assertEqual((n, fl.last_win), (11, 110))
+        n = fl.fold_windows(FakeClient(frames), "gps_l5", {1}, now=1001.0)
+        self.assertEqual(n, 10)
+        st = fl.sats[1]
+        self.assertEqual((st.arc, st.n, st.n_inst), (1, 21 * 4, 2))
+        self.assertIsNone(st.last_break)
+        self.assertLess(abs(st.adr - dop_only(sky, st.hop, st.hop0)), 1e-3)
+
+    def test_a_stopped_sender_is_not_waited_for(self):
+        """A sender that stopped (newest window more than wait_win behind) does not hold the
+        chain: the fold runs on with the others."""
+        sky = Sky(n_inst=2)
+        frames = self._frames(sky, range(100, 201))
+        for w in range(111, 201):
+            del frames[w]["cx20.0"]
+        fl = fa.FleetAdr(hpr=HPR, log=lambda line: None)
+        n = fl.fold_windows(FakeClient(frames), "gps_l5", {1}, now=1000.0)
+        self.assertEqual((n, fl.last_win), (101, 200))
+
+    def test_late_senders_are_logged(self):
+        """With a 3-window bound: cx20.0 is 5 windows behind, past the bound, so windows 106-110
+        are folded without it; its frames for them arrive later. One FADR LATE line, a minute
+        on, names it as folded without and as late, and how far behind."""
+        sky = Sky(n_inst=2)
+        frames = self._frames(sky, range(100, 111))
+        held = {w: dict(f) for w, f in frames.items()}
+        for w in range(106, 111):
+            del held[w]["cx20.0"]
+        lines = []
+        fl = fa.FleetAdr(hpr=HPR, log=lines.append, wait_win=3)
+        self.assertEqual(fl.fold_windows(FakeClient(held), "gps_l5", {1}, 1000.0), 11)
+        self.assertEqual(fl.fold_windows(FakeClient(frames), "gps_l5", {1}, 1030.0), 0)
+        self.assertEqual([line for line in lines if line.startswith("FADR LATE")], [])
+        fl.fold_windows(FakeClient(frames), "gps_l5", {1}, now=1061.0)
+        late = [line for line in lines if line.startswith("FADR LATE")]
+        self.assertEqual(len(late), 1, lines)
+        self.assertIn("windows folded without a sender: cx20.0 5;", late[0])
+        self.assertIn("cx20.0 5 (up to 4 windows behind)", late[0])
 
     def test_a_non_finite_record_is_left_out_and_the_chain_still_publishes(self):
         """A NaN Doppler or prompt would make the arc's phase NaN, and the publish of every

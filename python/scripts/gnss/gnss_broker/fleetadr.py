@@ -97,6 +97,10 @@ HPS = Fraction(390625, 2)  # F-engine hops per second (3.2e9 / 16384), exact
 GRID_HOPS = 96 * 2048  # ~1.0066 s: a record hop common to every chain (see SatAdr.grid)
 GRID_KEEP = 4  # grid snapshots retained per satellite (see SatAdr.grid)
 EPOCH_MARGIN_WIN = 64  # windows: TelemClient's epoch_margin (see FleetAdr.fold_windows)
+# How long a window waits for its slowest live sender: 48 windows, ~2 s at CHORD's 4-record frames,
+# against a sender spread of up to ~27 windows in steady running (12-10). See FleetAdr.fold_windows.
+WAIT_WIN = 48
+LATE_LOG_S = 60.0  # one FADR LATE line per chain at most this often
 FOUR_PI = 4.0 * math.pi
 # The record slots the fold reads and a struct that unpacks just those from a row, skipping the
 # slots between them as pad bytes. records_of_frame names them in this order, the slot order.
@@ -488,14 +492,31 @@ class FleetAdr(object):
     """Per-chain state: {prn: SatAdr} plus the newest window already folded."""
 
     def __init__(
-        self, hpr=2048, max_gap_rec=3, min_inst=2, log=None, hps=HPS, grid_s=None
+        self,
+        hpr=2048,
+        max_gap_rec=3,
+        min_inst=2,
+        log=None,
+        hps=HPS,
+        grid_s=None,
+        wait_win=WAIT_WIN,
     ):
         """hps: the hop rate (exact). grid_s: None keeps GRID_HOPS, CHORD's; else the grid is the
         whole number of records nearest grid_s seconds, recomputed when the frames' record
-        length (which overrides hpr) changes."""
+        length (which overrides hpr) changes. wait_win: the most windows a window waits for a
+        live sender (fold_windows)."""
         self.log = log
         self.sats = {}
         self.last_win = None
+        self.wait_win = int(wait_win)
+        # Late senders (fold_windows), per sender, logged as FADR LATE: windows folded without
+        # it, and frames of it that arrived after their window was folded.
+        # folded window -> the senders it was folded with, when one was absent
+        self._short = {}
+        self._without = {}  # sender -> windows folded without it
+        # sender -> [frames arriving after their window was folded, the most windows behind]
+        self._late = {}
+        self._late_t = None
         self.hpr = int(hpr)
         self.max_gap_rec = int(max_gap_rec)
         self.min_inst = int(min_inst)
@@ -509,10 +530,21 @@ class FleetAdr(object):
         if self.grid_s is not None:
             self.grid_hops = self.hpr * max(1, round(self.grid_s * self.hps / self.hpr))
 
-    def fold_windows(self, client, chain, prns, now, lag=1):
-        """Fold every window newer than the last one folded. Returns the number of windows."""
+    def fold_windows(self, client, chain, prns, now):
+        """Fold the windows newer than the last one folded that are ready. Returns the number
+        of windows.
+
+        Ready means every live sender has delivered the window, live being a sender whose newest
+        window is at most wait_win behind the newest held. Senders are independent processes on
+        several machines and their frames arrive up to a second apart; a window folded before a
+        sender's frame for it arrived loses that sender's records for good (the frame lands in
+        a window already folded), and when every sender but one is late at once the fold has
+        fewer than min_inst vouchers and every arc on the chain breaks (12-10 03:55-05:52Z,
+        eight times). A sender further behind than wait_win is not waited for, so the wait is
+        bounded and a stopped node does not hold the chain. The windows are folded in order:
+        the first one not ready holds the rest."""
         want = set(int(p) for p in prns)
-        ws = client.windows(chain, lag=lag)
+        ws = client.windows(chain, lag=0)
         # An F-engine re-base restarts the window counter and the client re-anchors its ring on
         # the new epoch, so the newest window held drops far below the last one folded and no
         # window would pass the filter below until the counter climbed back. Every arc ends
@@ -530,12 +562,16 @@ class FleetAdr(object):
                 )
             self.last_win = None
             self.sats.clear()
-        wins = [w for w in ws if self.last_win is None or w > self.last_win]
+            self._short.clear()
+        wins = self._ready(client, chain, ws)
         for st in self.sats.values():
             st.proj = [0.0, 0, 0, 0]
         # windows the ring already dropped leave a hop gap: the arcs break honestly on it
-        for w in wins:
+        for w, senders in wins:
             frames = client.frame_set(chain, w)
+            absent = senders - set(frames)
+            for i in absent:
+                self._without[i] = self._without.get(i, 0) + 1
             by_hop = {}  # hop -> prn -> inst -> the records_of_frame tuple
             for inst, f in frames.items():
                 if f.hops_per_record != self.hpr:
@@ -580,6 +616,9 @@ class FleetAdr(object):
                     )
                     st.t = now
             self.last_win = w
+            if absent:
+                self._short[w] = set(frames)
+        self._log_late(chain, now)
         # satellites that stopped arriving: forget them after 30 s so a return is a new arc
         for prn in [p for p, s in self.sats.items() if now - s.t > 30.0]:
             del self.sats[prn]
@@ -618,6 +657,76 @@ class FleetAdr(object):
                 "instance-lag(records) %s" % (chain, len(broke), " ".join(parts))
             )
         return len(wins)
+
+    def _ready(self, client, chain, ws):
+        """[(window, the senders held for the chain)] to fold now, oldest first (fold_windows).
+        Also counts the late frames of windows folded short and still held."""
+        if not ws:
+            return []
+        newest = ws[-1]
+        latest = self._sender_windows(client, chain, ws)
+        live = [i for i, w in latest.items() if newest - w <= self.wait_win]
+        held = set(ws)
+        for w in [w for w in self._short if w not in held]:
+            del self._short[w]
+        for w, had in self._short.items():
+            for i in set(client.frame_set(chain, w)) - had:
+                rec = self._late.setdefault(i, [0, 0])
+                rec[0] += 1
+                rec[1] = max(rec[1], newest - w)
+                had.add(i)
+        out = []
+        for w in ws:
+            if self.last_win is not None and w <= self.last_win:
+                continue
+            if any(latest[i] < w for i in live):
+                break
+            out.append((w, set(latest)))
+        return out
+
+    @staticmethod
+    def _sender_windows(client, chain, ws):
+        """{sender: its newest window held}, from the client's bookkeeping if it has it."""
+        fn = getattr(client, "sender_windows", None)
+        if fn is not None:
+            return fn(chain)
+        out = {}
+        for w in ws:
+            for i in client.frame_set(chain, w):
+                out[i] = w
+        return out
+
+    def _log_late(self, chain, now):
+        """One FADR LATE line per LATE_LOG_S: the senders the fold went without (a lost frame,
+        a stopped sender, or one more than wait_win behind), and those whose frames came after
+        their window was folded, with how far behind the newest window they were."""
+        if self._late_t is None:
+            self._late_t = now
+        if now - self._late_t < LATE_LOG_S:
+            return
+        if self.log is not None and (self._without or self._late):
+            self.log(
+                "FADR LATE %s: in %.0f s, windows folded without a sender: %s; frames that "
+                "arrived after their window was folded (wait bound %d windows): %s"
+                % (
+                    chain,
+                    now - self._late_t,
+                    " ".join(
+                        "%s %d" % kv
+                        for kv in sorted(self._without.items(), key=lambda kv: -kv[1])
+                    )
+                    or "none",
+                    self.wait_win,
+                    " ".join(
+                        "%s %d (up to %d windows behind)" % (i, v[0], v[1])
+                        for i, v in sorted(self._late.items(), key=lambda kv: -kv[1][0])
+                    )
+                    or "none",
+                )
+            )
+        self._late_t = now
+        self._without = {}
+        self._late = {}
 
     def publish(self, carrier_hz, now):
         """{prn: fields} for the publisher: the Doppler-only ADR (what the fold accumulates),

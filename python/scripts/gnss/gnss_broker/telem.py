@@ -703,6 +703,11 @@ class TelemClient(object):
             ws = sorted(self._store.get(chain, {}).keys())
         return ws[:-lag] if lag > 0 else ws
 
+    def sender_windows(self, chain):
+        """{inst: newest window held} for `chain`: how far each sender has delivered."""
+        with self._lock:
+            return {i: st[0] for i, st in self._inst.get(chain, {}).items()}
+
     def frame_set(self, chain, win):
         """{inst: TelemFrame} for one window."""
         with self._lock:
