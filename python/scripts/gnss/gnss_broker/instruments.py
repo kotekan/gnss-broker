@@ -30,6 +30,7 @@ from gnss_broker.transport import (
     parse_endpoints,
 )
 from gnss_broker import combdll
+from gnss_broker.deadreckon import _in_transit_cone
 from gnss_broker import elemgain
 from gnss_broker.fits import rf_lobes
 from gnss_broker import signals
@@ -526,6 +527,12 @@ def instr_model_primacy(ctx):
             for _p, v in ctx.dllp.innov_pub.items()
             if "minnov_chips" in v
         }
+        # Inside the transit cone the search's detections are skipped on purpose (seeding), so a
+        # flipped satellite's silence there says nothing of its model: its starvation clock
+        # stands still until the cone clears.
+        if _in_transit_cone(ctx) is not None:
+            for _p in ctx.mp_flipped:
+                ctx.mp_last_det[_p] = _now()
         for _p in sorted(ctx.mp_flipped):
             _pv = _mp_p95.get(_p)
             _starved = (
