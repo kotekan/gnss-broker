@@ -42,7 +42,50 @@ import re
 import time
 
 from gnss_broker import node_api, sky
-from gnss_broker.transport import _get, _post, _log, _log_rl, axis_now_utc, log_tag
+from gnss_broker.transport import (
+    _get,
+    _post,
+    _log,
+    _log_rl,
+    axis_now_utc,
+    log_tag,
+    now_utc_s,
+)
+
+# --prn-admit-detected: a detection this recent (s, by its own epoch: ctx.det_fresh) admits its
+# satellite to a slot. Longer than a few search passes (2 s each) and the hint TTL (30 s), so a
+# satellite that fades for a pass keeps its rank, and short enough that a satellite the search
+# has lost goes back to its elevation within a minute.
+ADMIT_DETECTED_S = 60.0
+# Added to a detected satellite's elevation: above every undetected rank (<= 90) and every
+# admit mask, so it is wanted and placed first, in elevation order among the detected.
+DETECTED_RANK_BOOST = 180.0
+
+
+def detected_recently(ctx, now=None):
+    """The PRNs whose newest detection (ctx.det_fresh: ref_hop, epoch stamp) is under
+    ADMIT_DETECTED_S old. det_fresh holds only detections this chain takes (--acquire-snr,
+    --detectors-prns), and none under --detectors-monitor."""
+    det = getattr(ctx, "det_fresh", None) or {}
+    if not det:
+        return set()
+    now = now_utc_s(ctx) if now is None else now
+    return {p for p, (_h, t) in det.items() if now - t < ADMIT_DETECTED_S}
+
+
+def rank_detected(rank, detected):
+    """--prn-admit-detected: `rank` ({prn: elevation}) with each detected PRN it holds raised by
+    DETECTED_RANK_BOOST. The search found it, so it is up whatever the elevation says: it is
+    wanted at any admit mask, keeps its slot while detected, and takes a free slot before any
+    undetected satellite (desired_map never takes a slot from a satellite still wanted). A
+    detected PRN with no prediction stays out: there is no model to seed it from."""
+    det = [p for p in detected if p in rank]
+    if not det:
+        return rank
+    out = dict(rank)
+    for p in det:
+        out[p] += DETECTED_RANK_BOOST
+    return out
 
 
 class PrnMapState(object):
@@ -642,6 +685,8 @@ def stage_prn_membership(ctx):
             return
         rank = {p: -s for p, s in sep.items() if not _only or p in _only}
         admit, evict = -a.prn_rank_admit_sep_deg, -a.prn_rank_evict_sep_deg
+    elif getattr(a, "prn_admit_detected", False):
+        rank = rank_detected(rank, detected_recently(ctx))
     # Unslotted satellites above the admit mask, for the heartbeat's "waiting for a slot"
     # count only; desired_map() decides. There a slot holding a real satellite is given up
     # only for one above the admit mask or a noise probe (a swap costs a re-acquisition),
@@ -741,7 +786,11 @@ def _rank_txt(p, el, rank, bore):
     """A PRN and what ranked it, for the log: its elevation, or its least separation."""
     if bore:
         return "PRN %d sep %.1f" % (p, -rank.get(p, -99.0))
-    return "PRN %d el %+.0f" % (p, el.get(p, -99.0))
+    return "PRN %d el %+.0f%s" % (
+        p,
+        el.get(p, -99.0),
+        " detected" if rank.get(p, -99.0) > 90.0 else "",
+    )
 
 
 # Spacing of the look-ahead's predictions. Near boresight a LEO satellite moves 0.3-0.7 deg/s,

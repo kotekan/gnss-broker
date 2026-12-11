@@ -1214,6 +1214,15 @@ def build_parser(description):
         "position among them. Empty (default): every predicted satellite.",
     )
     ap.add_argument(
+        "--prn-admit-detected",
+        action="store_true",
+        help="under --prn-rank elevation, a satellite the chain's search detected within "
+        "the last prnmap.ADMIT_DETECTED_S ranks above every undetected one: it is wanted "
+        "whatever its elevation, keeps its slot while it is detected, and takes a free "
+        "slot first. A slot holding a satellite still wanted is never taken from it. For a "
+        "chain whose search finds satellites as they rise (gw_1202). Default: off.",
+    )
+    ap.add_argument(
         "--prn-rank",
         choices=["elevation", "boresight"],
         default="elevation",
