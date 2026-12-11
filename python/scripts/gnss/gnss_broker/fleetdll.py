@@ -26,6 +26,7 @@ from gnss_broker import jtrk
 from gnss_broker import trkresid
 from gnss_broker import trimarm
 from gnss_broker import fleetadr
+from gnss_broker import gwseed
 
 
 def deep_gate_auto(ctx):
@@ -487,6 +488,14 @@ def stage_fleet_dll(ctx):
         # Shared for another chain's cross-band referee, and judged against this chain's own
         # reference before the rows are published (prompt_lock reads the verdict).
         ctx.rx.contribute_trk(ctx.chain_id, ctx.dllp.trk, ctx.t0)
+        # --gw-seed-out: the residuals as satellite clocks for the site receiver's table. A
+        # published measurement too: failure costs the loop nothing, and the write is another
+        # thread's.
+        if getattr(ctx.args, "gw_seed_out", None):
+            try:
+                gwseed.stage_gw_seed(ctx)
+            except Exception as _ge:
+                _log_rl("gwseed-err", "gw seed export failed (%s)" % _ge, every_s=60.0)
         if ctx.args.xband_referee:
             try:
                 trimarm.xband_judge(ctx)

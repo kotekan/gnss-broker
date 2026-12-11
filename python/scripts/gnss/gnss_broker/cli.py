@@ -918,6 +918,17 @@ def build_parser(description):
         "3 min break-even). Default 180.",
     )
     ap.add_argument(
+        "--gw-seed-out",
+        default=None,
+        metavar="PATH",
+        help="a constellation W chain writes its satellites' clocks as this receiver tracks "
+        "them to PATH every cycle, the site receiver's clock-stream schema (chord-gw-seed/1, "
+        "which the site's gw_nav_table --site-stream reads): per satellite the table "
+        "record's clock plus the tracker code residual (gnss_broker/gwseed.py), gated on "
+        "the fleet being present and coherent on it. Written atomically by a thread of its "
+        "own, so a stalled filesystem never holds the cycle. Default: off.",
+    )
+    ap.add_argument(
         "--gw-transits",
         type=int,
         default=0,
