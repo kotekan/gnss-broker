@@ -133,6 +133,25 @@ class TestToolTables(unittest.TestCase):
                 chain,
             )
 
+    def test_every_broker_chain_has_an_obs_writer(self):
+        # A chain with no RF row has no gnss-obs@ writer: its rows, fleet ADR included, are
+        # published and never written (gw_1202 and gps_l2pw until 12-11). And the stack target
+        # must want every row's writer, or the writer runs only until the VM reboots (glo_l2p
+        # had its row from 12-03 and never ran).
+        import yaml
+
+        with open(os.path.join(ROOT, "scripts/gnss/site/stack_components.sh")) as fh:
+            m = re.search(r'^GNSS_CHAIN_RF="\n(.*?)^"', fh.read(), re.M | re.S)
+        rf = {ln.split()[0] for ln in m.group(1).splitlines() if ln.strip()}
+        with open(os.path.join(ROOT, "config/gnss_chains_chord.yaml")) as fh:
+            doc = yaml.safe_load(fh)
+        chains = {k for k, v in doc["chains"].items() if isinstance(v, dict)}
+        self.assertEqual(chains, rf)
+        target = os.path.join(ROOT, "scripts/gnss/site/systemd/gnss-stack.target")
+        with open(target) as fh:
+            wants = set(re.findall(r"gnss-obs@(\w+)\.service", fh.read()))
+        self.assertEqual(wants, rf)
+
     def test_tec_carriers_are_the_signaldef(self):
         for chain, hz in gnss_tec_chord.FREQ.items():
             self.assertEqual(hz, signals.get(chain).carrier_hz, chain)

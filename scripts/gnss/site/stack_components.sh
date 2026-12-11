@@ -62,6 +62,7 @@ GNSS_SITE_LL=${GNSS_SITE_LL:-"--lat 49.3199845 --lon -119.62262691 --alt 528.4"}
 # its folded image above Nyquist; the rows' carrier_hz is that centre, so a per-satellite wavelength
 # needs the slot's k (as for L2OF).
 # L2P's are 5.11 Mcps chips (58.7 m) on L2OF's carriers; code_len the 1 ms primary, not the 1 s code.
+# GPS L2 P(Y) (gps_l2pw, semi-codeless): 10.23 Mcps P chips, code_len the 20 ms segment it tracks.
 # QZSS L6D and L6E are each one code of the TDM L62 stream: 2.5575 Mcps component chips, 10230 per 4 ms.
 # A TLE-table chain (sys W or X) adds a sixth column: its table (the broker's gw-table), the
 # obs writer's geometry.
@@ -75,6 +76,7 @@ bds_b2b C 1207140000 10230000 10230
 bds_b3i C 1268520000 10230000 10230
 gal_e6  E 1278750000  5115000  5115
 gps_l2c G 1227600000   511500 10230
+gps_l2pw G 1227600000 10230000 204600
 glo_l3oc R 1202025000 10230000 10230
 glo_l2oc R 1248060000  2046000 40920
 glo_l2of R 1246000000   511000   511
@@ -92,6 +94,7 @@ qzss_l2c J 1227600000   511500 10230
 qzss_l6d J 1278750000  2557500 10230
 qzss_l6e J 1278750000  2557500 10230
 cs_1176 X 1176450000  2046000  2046 /var/tmp/gnss-guowang/cs_ephem.json
+gw_1202 W 1202025000  2046000  4092 /var/tmp/gnss-guowang/gw_ephem.json
 "
 
 gnss_chains() { echo "$GNSS_CHAIN_RF" | awk 'NF {print $1}'; }

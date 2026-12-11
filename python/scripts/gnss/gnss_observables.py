@@ -136,6 +136,19 @@ def cn0_inc_dbhz(amp, unbiased, t_rec):
     return None
 
 
+def sat_identity(v):
+    """A TLE-table row's satellite (catnum, name, TLE epoch), from predict_all's output: on
+    GuoWang and CentiSpace a code is shared, so the code alone does not name the satellite."""
+    out = {}
+    if v.get("catnum") is not None:
+        out["catnum"] = int(v["catnum"])
+    if v.get("name"):
+        out["sat_name"] = v["name"]
+    if v.get("tle_epoch_gpst") is not None:
+        out["tle_epoch_gpst"] = v["tle_epoch_gpst"]
+    return out
+
+
 def row_epoch(r, frame0, now):
     """(t_epoch, hop, None) for a row this writer may record, else (None, hop, why).
 
@@ -306,6 +319,8 @@ def main():
     lam = C_LIGHT / args.carrier_hz  # carrier wavelength (m/cycle)
 
     eph, eph_t, eph_probe_t = None, 0.0, 0.0
+    # GuoWang's TLE records (sys W): the geometry of a satellite with no nav-decoded record.
+    eph_tle = {}
     eph_mtime = 0.0  # newest mtime among the cache files the loaded eph was parsed from
     _iono = None  # Klobuchar coefficients beside eph (gnss_atmos.iono_params)
     frame0_check_t, frame0_warn_t = time.time(), 0.0
@@ -431,12 +446,21 @@ def main():
                 if m != eph_mtime:
                     # GuoWang keeps only the nav-decoded records; CentiSpace's table (X) has
                     # no nav records, so all of its records are the geometry.
+                    table = load_gw_table(args.gw_table, sysc=args.sys)
                     eph = {
                         k: [
                             r for r in v if args.sys != "W" or r.get("source") == "nav"
                         ]
-                        for k, v in load_gw_table(args.gw_table, sysc=args.sys).items()
+                        for k, v in table.items()
                     }
+                    eph_tle = (
+                        {
+                            k: [r for r in v if r.get("source") != "nav"]
+                            for k, v in table.items()
+                        }
+                        if args.sys == "W"
+                        else {}
+                    )
                     eph_mtime = m
             except (OSError, ValueError, KeyError, TypeError) as e:
                 print("GuoWang table unreadable (%s)" % e, file=sys.stderr)
@@ -531,6 +555,24 @@ def main():
                         ).get((args.sys, prn))
                     except Exception:
                         v = None
+                # A GuoWang satellite with no nav-decoded record: its TLE geometry, for az/el and
+                # for which satellite the row is (codes are shared). Its range is good only to
+                # kilometres, so it stays out of the range residuals below and the row says
+                # geom_src "tle".
+                v_tle = None
+                if v is None and not epoch_suspect and eph_tle.get(_k1):
+                    try:
+                        v_tle = predict_all(
+                            {_k1: eph_tle[_k1]},
+                            args.lat,
+                            args.lon,
+                            args.alt,
+                            datetime.fromtimestamp(t_epoch, tz=timezone.utc),
+                            mask_deg=-90.0,
+                            max_age=EPH_GEOM_WINDOW_S,
+                        ).get(_k1)
+                    except Exception:
+                        v_tle = None
                 adr = r.get("adr_cycles")
                 trim = r.get("trim_cycles")
                 # CMC inputs. code_resid = c*dt_rx + I + multipath (range form). Pair it with
@@ -734,6 +776,19 @@ def main():
                             "iono_m": round(v.get("iono_m", 0.0), 3),
                         }
                     )
+                    if args.sys in ("W", "X"):
+                        # W's geometry here is a nav-decoded record; X's table is TLE only.
+                        row["geom_src"] = "nav" if args.sys == "W" else "tle"
+                        row.update(sat_identity(v))
+                elif v_tle is not None:
+                    row.update(
+                        {
+                            "az": round(v_tle["az"], 3),
+                            "el": round(v_tle["el"], 3),
+                            "geom_src": "tle",
+                        }
+                    )
+                    row.update(sat_identity(v_tle))
                 write_row(t_epoch, row)
         # Sleep to the next multiple of POLL_S on the wall clock, so every chain's writer
         # polls on one shared grid. A row's epoch is its emit hop, not the poll time, so the
