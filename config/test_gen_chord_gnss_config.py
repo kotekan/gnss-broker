@@ -2356,6 +2356,8 @@ def test_manual_mask_reaches_the_node_config():
             "0.4",
             "--elem-dir-capture-gain",
             "2.0",
+            "--elem-dir-hold-agree-cos2",
+            "0.3",
             "--elem-dir-coh-min",
             "0.08",
             "--elem-sum-shared",
@@ -2443,10 +2445,12 @@ def test_manual_mask_reaches_the_node_config():
         and asm.get("elem_dir_hold_frac") == 0.8
         and asm.get("elem_dir_capture_cos2") == 0.4
         and asm.get("elem_dir_capture_gain") == 2.0
+        and asm.get("elem_dir_hold_agree_cos2") == 0.3
         and asm.get("elem_dir_coh_min") == 0.08,
         "--elem-dir-hold-s / -hold-coh-min / -hold-frac / -capture-cos2 / -coh-min: the "
         "assemblers hold a lane 300 s from a mean of coherence >= 0.25 within 0.8 of the "
-        "slot's best, call it captured below cos^2 0.4, and publish live from 0.08",
+        "slot's best that agrees with its best channel to cos^2 0.3, call it captured below "
+        "cos^2 0.4, and publish live from 0.08",
     )
     for g in (0, 1):
         p = cfg["gnss_n2_project"]["proj_%d" % g]

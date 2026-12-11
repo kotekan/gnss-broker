@@ -332,6 +332,14 @@ common:
     # own the cos^2 test fires on every weak lane (two noisy means of one direction overlap
     # only ~c_live x c_held; a third of all publishes read captured in quiet sky, 11-02).
     elem-dir-capture-gain: 1.5
+    # 12-11 (KV): a snapshot only while the channel's mean agrees with the slot's most coherent
+    # channel to this cos^2. A channel in its signal's null (a lobe edge) has no history for the
+    # capture test, so a GuoWang pass's leakage became its best mean and was held 1500 s; the
+    # plan then took the held captures as E5-centre sources (fixtures/proj_1211,
+    # e5_vs_gwtransit.py). On cx43's 12-08 lane dump (agree_replay.py) live lanes agree with
+    # their satellite's best channel at median cos^2 0.83-0.93 (< 0.3 in 5-13 %), held ones at
+    # 0.00-0.01 (< 0.3 in 77-99 %).
+    elem-dir-hold-agree-cos2: 0.3
     # Live only from the projection's own floor (lane_coh_min 0.08): a lane published live
     # between 0.05 and 0.08 was dropped there with nothing held.
     elem-dir-coh-min: 0.08
