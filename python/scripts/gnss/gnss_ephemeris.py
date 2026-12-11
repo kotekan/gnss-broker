@@ -1124,6 +1124,33 @@ def best_eph(records, t_gpst, max_age=14400.0):
     return records[first]
 
 
+def tle_pick(records, t_gpst, lat, lon, alt):
+    """The record of a TLE table's code (one PRN's records, load_gw_table) that models it at
+    t_gpst, seen from (lat, lon, alt): best_eph's covering record, per satellite. GuoWang
+    satellites share codes, each with its own records (catalogue number, else name). The
+    sharers of a code fly one plane and are almost never up together, but when two are (both
+    have a record covering t), the code is the HIGHER one's: the stronger signal, and the one
+    the search will find, so the hint, the seed and the model all name one satellite.
+    Elevation from the transmit-time position without the light-time step, which moves a LEO
+    satellite by tens of metres. None if no record covers t."""
+    cand = [e for e in records if e["t0_gpst"] <= t_gpst <= e["t1_gpst"]]
+    if not cand:
+        return None
+    sats = {}
+    for e in cand:
+        k = e.get("catnum", e.get("name"))
+        b = sats.get(k)
+        if b is None or abs(t_gpst - e["toe_gpst"]) < abs(t_gpst - b["toe_gpst"]):
+            sats[k] = e
+    if len(sats) == 1:
+        return next(iter(sats.values()))
+    rx = _ecef_of_llh(lat, lon, alt)
+    return max(
+        sats.values(),
+        key=lambda e: _azel(rx, sat_pos_clk(e, t_gpst)[0], lat, lon)[1],
+    )
+
+
 def _sat_geometry(e, rx, lat, lon, t, mask_deg):
     """One record seen from rx at reception time t (GPST): (az, el, range_m, range_rate_mps,
     clock_s, range_acc_mps2), or None below mask_deg. range_acc_mps2 is None except for W."""
@@ -1220,15 +1247,20 @@ def predict_all(
         if sysc is not None and key[0] != sysc:
             continue
         # A clock-grade window (the default or tighter) is cut to GLONASS_MAX_AGE_S for R;
-        # geometry callers that widened it keep their window.
-        e = best_eph(
-            recs,
-            t,
-            min(max_age, GLONASS_MAX_AGE_S)
-            if key[0] == "R" and max_age <= 14400.0
-            else min(max_age, SBAS_MAX_AGE_S)
-            if key[0] == "S" and max_age <= 14400.0
-            else max_age,
+        # geometry callers that widened it keep their window. A TLE table's code shared by two
+        # satellites up at once is the higher one's (tle_pick).
+        e = (
+            tle_pick(recs, t, lat, lon, alt)
+            if key[0] in TLE_SYS
+            else best_eph(
+                recs,
+                t,
+                min(max_age, GLONASS_MAX_AGE_S)
+                if key[0] == "R" and max_age <= 14400.0
+                else min(max_age, SBAS_MAX_AGE_S)
+                if key[0] == "S" and max_age <= 14400.0
+                else max_age,
+            )
         )
         if e is None:
             continue
@@ -1293,6 +1325,14 @@ def predict_all(
             # own tracking, not a broadcast (dead reckoning keeps its detections out of the
             # receiver-clock solve).
             out[key]["tle_table"] = True
+            # Which satellite the row models (codes are shared) and the elements it came
+            # from, and a correction's clock rate (_gw_clk; absent, none): what a
+            # per-satellite term measured against this row names (gnss_broker/gwseed.py).
+            for k in ("catnum", "name", "tle_epoch_gpst"):
+                if k in e:
+                    out[key][k] = e[k]
+            if e.get("corr"):
+                out[key]["clk_rate"] = float(e["corr"].get("clk_rate", 0.0) or 0.0)
         # How well the record knows the clock: a GuoWang TLE record's library theta to
         # microseconds, the sender's own broadcast bias to tens of nanoseconds, a predicted
         # record (PREDICTED_MARK) to half a microsecond, a pointing record (POINTING_MARK) not

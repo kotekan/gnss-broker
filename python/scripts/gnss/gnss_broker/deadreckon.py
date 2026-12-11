@@ -3129,17 +3129,23 @@ def gw_handover(ctx):
     satellite. A code is shared by satellites of one plane that are never in view together, so
     what is keyed by PRN (b_sat, the joint states' rows, the KCOH rate, the model-untrusted
     flag, the search's escape count) describes the satellite that flew the code last. The
-    satellite is the name of the table record covering now."""
+    satellite is the name of the table record that models the code now: the one covering now,
+    or of two satellites up at once the higher (gnss_ephemeris.tle_pick, as predict_all)."""
     g = ctx.dr_eph_mod.gpst_of_utc(dr_eph_epoch(ctx)[1])
     names = ctx.dr_state.setdefault("gw_name", {})
+    pick = getattr(ctx.dr_eph_mod, "tle_pick", None)
     for (c, prn), recs in (ctx.dr_state.get("eph") or {}).items():
         if c not in ("W", "X"):
             continue
         name = None
-        for r in recs:
-            if r.get("t0_gpst", g) <= g <= r.get("t1_gpst", g):
-                name = r.get("name")
-                break
+        if pick is not None:
+            r = pick(recs, g, ctx.args.lat, ctx.args.lon, ctx.args.alt)
+            name = r.get("name") if r is not None else None
+        else:
+            for r in recs:
+                if r.get("t0_gpst", g) <= g <= r.get("t1_gpst", g):
+                    name = r.get("name")
+                    break
         if name is None:
             continue
         old, names[prn] = names.get(prn), name
