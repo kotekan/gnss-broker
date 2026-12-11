@@ -669,7 +669,8 @@ chains:
   # the horizon, with the site receiver's decoded arcs and per-pass terms where it has them
   # (python/scripts/gnss/guowang/gw_nav_table.py). The code epoch is UTC-tied: the table's clk_s
   # = -theta (python/scripts/gnss/guowang/guowang_1202_db.json) places it, and GPST-UTC (18 s) is
-  # a whole number of 2 ms frames. Model-primary with no detectors, like glo_l3oc. The probes are
+  # a whole number of 2 ms frames. Seeded by the aggregator's gw_1202_search (below), and from the
+  # model where the table knows the clock to half a chip (a site term). The probes are
   # codes no satellite in the library carries (PRNs 1-3), this chain's only signal-free rows.
   # Slots go by elevation, as on the GNSS chains, not by distance from the boresight: the
   # projection needs a lane of every satellite in the sky, and one that passes 20 deg from the
@@ -684,6 +685,37 @@ chains:
         probe-dark: true
         probe-dark-prns: "1,2,3"
         dr-clock-adopt: true
+    # The aggregator's gw_1202_search (KV 12-11), on GuoWang's main lobe over every node's
+    # --search-band tap: it finds a satellite's code phase from its own detection, at any
+    # elevation, instead of waiting for the site's term to bring the table's clock (a library
+    # theta, microseconds) to half a chip. Every library code is in detectors-prns (67 codes, 183
+    # satellites; not the probes), so each is hinted from the horizon (mask-deg 0) with its
+    # table Doppler while its satellite is up, and the detections own the seeds: a locked code is
+    # left to the DLL, never slewed toward a theta nobody measured. A detected satellite takes a
+    # free slot first, whatever its elevation (prn-admit-detected). As on cs_1176, the detections
+    # neither set the clock-frequency bias, vote on the time base nor feed the joint state, and
+    # stay out of the receiver-clock solve (deadreckon.clock_solve_excluded): the clock is the
+    # one dr-clock-adopt takes. acquire-snr: the search's own threshold, 6 on its 10-window
+    # surface (gen_chord_gnss_config.SEARCH_BAND_STAGE), whose pure-noise ceiling is ~3.5-3.9.
+    # The margins: a TLE Doppler is good to ~20 Hz, and the hint adds the Doppler's own change
+    # over a cycle (up to ~420 Hz on a 2 s cycle); the search's GPU grid spans +-4.2 kHz at
+    # 1202 MHz, so the widest window stays inside it.
+        detectors: http://localhost:12050/gw_1202_search
+        detectors-prns: "10,124,133,188,203,266,269,272,288,303,391,556,597,600,613,648,665,703,729,747,779,793,831,857,894,896,906,910,916,928,943,1094,1101,1135,1145,1158,1214,1234,1243,1276,1293,1352,1375,1378,1381,1403,1425,1443,1457,1459,1483,1519,1554,1561,1586,1606,1611,1676,1696,1829,1836,1891,1897,1923,1941,1951,2028"
+        acquire-snr: 6
+        narrow-search: true
+        search-margin-hz: 300
+        search-margin-wide-hz: 2000
+        prn-admit-detected: true
+        freq-bias-adopt: true
+        no-timebase-vote: true
+        joint-no-feed: true
+        seed-phase-transport: true
+    # The site receiver's table seeded from CHORD's locks (KV 12-11): each satellite the fleet
+    # holds present and coherent, its clock (the table record's plus the tracker code residual,
+    # gnss_broker/gwseed.py) in the site's clock-stream schema, every cycle; the site's
+    # gw_nav_table --site-stream reads it (cx40 sa-gw-nav-table) and ignores it 15 s stale.
+        gw-seed-out: /home/kvand/gnss/standalone/run/gw/chord_gw_seed.json
         fleet-trim-url: "http://127.0.0.1:12051/fleet_trim"
         fleet-trim-bandwidth: 2.5
         fleet-trim-readback: 1
