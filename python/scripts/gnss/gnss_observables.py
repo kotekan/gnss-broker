@@ -149,6 +149,30 @@ def sat_identity(v):
     return out
 
 
+def highest_cover(records, key, t_gpst, lat, lon, alt, when):
+    """(record, geometry) of the highest satellite among a shared code's table records that
+    cover t_gpst, or (None, None). Codes are shared, and the satellite up is the one tracked."""
+    best = (None, None)
+    for rec in records or ():
+        if not rec["t0_gpst"] <= t_gpst <= rec["t1_gpst"]:
+            continue
+        try:
+            v = predict_all(
+                {key: [rec]},
+                lat,
+                lon,
+                alt,
+                when,
+                mask_deg=-90.0,
+                max_age=EPH_GEOM_WINDOW_S,
+            ).get(key)
+        except Exception:
+            continue
+        if v is not None and (best[1] is None or v["el"] > best[1]["el"]):
+            best = (rec, v)
+    return best
+
+
 def row_epoch(r, frame0, now):
     """(t_epoch, hop, None) for a row this writer may record, else (None, hop, why).
 
@@ -536,6 +560,26 @@ def main():
                 # cost a full-sky solve per call, two calls per row.
                 _k1 = (args.sys, prn)
                 _eph1 = {_k1: eph[_k1]} if (eph and _k1 in eph) else {}
+                # GuoWang codes are shared: of the satellites on this code at this epoch the
+                # highest is the one tracked. Its nav-decoded record gives the geometry; with
+                # none, its TLE record gives az/el and the satellite's name only (geom_src
+                # "tle": the range is good to kilometres, so it stays out of the residuals).
+                # A nav record can name another satellite on the code, below the horizon
+                # (12-11: code 1941's named DIGUI-114 at -15 deg while DIGUI-38 was at 39).
+                v_tle = None
+                if args.sys == "W" and not epoch_suspect:
+                    _when = datetime.fromtimestamp(t_epoch, tz=timezone.utc)
+                    _tg = gpst_of_utc(_when)
+                    _ll = (args.lat, args.lon, args.alt)
+                    rec_n, v_n = highest_cover(
+                        (eph or {}).get(_k1), _k1, _tg, *_ll, _when
+                    )
+                    rec_t, v_t = highest_cover(eph_tle.get(_k1), _k1, _tg, *_ll, _when)
+                    if v_n is not None and (v_t is None or v_n["el"] >= v_t["el"]):
+                        _eph1 = {_k1: [rec_n]}
+                    else:
+                        _eph1 = {}
+                        v_tle = v_t
                 if eph and not epoch_suspect:
                     try:
                         v = predict_all(
@@ -555,24 +599,6 @@ def main():
                         ).get((args.sys, prn))
                     except Exception:
                         v = None
-                # A GuoWang satellite with no nav-decoded record: its TLE geometry, for az/el and
-                # for which satellite the row is (codes are shared). Its range is good only to
-                # kilometres, so it stays out of the range residuals below and the row says
-                # geom_src "tle".
-                v_tle = None
-                if v is None and not epoch_suspect and eph_tle.get(_k1):
-                    try:
-                        v_tle = predict_all(
-                            {_k1: eph_tle[_k1]},
-                            args.lat,
-                            args.lon,
-                            args.alt,
-                            datetime.fromtimestamp(t_epoch, tz=timezone.utc),
-                            mask_deg=-90.0,
-                            max_age=EPH_GEOM_WINDOW_S,
-                        ).get(_k1)
-                    except Exception:
-                        v_tle = None
                 adr = r.get("adr_cycles")
                 trim = r.get("trim_cycles")
                 # CMC inputs. code_resid = c*dt_rx + I + multipath (range form). Pair it with

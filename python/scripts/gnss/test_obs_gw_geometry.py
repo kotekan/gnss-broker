@@ -14,26 +14,27 @@ from datetime import datetime, timezone
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from gnss_ephemeris import _ecef_of_llh, gpst_of_utc, predict_all  # noqa: E402
-from gnss_observables import sat_identity  # noqa: E402
+from gnss_observables import highest_cover, sat_identity  # noqa: E402
 
 LAT, LON, ALT = 49.32, -119.62, 545.0
 
 
-def overhead_record(t_gpst):
-    """A TLE-table record (sys W) holding a satellite fixed 1000 km above the site."""
+def overhead_record(t_gpst, height=1.0e6, catnum=67522, name="DIGUI-146"):
+    """A TLE-table record (sys W) holding a satellite fixed `height` m above the site (below
+    it when negative)."""
     rx = _ecef_of_llh(LAT, LON, ALT)
     up = (
         math.cos(math.radians(LAT)) * math.cos(math.radians(LON)),
         math.cos(math.radians(LAT)) * math.sin(math.radians(LON)),
         math.sin(math.radians(LAT)),
     )
-    p = [rx[i] + 1.0e6 * up[i] for i in range(3)]
+    p = [rx[i] + height * up[i] for i in range(3)]
     return dict(
         sys="W",
         prn=270,
         health=0,
-        catnum=67522,
-        name="DIGUI-146",
+        catnum=catnum,
+        name=name,
         tle_epoch_gpst=t_gpst - 3600.0,
         toe_gpst=t_gpst,
         t0_gpst=t_gpst - 60.0,
@@ -60,6 +61,22 @@ class TestGwGeometry(unittest.TestCase):
             "tle_epoch_gpst": rec["tle_epoch_gpst"],
         }
         self.assertEqual(sat_identity(v), want)
+
+    def test_the_codes_highest_satellite_wins(self):
+        # Code 1941 on 12-11: a nav record naming a code-mate below the horizon covered the
+        # epoch beside the TLE record of the satellite up. The row must take the one up.
+        t = datetime(2026, 12, 11, 18, 50, tzinfo=timezone.utc)
+        tg = gpst_of_utc(t)
+        down = overhead_record(tg, height=-1.0e6, catnum=66953, name="DIGUI-114")
+        up = overhead_record(tg, catnum=64959, name="DIGUI-38")
+        rec, v = highest_cover([down, up], ("W", 270), tg, LAT, LON, ALT, t)
+        self.assertEqual(rec["catnum"], 64959)
+        self.assertGreater(v["el"], 89.0)
+        # A record that does not cover the epoch is not a candidate.
+        late = dict(up, t0_gpst=tg + 10.0, t1_gpst=tg + 70.0)
+        self.assertEqual(
+            highest_cover([late], ("W", 270), tg, LAT, LON, ALT, t), (None, None)
+        )
 
     def test_brdc_geometry_names_no_satellite(self):
         self.assertEqual(sat_identity({"az": 10.0, "el": 20.0}), {})
