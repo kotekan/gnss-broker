@@ -204,6 +204,19 @@ class TestDetectedAdmission(unittest.TestCase):
         want, unplaced = prnmap.desired_map(cur, el, 1, 0.0, -2.0, rank=rank)
         self.assertEqual((want, unplaced), ([20, 21, 1], [31]))
 
+    def test_a_detection_below_the_horizon_is_noise(self):
+        # 12-11: noise peaks on codes whose only satellite is far below the horizon took
+        # tracker slots; a detection lifts a PRN only from DETECTED_MIN_EL_DEG up.
+        el = {20: 40.0, 31: 0.5, 857: -36.0, 1375: -2.5, 32: -2.0}
+        rank = prnmap.rank_detected(el, {31, 857, 1375, 32})
+        self.assertEqual(rank[857], -36.0)
+        self.assertEqual(rank[1375], -2.5)
+        self.assertEqual(rank[31], 0.5 + prnmap.DETECTED_RANK_BOOST)
+        self.assertEqual(rank[32], -2.0 + prnmap.DETECTED_RANK_BOOST)
+        want, _ = prnmap.desired_map([20, 1, 2], el, 1, 0.0, -2.0, rank=rank)
+        self.assertNotIn(857, want)
+        self.assertNotIn(1375, want)
+
     def test_no_prediction_no_rank(self):
         el = {20: 40.0}
         self.assertIs(prnmap.rank_detected(el, {31}), el)

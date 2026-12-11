@@ -60,6 +60,11 @@ ADMIT_DETECTED_S = 60.0
 # Added to a detected satellite's elevation: above every undetected rank (<= 90) and every
 # admit mask, so it is wanted and placed first, in elevation order among the detected.
 DETECTED_RANK_BOOST = 180.0
+# A detection raises a PRN only while the table puts that code's satellite at or above this
+# elevation (deg). The search reports noise peaks at its low threshold on codes whose only
+# satellite is below the horizon (12-11: GuoWang codes at -25..-49 deg held tracker slots);
+# a real low riser is detected from about 0 deg.
+DETECTED_MIN_EL_DEG = -2.0
 
 
 def detected_recently(ctx, now=None):
@@ -78,8 +83,9 @@ def rank_detected(rank, detected):
     DETECTED_RANK_BOOST. The search found it, so it is up whatever the elevation says: it is
     wanted at any admit mask, keeps its slot while detected, and takes a free slot before any
     undetected satellite (desired_map never takes a slot from a satellite still wanted). A
-    detected PRN with no prediction stays out: there is no model to seed it from."""
-    det = [p for p in detected if p in rank]
+    detected PRN with no prediction stays out: there is no model to seed it from. So does one
+    whose predicted satellite is below DETECTED_MIN_EL_DEG: that detection is noise."""
+    det = [p for p in detected if p in rank and rank[p] >= DETECTED_MIN_EL_DEG]
     if not det:
         return rank
     out = dict(rank)
