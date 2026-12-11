@@ -451,8 +451,9 @@ SLOT_CARRIES = {
     # GLONASS slot 13: the registry has R721 (GLO-M, FDMA only), but the satellite in slot 13
     # flies 3.3-3.5 deg off 721's TLE all day (gx10's decode of its L2OF nav, 12-11), and on
     # 12-11 04:10-05:30Z all five projected nodes saw a 10.23 Mcps BPSK lobe centred
-    # 1202.025 MHz along its broadcast orbit, gone when it set: L3OC.
-    ("R", 13): ("L3OC",),
+    # 1202.025 MHz along its broadcast orbit, gone when it set: L3OC. The site's search
+    # (12-11 23:27Z) found L2OC-p and L3OC on code 13 at its Doppler and range rate.
+    ("R", 13): ("L3OC", "L2OC"),
 }
 
 
