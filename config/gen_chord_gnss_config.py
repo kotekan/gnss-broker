@@ -5414,6 +5414,15 @@ def main():
         "--fleet-lanes",
     )
     ap.add_argument(
+        "--n2-project-lane-model",
+        action="store_true",
+        help="GnssN2Project projects the emitters no chain tracks that the lane relay posts with "
+        'set_lanes ("model": scripts/gnss/site/model_sources.py; lane_relay.py --model), each '
+        "a lane from its modelled track through the instrumental phase table, times a learned "
+        "response where the relay has one (GnssN2Project lane_model). Needs --fleet-lanes and "
+        "--lane-inst-phase",
+    )
+    ap.add_argument(
         "--n2-project-gpu",
         type=str,
         default="",
@@ -6594,6 +6603,14 @@ def main():
                             "with set_lanes)"
                         )
                     _stage["lane_protect"] = True
+                if args.n2_project_lane_model:
+                    if not (args.fleet_lanes and args.lane_inst_phase):
+                        raise SystemExit(
+                            "--n2-project-lane-model needs --fleet-lanes and --lane-inst-phase "
+                            "(the sources arrive with set_lanes; a direction needs the "
+                            "instrumental phase table)"
+                        )
+                    _stage["lane_model"] = True
                 _missing = sorted(
                     set(_stage["tracker_stations"])
                     - set(_st)

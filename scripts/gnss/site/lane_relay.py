@@ -24,7 +24,11 @@
        IC 443, 3C 409 while their apparent flux reaches --protect-cut-jy), each a line of sight
        and its rate, so GnssN2Project's in-channel update leaves them as the carried lanes did.
        [] when none is listed (it clears the node's); omitted when the list cannot be made (the
-       node's ages out after fleet_lane_max_age_s).
+       node's ages out after fleet_lane_max_age_s). With --model FILE, every set_lanes to a GPU
+       whose config has lane_model also carries "model": the emitters of FILE no chain tracks
+       (model_sources.py), those above the horizon whose bands meet its live channels, each a
+       line of sight, its rate and its channels, with a learned response where one is held;
+       [] when none is up, omitted when the list cannot be made.
   show One cycle, printed: per GPU what it serves and what it would receive. Nothing posted.
 
 Reads config/gnss_fleet_chord.yaml (fleet-lane-transfer), config/chord_gnss_node.yaml
@@ -54,6 +58,7 @@ sys.path.insert(0, os.path.join(K, "python", "scripts", "gnss"))
 import gnss_fleet  # noqa: E402
 import fengine_steps  # noqa: E402
 import inst_phase_table  # noqa: E402
+import model_sources  # noqa: E402
 import protect_sources  # noqa: E402
 from gnss_broker import node_api  # noqa: E402
 
@@ -153,6 +158,8 @@ class Gpu:
         self.receiver = bool(stage.get("fleet_lanes", False))
         # lane_protect: its set_lanes carries the protected sources (--protect)
         self.protect = bool(stage.get("lane_protect", False))
+        # lane_model: its set_lanes carries the modelled emitters (--model)
+        self.model = bool(stage.get("lane_model", False))
         live = stage.get("live_freq_ids", []) or []
         self.live = sorted(int(f) for f in live if int(f) % 16 == offset)
         self.base = "http://%s:%d/gnss_n2_project/proj_%d" % (node, PORT, gpu)
@@ -286,6 +293,11 @@ class Relay:
                 else protect_sources.SOURCES
             )
         self.protect, self.protect_why, self.protect_names = None, [], None
+        # --model: the emitters (model_sources.py) and this cycle's "model" field
+        self.msrc = (
+            model_sources.load_sources(a.model) if getattr(a, "model", None) else None
+        )
+        self.model, self.model_names = None, None
         self.pool = concurrent.futures.ThreadPoolExecutor(max(4, 2 * len(self.units)))
         log(
             "lane relay: %d GPU(s), %d source(s), %d receiver(s); transfers %s"
@@ -310,6 +322,18 @@ class Relay:
                     or "(no lane_protect GPU: nothing will carry it)",
                 )
             )
+        if self.msrc is not None:
+            log(
+                "lane relay: modelling %s, to %s"
+                % (
+                    ", ".join(
+                        "%s%s" % (s["name"], " (learned response)" if s["resp"] else "")
+                        for s in self.msrc
+                    ),
+                    ", ".join(u.name for u in self.units if u.receiver and u.model)
+                    or "(no lane_model GPU: nothing will carry it)",
+                )
+            )
         if self.bright:
             log(
                 "lane relay: %.0f dB above the band median also to %s"
@@ -325,7 +349,9 @@ class Relay:
     def get(self, u):
         try:
             return u, http_json(u.base + "/get_lanes", timeout=self.a.timeout)
-        except Exception as e:  # noqa: BLE001 -- a dead node is a row in the status, not a crash
+        except (
+            Exception
+        ) as e:  # noqa: BLE001 -- a dead node is a row in the status, not a crash
             return u, {"error": repr(e)[:100]}
 
     def get_inst(self, u):
@@ -471,7 +497,26 @@ class Relay:
             self.protect_names = names
         return out
 
-    def body_for(self, u, best, inst, bright=(), phase=None, keep=None, protect=None):
+    def make_model(self, t=None):
+        """This cycle's "model" field, or None (left out) when there is no --model or the
+        ephemeris failed."""
+        if getattr(self, "msrc", None) is None:
+            return None
+        t = time.time() if t is None else t
+        try:
+            out = model_sources.listing(t, self.msrc)
+        except Exception as e:  # noqa: BLE001 -- never let the list stop the lanes
+            self.rl("model", "model: %s: %s" % (type(e).__name__, e), ERR_EVERY_S)
+            return None
+        names = sorted(set(m["name"] for m in out))
+        if names != self.model_names:
+            log("model: %s" % (", ".join(names) or "none up"))
+            self.model_names = names
+        return out
+
+    def body_for(
+        self, u, best, inst, bright=(), phase=None, keep=None, protect=None, model=None
+    ):
         lanes = []
         for (tag, prn), (L, src) in sorted(best.items()):
             fids = []
@@ -507,6 +552,8 @@ class Relay:
             body["inst_phase"] = phase
         if protect is not None and u.protect:
             body["protect"] = protect
+        if model is not None and u.model:
+            body["model"] = [m for m in model if u.wants(m["fids"])]
         return body
 
     def cycle(self, post=True):
@@ -538,6 +585,7 @@ class Relay:
                         ERR_EVERY_S,
                     )
         self.protect = self.make_protect()
+        self.model = self.make_model()
         rx_status = {}
         if post:
             keep = self.nearest(best)
@@ -545,7 +593,14 @@ class Relay:
                 (
                     u,
                     self.body_for(
-                        u, best, inst, bright, self.phase_due(u), keep, self.protect
+                        u,
+                        best,
+                        inst,
+                        bright,
+                        self.phase_due(u),
+                        keep,
+                        self.protect,
+                        self.model,
                     ),
                 )
                 for u in self.units
@@ -585,20 +640,29 @@ class Relay:
             ],
             "receivers": rx_status,
             "inst": {"instances": self.inst_n, "sent": inst is not None},
-            "inst_phase": None
-            if self.phase is None
-            else {
-                "made_frame0": self.phase.get("made_frame0"),
-                "knots": len(self.phase.get("fids", [])),
-                "why_none": self.phase_why,
-            },
-            "protect": None
-            if getattr(self, "psrc", None) is None
-            else {
-                # None: not made (left out); []: nothing listed (cleared)
-                "sent": self.protect and [p["name"] for p in self.protect],
-                "sources": self.protect_why,
-            },
+            "inst_phase": (
+                None
+                if self.phase is None
+                else {
+                    "made_frame0": self.phase.get("made_frame0"),
+                    "knots": len(self.phase.get("fids", [])),
+                    "why_none": self.phase_why,
+                }
+            ),
+            "protect": (
+                None
+                if getattr(self, "psrc", None) is None
+                else {
+                    # None: not made (left out); []: nothing listed (cleared)
+                    "sent": self.protect and [p["name"] for p in self.protect],
+                    "sources": self.protect_why,
+                }
+            ),
+            "model": (
+                None
+                if getattr(self, "msrc", None) is None
+                else sorted(set(m["name"] for m in self.model or []))
+            ),
         }
         return status
 
@@ -725,6 +789,11 @@ def main():
         "--protect-sources",
         default="",
         help="JSON source list in protect_sources.SOURCES's form (default the built-in five)",
+    )
+    ap.add_argument(
+        "--model",
+        default="",
+        help="JSON list of emitters no chain tracks (model_sources.py), posted to lane_model GPUs",
     )
     ap.add_argument("--status", help="directory for current.json")
     ap.add_argument("--once", action="store_true", help="run: one cycle")
