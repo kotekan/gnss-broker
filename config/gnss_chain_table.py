@@ -30,7 +30,7 @@ STACK_TARGET = os.path.join(
 ChainRow = collections.namedtuple(
     "ChainRow",
     "id key descriptor prns primary dll_spacing_chips record_cp_mod_chips telem_rows "
-    "proj_sys shared_ref_band psi_synth cover_margin_mhz",
+    "proj_sys shared_ref_band psi_synth cover_margin_mhz adr_full_cycle",
 )
 #: Row keys in the manifest, and their defaults (None: required).
 KEYS = {
@@ -49,8 +49,12 @@ KEYS = {
     # channels are chosen: a strong narrow signal whose sidelobes reach the channels around it
     # (GuoWang 1202, 2.046 Mcps) gets its own lanes there, measured, not carried.
     "cover-margin-mhz": 0.0,
+    # The combiner's ADR from the plain consecutive-record product (whole-cycle ambiguity), not
+    # its square (half-cycle). Only for a pilot whose replica carries its overlay
+    # (GnssCoherentCombiner adr_full_cycle).
+    "adr-full-cycle": False,
 }
-OPTIONAL = ("primary", "record-cp-mod-chips", "psi-synth", "cover-margin-mhz")
+OPTIONAL = ("primary", "record-cp-mod-chips", "psi-synth", "cover-margin-mhz", "adr-full-cycle")
 PROJ_SYS = ("G", "E", "C", "R")
 #: The dll-spacing-chips that asks for the spacing derived from the fleet's channels of the
 #: chain (gnss_fleet.Fleet.dll_spacing), as `fleet` asks for derived endpoints in the chains
@@ -99,6 +103,7 @@ def rows(man):
                 shared_ref_band=v["shared-ref-band"],
                 psi_synth=v["psi-synth"],
                 cover_margin_mhz=v["cover-margin-mhz"],
+                adr_full_cycle=v["adr-full-cycle"],
             )
         )
     return out
@@ -180,6 +185,8 @@ def validate(table, descriptors=None):
             bad.append("%s: shared-ref-band must be a band name" % at)
         if not isinstance(r.psi_synth, bool):
             bad.append("%s: psi-synth must be true or false" % at)
+        if not isinstance(r.adr_full_cycle, bool):
+            bad.append("%s: adr-full-cycle must be true or false" % at)
         if not (_num(r.cover_margin_mhz) and 0.0 <= r.cover_margin_mhz <= 30.0):
             bad.append("%s: cover-margin-mhz must be a number of MHz in [0, 30]" % at)
     return bad

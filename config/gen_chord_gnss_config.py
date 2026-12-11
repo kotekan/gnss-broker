@@ -2380,6 +2380,9 @@ def build_n2dual_branch(cfg, node, gpu, chan_idx, freq_ids, args, spds, chain=No
             # polled and gathered feeds integrate the same length; check_telem_windows holds it
             # to FLEET_TRIM_TAPS_WINDOWS.
             "record_export": FLEET_TRIM_TAPS_WINDOWS * TELEM_RECORDS_PER_FRAME,
+            # Whole-cycle ADR on a pilot whose replica carries its overlay (the row's
+            # adr-full-cycle); every other chain keeps the half-cycle one.
+            **({"adr_full_cycle": True} if row.adr_full_cycle is True else {}),
             "cpu_affinity": [V["cores"]["combine"]],
         },
     }
