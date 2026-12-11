@@ -1202,10 +1202,10 @@ nodes:
     # cx19 is the N2-projection control again (KV 2026-12-10): without GnssN2Project, recv1's files
     # keep the satellites at full power on cx19's channels beside the projected nodes' (same sky, same
     # time). "off" is quoted: a bare `off` is YAML false, which flags_from() omits, and cx19 would
-    # inherit common's `live`. The fleet's split: cx19 no projection; cx44, cx27, cx47 the old fixed
-    # lane transfers; cx43, cx42, cx51, cx52 the fleet lane plan.
+    # inherit common's `live`. The fleet's split: cx19 no projection; every other node the fleet
+    # lane plan (KV 12-11: cx27, cx44 and cx47 moved off the old fixed lane transfers).
     cx19: {n2-project: "off"}
-    cx27: {}
+    cx27: {fleet-lane-plan: true}
     cx42: {fleet-lane-plan: true}
     # rows-capture: a REST-armed gate on GPU 0's shared tiles and control-block arrays (every
     # chain's antenna x replica correlations per 10.49 ms record) for the multipath fringe-rate
@@ -1218,8 +1218,10 @@ nodes:
     # common since the fleet cycle of the 12-04/05 night.
     # cx43 ran the native deflation on three workers first (12-04 21:12Z, cores fixed 22:06Z); now common.
     # Lane plan step 2 (KV 12-08): cx43 projects its carried channels from the gather's plan.
-    cx43: {rows-capture: "0", lane-dump-period-s: 0.04, fleet-lane-plan: true}
-    cx44: {}
+    # Model lanes canary (KV 12-11): cx43 adds lanes for modelled emitters the relay posts (SVN 49
+    # on L2 first; its learned response table is from cx43).
+    cx43: {rows-capture: "0", lane-dump-period-s: 0.04, fleet-lane-plan: true, n2-project-lane-model: true}
+    cx44: {fleet-lane-plan: true}
     # #190 canary, second attempt (the first, 10-20 12:16-12:27Z, relaunched every ~3 min: the
     # assembler slot was already at ~99% on the fleet binary at 96 elements, the elem
     # projection's n^2 work; the lane EMA tipped it): the assemblers spread over six slots,
@@ -1235,5 +1237,5 @@ nodes:
     # production for the purpose (choco maintenance mode). To give either back: `role: off`,
     # regenerate, restart, and choco maintenance mode off. cx47 given back 2026-10-30 (baseband work),
     # back in the fleet 2026-11-02 (all eight nodes).
-    cx47: {}
+    cx47: {fleet-lane-plan: true}
     cx52: {fleet-lane-plan: true}
