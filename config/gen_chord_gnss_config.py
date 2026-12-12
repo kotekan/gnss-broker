@@ -2871,6 +2871,8 @@ NAV_SYMBOL_CHIPS = {
     "GLO_L2OF_MC": {"nav_frame_chips": 511, "nav_symbol_chips": 5110},
     "GLO_L1OF_MC": {"nav_frame_chips": 511, "nav_symbol_chips": 5110},
     "BDS_B3I_NH": {"nav_frame_chips": 10230, "nav_symbol_chips": 204600},
+    # SBAS L5: the broker counts 1 ms periods (10230 chips); a symbol is the 2 ms pair-tiled code.
+    "SBAS_L5_I_MC": {"nav_frame_chips": 10230, "nav_symbol_chips": 20460},
 }
 
 # The keys a chain's injector keeps in its row of a hosted cudaGnssInject (--inject-host): those
