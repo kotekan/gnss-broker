@@ -2360,6 +2360,8 @@ def test_manual_mask_reaches_the_node_config():
             "0.3",
             "--elem-dir-coh-min",
             "0.08",
+            "--elem-dir-response",
+            "gw_1202:0.5:1:0.08",
             "--elem-sum-shared",
             "--elem-shared-ref",
             ref,
@@ -2384,11 +2386,22 @@ def test_manual_mask_reaches_the_node_config():
         ]
         with stubbed(_HY):
             exc, out, err = run_main(argv)
+            # --elem-dir-response: a chain not in the table, and a read-ahead without the fit
+            i = argv.index("--elem-dir-response") + 1
+            bad = [
+                run_main(argv[:i] + [v] + argv[i + 1 :])[0]
+                for v in ("no_such:0.2", "gw_1202:0.2:0:0.1", "gw_1202:0:1", "gw_1202")
+            ]
     finally:
         shutil.rmtree(d)
     check(exc is None, "the node config generates (%s)" % exc)
     if exc is not None:
         return
+    check(
+        all(b and "--elem-dir-response" in b for b in bad),
+        "--elem-dir-response refuses an unknown chain, a read-ahead without the line fit, "
+        "a zero time and a bare key (%s)" % bad,
+    )
     cfg = yaml.safe_load(out)
     out_set = {5, 69} | _HY
     st = cfg["gnss_n2_project"]["proj_0"]["stations"]
@@ -2437,6 +2450,14 @@ def test_manual_mask_reaches_the_node_config():
         proj.get("eigen_channels") == "list"
         and proj.get("eigen_freq_ids") == list(range(5971, 5981)) + [6000],
         "--n2-project-eigen-channels ranges: the stage gets the list",
+    )
+    gwa = cfg["gnss0_gw_1202_n2assemble"]
+    check(
+        (gwa.get("elem_dir_tau_s"), gwa.get("elem_dir_fit"), gwa.get("elem_dir_lead_s"))
+        == (0.5, 1, 0.08)
+        and not any(k in asm for k in ("elem_dir_tau_s", "elem_dir_fit", "elem_dir_lead_s")),
+        "--elem-dir-response gw_1202:0.5:1:0.08: GuoWang's assembler fits a line over 0.5 s "
+        "and reads it 0.08 s ahead; gps_l5's keeps the stage's average (no keys)",
     )
     check(
         asm.get("elem_dir_publish") == "all"
