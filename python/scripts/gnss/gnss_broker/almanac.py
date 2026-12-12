@@ -12,6 +12,7 @@ a stale bias must widen the search rather than narrow it.
 @author Keith Vanderlinde
 """
 
+import math
 import statistics
 
 from gnss_broker import node_api
@@ -28,9 +29,15 @@ from gnss_broker.detectors import PRESENT
 # formation cone), a GuoWang (LEO) satellite under a minute. While one is within
 # _LEO_NEAR_DEG of boresight (the GuoWang table's transit radius) the post goes every
 # _LEO_POST_S, every cycle at the 2 s interval, so its "_bore" arms the freezes on time.
+# A chain with a satellite crossing the sky faster than _FAST_DEG_S (a LEO chain: GuoWang,
+# CentiSpace, 0.1-0.7 deg/s; a GNSS satellite stays under 0.01) posts every cycle too: the
+# assemblers follow each post's straight line in az and el, which a LEO track leaves within
+# seconds, so at 30 s the array's beam is off the satellite late in every cycle (gw_1202
+# 12-12: 3-4 dB median, 14 dB at the tenth percentile, 25-30 s after a post).
 _POST_S = 30.0
 _LEO_POST_S = 1.5
 _LEO_NEAR_DEG = 10.0
+_FAST_DEG_S = 0.05
 # How often an FDMA chain's missing carrier offsets are looked for (_refresh_fdma), s
 FDMA_REFRESH_S = 60.0
 # The PRNs a GPS, Galileo, BeiDou or GLONASS chain may warm-search (searchhint._warm_hints): each
@@ -284,7 +291,15 @@ def stage_almanac_predict(ctx):
             # An assembler without steering acknowledges the post and drops it. TLE rows carry
             # no azimuth, so nothing is posted rather than every satellite at due north.
             _leo = nearest_boresight(getattr(ctx, "transit_pd", None), sys="W")
-            _every = _LEO_POST_S if _leo and _leo[0] < _LEO_NEAR_DEG else _POST_S
+            _fast = any(
+                len(_v) > 8
+                and _v[2] > 0.0
+                and math.hypot(_v[6] * math.cos(math.radians(_v[2])), _v[7]) > _FAST_DEG_S
+                for _v in ctx.pred.values()
+            )
+            _every = (
+                _LEO_POST_S if _fast or (_leo and _leo[0] < _LEO_NEAR_DEG) else _POST_S
+            )
             if (
                 _has_az
                 and getattr(ctx.args, "post_sat_geometry", 0)

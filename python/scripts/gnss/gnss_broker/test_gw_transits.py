@@ -212,6 +212,15 @@ class TestPostCadence(_Case):
         self.assertEqual(self._times(sky_), list(self.CYCLES))
         self.assertEqual(self._times(_row("W", 11.0)), [1000, 1030, 1060])
 
+    def test_a_chain_with_a_fast_satellite_posts_every_cycle(self):
+        """A LEO chain's own satellite, anywhere on the sky: the assemblers' straight-line
+        track is good for seconds, not 30 s."""
+        fast = _posts([(t, {}) for t in self.CYCLES], az_rate=0.3, el_rate=0.1)
+        self.assertEqual([t for t, _ in fast], list(self.CYCLES))
+        # az rate counts as sky rate: 0.06 deg/s of azimuth at el 45 is 0.042 on the sky
+        slow = _posts([(t, {}) for t in self.CYCLES], az_rate=0.06, el_rate=0.0)
+        self.assertEqual([t for t, _ in slow], [1000, 1030, 1060])
+
     def test_a_guowang_pass_arms_the_freeze_within_a_cycle(self):
         """Across the boresight at 0.34 deg/s (1100 km): the first "_bore" inside the 6 deg
         freeze cone is posted within one cycle of the entry, where the 30 s cadence alone
@@ -225,9 +234,9 @@ class TestPostCadence(_Case):
         self.assertEqual([t for t, b in posts if b["_bore"][0] > 10.0], [1000])
 
 
-def _posts(cycles):
+def _posts(cycles, az_rate=0.01, el_rate=-0.02):
     """[(t0, body)]: what stage_almanac_predict posts to the assemblers over `cycles`, one
-    (t0, transit sky) per cycle."""
+    (t0, transit sky) per cycle. The chain's one satellite is at el 45 with these rates, deg/s."""
     posts = []
     ctx = types.SimpleNamespace(
         args=types.SimpleNamespace(
@@ -260,7 +269,7 @@ def _posts(cycles):
         t0=None,
         utc0_sample0=0.0,
     )
-    row = (-1200.0, 0.4, 45.0, 2.1e7, 1e-5, 120.0, 0.01, -0.02, 1.7e9)
+    row = (-1200.0, 0.4, 45.0, 2.1e7, 1e-5, 120.0, az_rate, el_rate, 1.7e9)
     saved = (almanac.brdc_predict, almanac._post, almanac._log_rl, almanac.timebase)
     almanac.brdc_predict = lambda *a: {5: row}
     almanac._post = lambda url, body, timeout=5.0: posts.append((ctx.t0, body))
