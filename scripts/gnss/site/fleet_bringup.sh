@@ -121,7 +121,13 @@ quiet_start() {  # epoch s of the first quiet window >= 5 min starting after $1
 t_min=$(( t_agg + 600 )); [ "$(now)" -gt $t_min ] && t_min=$(now)
 qs=$(quiet_start "$t_min")
 if [ -n "$qs" ]; then
-    tq=$(date -u -d "$(date -u -d @"$t_min" +%F) $qs" +%s); [ "$tq" -lt "$t_min" ] && tq=$(( tq + 86400 ))
+    # transit_windows.py starts its list at the minute of $t_min, so a window open at $t_min reads
+    # as having begun up to a minute before it: restart now. Only an earlier clock time by hours is
+    # tomorrow's (past midnight). (12-12: the restart was moved a day ahead by 4 s.)
+    tq=$(date -u -d "$(date -u -d @"$t_min" +%F) $qs" +%s)
+    if [ "$tq" -lt "$t_min" ]; then
+        if [ $(( t_min - tq )) -lt 3600 ]; then tq=$t_min; else tq=$(( tq + 86400 )); fi
+    fi
 else tq=$t_min; fi
 say "broker restart at $(date -u -d @"$tq" +%T)"
 until [ "$(now)" -ge "$tq" ]; do sleep 5; done
