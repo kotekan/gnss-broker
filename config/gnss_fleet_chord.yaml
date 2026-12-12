@@ -83,19 +83,9 @@ aggregator:
         #                      with k >= -3, as glo_l2of's row gives k; the four on k = -7 and -4
         #                      are below Nyquist and not in it. No chain reads it yet: it scans
         #                      only the slots something hints (fixtures/glo_l1).
-        #   GW_1202:PRNS       gw_1202_search (KV 12-11), GuoWang's main lobe (1202.025 +-2.05 MHz),
-        #                      on each node GPU's search port + 300: every code of the satellite
-        #                      library (PRN = G2' phase + 1; 67 codes for 183 satellites, codes
-        #                      shared; builds/gwcensus/gw_codes_for_chord_search_20261211.txt), so
-        #                      a satellite is found as it rises, at any elevation, from its one
-        #                      detection rather than once the site's term reaches the table.
-        #                      gw_1202 hints the codes up (detectors-prns) with the table's
-        #                      Doppler. The site's search settings (the generator's
-        #                      SEARCH_BAND_STAGE). Not the dark probes, PRNs 1-3.
         aggregator-band-search:
             - "BDS_B3I:58"
             - "GLO_L1OF:1@1,5@1,3@5,7@5,4@6,8@6,9@-2,13@-2,11@0,15@0,12@-1,16@-1,17@4,21@4,18@-3,22@-3,19@3,23@3,20@2,24@2"
-            - "GW_1202:10,124,133,188,203,266,269,272,288,303,391,556,597,600,613,648,665,703,729,747,779,793,831,857,894,896,906,910,916,928,943,1094,1101,1135,1145,1158,1214,1234,1243,1276,1293,1352,1375,1378,1381,1403,1425,1443,1457,1459,1483,1519,1554,1561,1586,1606,1611,1676,1696,1829,1836,1891,1897,1923,1941,1951,2028"
         # B2a's 100-chip pilot secondary is per PRN, so the search measures each detection's
         # alignment (nh_sync): C58's clock is known only to ~1 ms, which cannot pick the period.
         # B3I's NH20 is the shared D1 one, which nh_sync refuses (no per-PRN code: the 14:51Z
@@ -115,12 +105,9 @@ common:
     # the aggregator's bds_b3i_search (aggregator-band-search). One more consumer of
     # host_voltage_buffer; like the primary tap it drops rather than blocks. Canary one node first.
     # GLO_L1OF: the channels GLONASS L1OF folds onto (~4 per node), for glo_l1of_search.
-    # GW_1202: GuoWang's main lobe (+-2.046 MHz and 40 kHz of LEO Doppler; not the sidelobes the
-    # chain's own taps cover), for gw_1202_search.
     search-band:
         - BDS_B3I
         - GLO_L1OF
-        - GW_1202
     # GnssN2Project's channel loop on two cpus per GPU, a hyperthread pair (#225): proj_0 15+47, proj_1 19+51,
     # num_workers 2. The single-thread stage ran at 87-95% of its core and its stalls tripped the capture
     # (11-25 "stream is out of step"). Needs a binary with 14face496. The pair is a whole physical core
@@ -145,7 +132,9 @@ common:
     # GLO_L2OF_MC, GLO_L1OF_MC: the standalone's GLONASS L2OF symbols (NSYM sig 8, 10 ms, decided against
     # the meander-tiled code: each data bit twice, the time mark as chip x meander), one stream for both
     # FDMA C/A chains, which carry one message; 10 ms symbols need the Phi path (psi-synth false).
-    nav-symbols: "BDS_B2B_I,BDS_B3I_NH,GLO_L2P,QZSS_L6D,QZSS_L6E,GLO_L2OF_MC,GLO_L1OF_MC"
+    # GW_1202: the standalone's GuoWang ranging symbols (NSYM sig 9, 4 ms, resolved; KV 12-12), which
+    # the relay posts as 2 ms frames, one per code period (the psi path); gw_1202 posts dr-nav-symbols.
+    nav-symbols: "BDS_B2B_I,BDS_B3I_NH,GLO_L2P,QZSS_L6D,QZSS_L6E,GLO_L2OF_MC,GLO_L1OF_MC,GW_1202"
     # Every GPU's voltage copy holds each frame until it is 0.5 s old, so those symbols (~0.2-0.4 s
     # old at the relay) arrive first; host buffers +12 frames (~13.6 GB/node). Every node at once:
     # the fleet trim waits one window for a late node. Restart the broker after the cycle.
@@ -882,8 +871,8 @@ chains:
     # for each: of the satellites with a known code 13 are above the horizon here at once in the
     # median and 23 at most (24 h sweep 2026-12-09, 270 catalogued), so the chain holds nearly
     # every one down to the horizon. The broker arms them from the table (no BRDC) by elevation,
-    # a satellite the aggregator's gw_1202_search has detected first (search-band GW_1202 above);
-    # the boot list is library codes. PRNs 1-3 are codes no satellite in the library carries:
+    # seeding from the site's terms from its first lock (KV 12-12: no CHORD search); the boot list
+    # is library codes. PRNs 1-3 are codes no satellite in the library carries:
     # the chain's dark noise probes.
     - id: 11
       key: gw_1202

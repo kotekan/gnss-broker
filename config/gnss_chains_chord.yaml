@@ -685,6 +685,9 @@ chains:
         probe-dark: true
         probe-dark-prns: "1,2,3"
         dr-clock-adopt: true
+    # The standalone's streamed ranging signs wipe each 2 ms frame (KV 12-12; nav-symbols GW_1202 in the
+    # fleet manifest): seeds carry the frame index from the GPS epoch, and the page path steps aside.
+        dr-nav-symbols: true
     # The site receiver's table seeded from CHORD's locks (KV 12-11): each satellite the fleet
     # holds present and coherent, its clock (the table record's plus the tracker code residual,
     # gnss_broker/gwseed.py) in the site's clock-stream schema, every cycle; the site's
