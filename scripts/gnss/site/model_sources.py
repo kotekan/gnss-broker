@@ -37,18 +37,23 @@ in-channel measurement, which takes the two halves as separate pointers. Without
 younger than GROUP_STATUS_MAX_AGE_S the group lists nothing. "nodes" keeps the group's entries
 to those nodes (lane_relay.py), for a canary.
 
-A group with "gate": {"on_sigma", "off_sigma", "window_s", "min_n", "decoy_dlm"} (each
-optional) projects a satellite only once the fleet sees it transmitting in the group's bands.
-Its entries are named "<group>/<satellite>", each with a decoy "<group>/<satellite>/decoy" that
-is never projected: the same track moved by decoy_dlm in both direction cosines towards the
-zenith. The array's first grating lobes are 0.038 and 0.028 away in direction cosine (6.3 and
-8.5 m spacings at 1.25 GHz), so 0.012 puts the decoy 0.017 from the satellite and at least
-0.020 from each lobe, five or more of the array's 0.0032 resolution: it sees the same sky but
-neither the satellite nor its aliases. The nodes with lane_model_measure_every measure both
-(GnssN2Project: the sum of z^2 outside the basis' other lanes, ~1 per measurement on noise) and
-lane_relay.py feeds the fleet's sums to gate_update. Over the last window_s, score = (mean z^2
-on the track - on the decoy) / its noise rms, the decoy's mean as the noise level; a satellite
-is projected from score >= on_sigma until it falls below off_sigma, and starts unprojected.
+A group with "gate" ({"on_ratio", "off_ratio", "window_s", "min_reads", "min_n", "dwell_s",
+"decide", "decoy_dlm"}, each optional) projects a satellite only once the fleet sees it
+transmitting in the group's bands. Its entries are named "<group>/<satellite>", each with a decoy
+"<group>/<satellite>/decoy" that is never projected: the same track moved by decoy_dlm in both
+direction cosines towards the zenith. The array's first grating lobes are 0.038 and 0.028 away
+in direction cosine (6.3 and 8.5 m spacings at 1.25 GHz), so 0.012 puts the decoy 0.017 from
+the satellite and at least 0.020 from each lobe, five or more of the array's 0.0032
+resolution: it sees the same sky but neither the satellite nor its aliases. The nodes with
+lane_model_measure_every measure both (GnssN2Project: the sum of z^2 outside the basis' other
+lanes) and lane_relay.py feeds the fleet's sums, one read per cycle, to gate_update. A read's
+ratio is the track's mean z^2 over its decoy's, when each has min_n measurements. In daylight a
+decoy reads 15-100 with spikes to thousands and a track swings tenfold within seconds
+(cx43 12-12 20:51Z), so a thermal error model does not hold and the decision rests on the
+median of the window's ratios: with min_reads of them in the last window_s, a satellite is
+projected from a median of on_ratio until it falls to off_ratio, at most once per dwell_s. It
+starts unprojected. With "decide": false every listed satellite is projected and the decisions
+are only kept and logged, for a passive first look.
 """
 import argparse
 import glob
@@ -80,10 +85,13 @@ GROUP_STATUS_S = 2.0  # the broker's lock list is read this often (its cycle),
 GROUP_STATUS_MAX_AGE_S = 6.0  # and not used when older than this
 GROUP_STATUS_TIMEOUT_S = 0.3
 GATE_DEFAULTS = {
-    "on_sigma": 6.0,  # projected from this score,
-    "off_sigma": 2.0,  # until it falls below this
-    "window_s": 10.0,  # the sums of the last this many seconds
-    "min_n": 200,  # measurements of each, track and decoy, before a decision
+    "on_ratio": 5.0,  # projected from this median ratio of track to decoy,
+    "off_ratio": 2.0,  # until it falls to this
+    "window_s": 30.0,  # over the reads of the last this many seconds
+    "min_reads": 20,  # with at least this many,
+    "min_n": 4,  # each of at least this many measurements on track and decoy
+    "dwell_s": 30.0,  # and at most one change per this many seconds
+    "decide": True,  # false: project every listed satellite, keep the decisions only
     "decoy_dlm": 0.012,  # the decoy's offset in each direction cosine
 }
 
@@ -199,9 +207,12 @@ class Group:
         self.gate = None
         if spec.get("gate") is not None:
             self.gate = dict(GATE_DEFAULTS, **spec["gate"])
-        self.on = {}  # gated: satellite -> projected
-        self.hist = {}  # gated: satellite -> [(t, n, z2, n_decoy, z2_decoy)]
-        self.score = {}  # gated: satellite -> (score, n, n_decoy) at the last update
+        self.on = {}  # gated: satellite -> the decision (projected when "decide")
+        self.hist = {}  # gated: satellite -> [(t, ratio of the read)]
+        self.since = {}  # gated: satellite -> time of its last change
+        self.score = (
+            {}
+        )  # gated: satellite -> (median ratio or None, reads) at the last update
         self.el_min = float(spec.get("el_min_deg", 0.0))
         self.el_max = float(spec.get("el_max_deg", 90.0))
         self.margin = float(spec.get("mask_margin_deg", 1.0))
@@ -313,7 +324,7 @@ class Group:
                 out.append(item)
                 continue
             item["name"] = "%s/%s" % (self.name, nm)
-            item["apply"] = self.on.setdefault(nm, False)
+            item["apply"] = self.on.setdefault(nm, False) or not self.gate["decide"]
             out.append(item)
             dl, dl1 = (decoy_los(x, self.gate["decoy_dlm"]) for x in (los, los1))
             out.append(
@@ -330,8 +341,9 @@ class Group:
 
     def gate_update(self, stats, t):
         """One relay cycle's fleet sums, {entry name: (n, sum of z^2)}: each listed
-        satellite's window, score and projected state. A satellite with nothing in its window
-        is forgotten."""
+        satellite's read, window, median ratio and decision. A satellite with no read for
+        window_s is forgotten. Returns the changes, [(name, on, median ratio, reads)].
+        """
         if self.gate is None:
             return []
         g, changed = self.gate, []
@@ -340,24 +352,24 @@ class Group:
             n, z2 = stats.get(key, (0, 0.0))
             nd, zd = stats.get(key + "/decoy", (0, 0.0))
             h = self.hist.setdefault(nm, [])
-            if n > 0 or nd > 0:
-                h.append((t, n, z2, nd, zd))
+            if n >= g["min_n"] and nd >= g["min_n"] and zd > 0.0:
+                h.append((t, (z2 / n) / (zd / nd)))
             h[:] = [x for x in h if x[0] > t - g["window_s"]]
-            if not h:
-                del self.hist[nm], self.on[nm]
-                self.score.pop(nm, None)
+            self.since.setdefault(nm, t)
+            if not h and t - self.since[nm] >= g["window_s"]:
+                for d in (self.hist, self.on, self.score, self.since):
+                    d.pop(nm, None)
                 continue
-            sn, sz, sdn, sdz = (sum(x[i] for x in h) for i in range(1, 5))
-            if sn < g["min_n"] or sdn < g["min_n"] or not sdz > 0.0:
-                self.score[nm] = (None, sn, sdn)
+            if len(h) < g["min_reads"]:
+                self.score[nm] = (None, len(h))
                 continue
-            mu = sdz / sdn
-            score = (sz / sn - mu) / (mu * math.sqrt(1.0 / sn + 1.0 / sdn))
-            self.score[nm] = (score, sn, sdn)
+            med = float(np.median([x[1] for x in h]))
+            self.score[nm] = (med, len(h))
             was = self.on[nm]
-            self.on[nm] = score >= g["on_sigma"] or (was and score >= g["off_sigma"])
-            if self.on[nm] != was:
-                changed.append((key, self.on[nm], score, sn))
+            now = med >= g["on_ratio"] or (was and med > g["off_ratio"])
+            if now != was and t - self.since[nm] >= g["dwell_s"]:
+                self.on[nm], self.since[nm] = now, t
+                changed.append((key, now, med, len(h)))
         return changed
 
 

@@ -588,10 +588,17 @@ class Relay:
         for s in getattr(self, "msrc", None) or []:
             if "grp" not in s or s["grp"].gate is None:
                 continue
-            for key, on, score, n in s["grp"].gate_update(self.model_stats, t):
+            decide = s["grp"].gate["decide"]
+            for key, on, med, reads in s["grp"].gate_update(self.model_stats, t):
                 log(
-                    "gate: %s %s (score %.1f over %d measurements)"
-                    % (key, "projected" if on else "not projected", score, n)
+                    "gate: %s %s%s (median track/decoy %.2f over %d reads)"
+                    % (
+                        key,
+                        "on" if on else "off",
+                        "" if decide else " (not deciding: projected anyway)",
+                        med,
+                        reads,
+                    )
                 )
 
     def gate_status(self):
@@ -601,12 +608,12 @@ class Relay:
                 continue
             g = s["grp"]
             for nm, on in sorted(g.on.items()):
-                sc, n, nd = g.score.get(nm, (None, 0, 0))
+                med, reads = g.score.get(nm, (None, 0))
                 out["%s/%s" % (g.name, nm)] = {
                     "on": on,
-                    "score": None if sc is None else round(sc, 2),
-                    "n": n,
-                    "n_decoy": nd,
+                    "projected": on or not g.gate["decide"],
+                    "ratio": None if med is None else round(med, 2),
+                    "reads": reads,
                 }
         return out
 

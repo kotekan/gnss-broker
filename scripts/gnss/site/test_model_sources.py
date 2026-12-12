@@ -161,16 +161,17 @@ def test_group():
 
 
 def test_gate():
-    """A gated group lists each satellite and a decoy, unprojected until the fleet's
-    measurements put the track above its decoy by on_sigma; it stays projected down to
-    off_sigma, and a satellite with nothing measured for window_s is forgotten."""
+    """A gated group lists each satellite and a decoy, unprojected until the median of the
+    window's track/decoy ratios reaches on_ratio; a few decoy spikes do not move it; it goes
+    off at off_ratio, at most once per dwell_s; "decide": false projects every satellite.
+    """
     los = {"A": unit(90.0, 30.0), "B": unit(250.0, 50.0)}
     sats = [("A", 100, "A"), ("B", 200, "B")]
     saved = MS.enu
     MS.enu = lambda sat, t: np.array([los[sat]] * len(t))
     try:
-        g = MS.Group({"gate": {"min_n": 50}}, sats=sats, name="gw1268")
-        g.set_locked(set(), 0.0)
+        gate = {"min_reads": 5, "window_s": 10.0, "dwell_s": 0.0}
+        g = MS.Group({"gate": gate}, sats=sats, name="gw1268")
         fids = [(6443, 6546)]
         t0 = 1.0
         g.set_locked(set(), t0)
@@ -196,51 +197,92 @@ def test_gate():
         )
 
         def st(
-            a, b
-        ):  # mean z^2 on A's track and B's, 100 measurements each, decoys at 1
+            ra, rb, decoy=30.0, n=50
+        ):  # one read: track means ra x and rb x the decoy's
             return {
-                "gw1268/A": (100, 100.0 * a),
-                "gw1268/A/decoy": (100, 100.0),
-                "gw1268/B": (100, 100.0 * b),
-                "gw1268/B/decoy": (100, 100.0),
+                "gw1268/A": (n, n * decoy * ra),
+                "gw1268/A/decoy": (n, n * decoy),
+                "gw1268/B": (n, n * decoy * rb),
+                "gw1268/B/decoy": (n, n * decoy),
             }
 
-        changed = g.gate_update(st(2.0, 1.0), t0 + 1.0)
+        t = t0
+        for k in range(4):
+            t += 1.0
+            g.gate_update(st(10.0, 1.0), t)
+        check(
+            not g.on["A"] and g.score["A"] == (None, 4),
+            "fewer than min_reads reads: no decision",
+        )
+        t += 1.0
+        changed = g.gate_update(st(10.0, 1.0), t)
         check(
             [(k, on) for k, on, _, _ in changed] == [("gw1268/A", True)]
-            and abs(g.score["A"][0] - 1.0 / np.sqrt(0.02)) < 1e-9,
-            "A at 2x its decoy (score %.2f) is projected, B at 1x is not"
-            % g.score["A"][0],
+            and abs(g.score["A"][0] - 10.0) < 1e-9
+            and not g.on["B"],
+            "median ratio 10 >= on_ratio: A projected; B at 1 is not",
         )
-        out = g.listing(t0 + 1.0, fids)
+        out = g.listing(t, fids)
         check(
             [it["apply"] for it in out] == [True, False, False, False],
             "the listing carries the decision; a decoy never",
         )
-        # within the window the old measurements still count: (1.0 + 0.1) / 200 / 0.1 = 5.5
-        g.gate_update(st(1.1, 1.0), t0 + 2.0)
+        # two decoy spikes (ratio 0.01) among the window's reads do not move the median
+        for k in range(2):
+            t += 1.0
+            g.gate_update(st(0.01, 1.0), t)
+        check(g.on["A"], "two spiked reads in seven: still projected")
+        for k in range(12):
+            t += 1.0
+            g.gate_update(st(1.5, 1.0), t)
         check(
-            g.on["A"] and abs(g.score["A"][0] - 5.5) < 1e-9,
-            "between off_sigma and on_sigma (%.2f) it stays projected"
-            % g.score["A"][0],
+            not g.on["A"] and g.score["A"][0] <= MS.GATE_DEFAULTS["off_ratio"],
+            "once the window's median falls to off_ratio it is not projected",
         )
-        g.gate_update(st(1.0, 1.0), t0 + 11.5)
+        last = g.hist["A"][-1][0]
+        t += 1.0
+        g.gate_update(st(10.0, 10.0, n=2), t)
         check(
-            not g.on["A"] and g.score["A"][0] < 2.0,
-            "once the window holds only the decoy's level it is not projected",
+            g.hist["A"][-1][0] == last and not g.on["A"],
+            "a read with fewer than min_n measurements does not count",
         )
-        g.gate_update({}, t0 + 30.0)
+        g.gate_update({}, t + 20.0)
+        check("A" not in g.on and "B" not in g.on, "no read for window_s: forgotten")
+        # dwell_s: no change sooner than that after the last
+        g2 = MS.Group({"gate": dict(gate, dwell_s=30.0)}, sats=sats, name="gw1268")
+        g2.set_locked(set(), t0)
+        g2.listing(t0, fids)
+        t = t0
+        for k in range(40):
+            t += 1.0
+            g2.gate_update(st(10.0, 1.0), t)
+        on_at = g2.since["A"]
+        for k in range(20):
+            t += 1.0
+            g2.gate_update(st(1.0, 1.0), t)
         check(
-            "A" not in g.on and "B" not in g.on,
-            "nothing measured for window_s: forgotten",
+            g2.on["A"] and on_at == t0 + 31.0,  # first seen at t0 + 1
+            "first change only dwell_s after it was listed, and none within dwell_s after",
         )
-        few = {"gw1268/A": (20, 200.0), "gw1268/A/decoy": (20, 20.0)}
-        g.set_locked(set(), t0 + 31.0)
-        g.listing(t0 + 31.0, fids)
-        g.gate_update(few, t0 + 31.0)
+        for k in range(15):
+            t += 1.0
+            g2.gate_update(st(1.0, 1.0), t)
+        check(not g2.on["A"], "after dwell_s the change is allowed")
+        # decide false: every satellite projected, the decisions still made
+        g3 = MS.Group({"gate": dict(gate, decide=False)}, sats=sats, name="gw1268")
+        g3.set_locked(set(), t0)
+        out = g3.listing(t0, fids)
+        t = t0
+        for k in range(6):
+            t += 1.0
+            g3.gate_update(st(10.0, 1.0), t)
+        out2 = g3.listing(t, fids)
         check(
-            not g.on["A"] and g.score["A"][0] is None,
-            "fewer than min_n measurements: no decision",
+            [it["apply"] for it in out] == [True, False, True, False]
+            and [it["apply"] for it in out2] == [True, False, True, False]
+            and g3.on["A"]
+            and not g3.on["B"],
+            "decide false: every satellite projected (decoys never); A judged on, B off",
         )
         ungated = MS.Group({}, sats=sats, name="gw")
         ungated.set_locked(set(), t0)
