@@ -132,12 +132,17 @@ else tq=$t_min; fi
 say "broker restart at $(date -u -d @"$tq" +%T)"
 until [ "$(now)" -ge "$tq" ]; do sleep 5; done
 ssh gnss 'systemctl --user restart gnss-broker'
-t_b=$(now); ok=""
+# The bootstrap is remembered once seen: fleet_health reads the log's last 30 MB, about 10 min of
+# broker log, so it ages out while the bias is still settling. The bias is a float (-2.0), compared
+# in whole Hz: bash's -le refuses a decimal, which failed this gate on every run (12-12).
+t_b=$(now); ok=""; boot=0
 until [ "$(now)" -ge $(( t_b + 600 )) ]; do
     sleep 30
     st=$(ssh gnss "timeout 60 $PY /home/kvand/gnss/gnss-broker/scripts/gnss/site/fleet_health.py --status /tmp/fleet_bringup_health.json --log /dev/null --window-s 240 >/dev/null 2>&1; python3 -c 'import json; c=json.load(open(\"/tmp/fleet_bringup_health.json\"))[\"clock\"]; print(c.get(\"bootstraps\"), c.get(\"rerolls\"), c.get(\"stale_ignored\"), c.get(\"bias_hz\"))'")
     set -- $st
-    if [ "${1:-0}" != 0 ] && [ "${2:-1}" = 0 ] && [ "$4" != None ] && [ "${4#-}" -le 50 ] 2>/dev/null; then ok=1; break; fi
+    [ "${1:-0}" != 0 ] && boot=1
+    hz=${4%%.*}; hz=${hz#-}
+    if [ $boot = 1 ] && [ "${2:-1}" = 0 ] && [ "$4" != None ] && [ "${hz:-999}" -le 50 ] 2>/dev/null; then ok=1; break; fi
 done
 [ -n "$ok" ] || die "broker gps_l5 clock not good 10 min after its restart (bootstraps/rerolls/stale/bias: $st)"
 say "broker clock good (bootstraps/rerolls/stale/bias: $st)"
