@@ -23,8 +23,10 @@ import re
 import threading
 import sys
 import time
+import urllib.error
 import urllib.request
 import urllib.parse
+import email.utils
 from datetime import datetime, timezone, timedelta
 
 CACHE = os.path.join(os.path.expanduser("~"), ".cache", "kotekan_gps")
@@ -581,16 +583,16 @@ def _fetch_station_hourly(when, cache_dir, token):
 # new file) stays under the cap. A previous-day daily is final; _fetch_brdc_merged reuses it
 # at any age.
 _DAILY_TTL_S = 3600.0
-# BKG rewrites its current-day dailies from the IGS real-time streams every 15 min (the header's
-# "Ephemeris from Data Streams updated every 15min"): the S variant at about :08:40, :23:40,
-# :38:40 and :53:40 (Last-Modified 15:38:25 and 16:08:40 on 2026-12-12), the R variant on some
-# of those (15:10:49). A current-day daily is re-fetched once a publication newer than the copy
-# has had _BKG_MARGIN_S to land (bkg_published), so the fetch follows each update by about two
-# minutes instead of waiting out the hour; _DAILY_TTL_S stays the outer bound. Each fetch is
-# ~1 MB (S) and ~0.3 MB (R).
+# BKG rewrites its current-day dailies from the IGS real-time streams (the header's "Ephemeris
+# from Data Streams updated every 15min"); on 2026-12-12 the S variant changed at 15:38:25 and
+# 16:08:40 but not at 16:23:40, the R variant at 15:10:49 and 16:10:51. A current-day daily is
+# looked at again once a 15-min slot (:08:40 + 15 k min) has had _BKG_MARGIN_S to land
+# (bkg_published), so a change is fetched within ~4 min of BKG's whatever its cadence; the look
+# is conditional (If-Modified-Since, _get_daily), so an unchanged file costs a 304 and no body.
+# _DAILY_TTL_S stays the outer bound. A changed file is ~1 MB (S) or ~0.3 MB (R).
 _BKG_PERIOD_S = 900.0
 _BKG_OFFSET_S = 8 * 60 + 40.0
-_BKG_MARGIN_S = 120.0
+_BKG_MARGIN_S = 240.0
 
 
 def bkg_published(t=None):
@@ -598,6 +600,37 @@ def bkg_published(t=None):
     t = time.time() if t is None else float(t)
     u = t - _BKG_MARGIN_S - _BKG_OFFSET_S
     return (u // _BKG_PERIOD_S) * _BKG_PERIOD_S + _BKG_OFFSET_S
+
+
+def _get_daily(url, headers, local):
+    """Fetch one daily mirror into `local`, conditionally on a cached copy (If-Modified-Since its
+    mtime): an unchanged file answers 304 with no body. Either way the copy's mtime becomes
+    the newest landed publication (bkg_published), or the file's own Last-Modified when later,
+    so _daily_fresh holds it current until the next slot and the next If-Modified-Since asks
+    about exactly what has not been seen. True when `local` holds the mirror's current file,
+    False for a reply that is not a BRDC (not gzip: a login or error page); a network error
+    raises."""
+    h = dict(headers)
+    if os.path.exists(local):
+        h["If-Modified-Since"] = email.utils.formatdate(os.path.getmtime(local), usegmt=True)
+    lm = None
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=30) as r:
+            data = r.read()
+            hdr = getattr(r, "headers", None)
+            v = hdr.get("Last-Modified") if hdr is not None else None
+            if v:
+                lm = email.utils.parsedate_to_datetime(v).timestamp()
+    except urllib.error.HTTPError as e:
+        if e.code != 304 or not os.path.exists(local):
+            raise
+    else:
+        if data[:2] != b"\x1f\x8b":
+            return False
+        _atomic_write_bytes(local, data)
+    t = max(bkg_published(), lm or 0.0)
+    os.utime(local, (t, t))
+    return True
 
 
 def _daily_fresh(local):
@@ -631,14 +664,10 @@ def _try_refresh_daily(kind, year, doy, cache_dir, tok):
         if _src_skip(url):
             continue  # known dead, still cooling down -- do not pay for it
         try:
-            req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=30) as r:
-                data = r.read()
-            if data[:2] != b"\x1f\x8b":
+            if not _get_daily(url, headers, local):
                 _src_failed(url)  # login/error/404 page: this mirror is not serving
                 continue
             _src_ok(url)
-            _atomic_write_bytes(local, data)
             return local
         except Exception as e:
             _src_failed(url, exc=e)
@@ -981,14 +1010,10 @@ def _fetch_brdc_merged(when=None, cache_dir=CACHE):
                 if _src_skip(url):
                     continue
                 try:
-                    req = urllib.request.Request(url, headers=headers)
-                    with urllib.request.urlopen(req, timeout=30) as r:
-                        data = r.read()
-                    if data[:2] != b"\x1f\x8b":
+                    if not _get_daily(url, headers, local):
                         _src_failed(url)
                         continue  # not gzip (login/error page) -> try the next mirror
                     _src_ok(url)
-                    _atomic_write_bytes(local, data)
                     return local
                 except Exception as e:
                     _src_failed(url, exc=e)

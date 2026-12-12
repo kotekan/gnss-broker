@@ -1009,19 +1009,43 @@ def test_current_day_daily_ttl():
                         "%s: a current-day daily %s is %s"
                         % (who, what, "re-fetched" if want else "reused, no dial"),
                     )
+        # An unchanged file: the look is conditional and BKG answers 304 with no body; the copy
+        # stays, becomes current until the next slot, and nothing is written.
+        asked = []
+
+        def fake_304(req, **kw):
+            asked.append(req.get_header("If-modified-since"))
+            raise urllib.error.HTTPError(req.full_url, 304, "Not Modified", {}, None)
+
+        urllib.request.urlopen = fake_304
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, name)
+            with open(p, "wb") as f:
+                f.write(gzip.compress(b"an old daily"))
+            t = pub - 60.0
+            os.utime(p, (t, t))
+            got = via_variant(d)
+            with open(p, "rb") as f:
+                kept = gzip.decompress(f.read())
+            check(
+                got == p and kept == b"an old daily" and bool(asked) and asked[0]
+                and os.path.getmtime(p) >= pub and sup._daily_fresh(p),
+                "an unchanged daily: a conditional look (If-Modified-Since), 304, the copy kept "
+                "and current until the next slot",
+            )
     finally:
         sup._src_dead.clear()
         sup._src_dead.update(saved[0])
         sup._earthdata_token, urllib.request.urlopen = saved[1], saved[2]
 
-    # BKG publishes at :08:40 + 15 k min; a publication counts two minutes later.
+    # BKG's slots are :08:40 + 15 k min; a slot counts four minutes later.
     day = datetime(2026, 12, 12, tzinfo=timezone.utc).timestamp()
-    for hms, want in (("16:10:39", "15:53:40"), ("16:10:41", "16:08:40"), ("00:05:00", "23:53:40")):
+    for hms, want in (("16:12:39", "15:53:40"), ("16:12:41", "16:08:40"), ("00:05:00", "23:53:40")):
         h, m, sec = (int(x) for x in hms.split(":"))
         got = sup.bkg_published(day + h * 3600 + m * 60 + sec)
         check(
             time.strftime("%H:%M:%S", time.gmtime(got)) == want,
-            "bkg_published(%s) = %s (the newest publication two minutes old)" % (hms, want),
+            "bkg_published(%s) = %s (the newest slot four minutes old)" % (hms, want),
         )
     lag = 25 * 60.0
     check(
