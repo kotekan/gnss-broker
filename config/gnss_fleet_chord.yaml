@@ -472,7 +472,8 @@ common:
 
     # Ship the N^2 products as a stock node does: the buffer_send_n2_* legs (full n2_buffer and
     # the eigen subset, both GPUs) and the bad-feed mask legs, to the standard receiver recv1
-    # (10.222.0.51: 11027 full, 11025 subset, 11029 mask), beside the stock nodes' frames.
+    # on the 25 GbE data network (10.225.0.51: 11027 full, 11025 subset, 11029 mask; the stock
+    # render's recv_ip since chord 4025c240f), beside the stock nodes' frames.
     # n2-send-ip and n2-send-port-{full,subset,mask} override the endpoint. drop_frames is on,
     # so an absent or slow receiver loses frames rather than backpressuring the GPU chain.
     #

@@ -95,7 +95,23 @@ say "frames advancing on every node"
 
 # -- 5. frame0 + recv1 -----------------------------------------------------------------------------
 ssh gnss "timeout 120 $PY /home/kvand/gnss/gnss-broker/scripts/gnss/site/gw_frame0_sync.py 2>&1 | tail -1"
-ssh -o ConnectTimeout=10 choco '/usr/local/bin/choco mode normal recv/recv1 >/dev/null 2>&1; /usr/local/bin/choco start recv/recv1 >/dev/null 2>&1; /usr/local/bin/choco nodes 2>&1 | grep recv/recv1' | cut -c1-90
+# recv1 after the nodes, as stop, then start once its process is gone: its ConfigTracker remembers
+# each sender's config and build, and a sender that reconnects with different content is fatal to
+# it (the manifest's n2-send note). A single restart can race the old listening sockets.
+ssh -o ConnectTimeout=10 choco '/usr/local/bin/choco stop recv/recv1' >/dev/null 2>&1
+end=$(( $(now) + 180 ))
+while curl -s -m 3 http://10.222.0.51:12048/status >/dev/null 2>&1; do
+    [ "$(now)" -lt $end ] || die "recv1 still answering 3 min after choco stop"
+    sleep 5
+done
+sleep 10
+ssh -o ConnectTimeout=10 choco '/usr/local/bin/choco mode normal recv/recv1 >/dev/null 2>&1; /usr/local/bin/choco start recv/recv1 >/dev/null 2>&1'
+end=$(( $(now) + 300 ))
+until curl -s -m 3 http://10.222.0.51:12048/status 2>/dev/null | grep -q '"running": true'; do
+    [ "$(now)" -lt $end ] || die "recv1 not running 5 min after choco start"
+    sleep 10
+done
+say "recv1: $(ssh -o ConnectTimeout=10 choco '/usr/local/bin/choco nodes 2>&1 | grep recv/recv1' | cut -c1-90)"
 
 # -- 6. broker ---------------------------------------------------------------------------------
 quiet_start() {  # epoch s of the first quiet window >= 5 min starting after $1

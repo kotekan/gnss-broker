@@ -4785,9 +4785,10 @@ def main():
     )
     ap.add_argument(
         "--n2-send-ip",
-        default="10.222.0.51",
+        default="10.225.0.51",
         help="destination host of the --n2-send legs, N^2 and bad-feed mask (default: "
-        "the standard CHORD N^2 receiver, as in config/chord/pathfinder.j2)",
+        "the standard CHORD N^2 receiver on the 25 GbE data network, recv_ip in "
+        "config/chord/telescope.j2)",
     )
     ap.add_argument(
         "--n2-send-port-full",
