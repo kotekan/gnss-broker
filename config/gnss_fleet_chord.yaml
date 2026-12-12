@@ -134,8 +134,9 @@ common:
     # FDMA C/A chains, which carry one message; 10 ms symbols need the Phi path (psi-synth false).
     # GW_1202: the standalone's GuoWang ranging symbols (NSYM sig 9, 4 ms, resolved; KV 12-12), which
     # the relay posts as 2 ms frames, one per code period (the psi path); gw_1202 posts dr-nav-symbols.
-    # SBAS_L5_I_MC: the endpoint for the standalone's SBAS L5 I symbols (500 sps, one 2 ms symbol per code
-    # period; KV 12-12), posted once the site streams them; sbas_l5 then posts dr-nav-symbols.
+    # SBAS_L5_I_MC: the standalone's SBAS L5 I symbols (NSYM sig 13, 500 sps, one 2 ms symbol per code
+    # period; KV 12-12); sbas_l5 posts dr-nav-symbols, its index in 1 ms periods (the generator's
+    # NAV_SYMBOL_CHIPS).
     nav-symbols: "BDS_B2B_I,BDS_B3I_NH,GLO_L2P,QZSS_L6D,QZSS_L6E,GLO_L2OF_MC,GLO_L1OF_MC,GW_1202,SBAS_L5_I_MC"
     # Every GPU's voltage copy holds each frame until it is 0.5 s old, so those symbols (~0.2-0.4 s
     # old at the relay) arrive first; host buffers +12 frames (~13.6 GB/node). Every node at once:
