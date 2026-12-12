@@ -3818,7 +3818,7 @@ def stage_dead_reckon(ctx):
                     continue
                 d_i, cp_loc, t_i = _det_offset(ctx, prn, det)
                 det_age[prn] = ctx.drp.t_now_abs - t_i
-                if abs(det_age[prn]) > ctx.args.dr_det_max_age_s:
+                if not -ctx.args.dr_det_max_future_s <= det_age[prn] <= ctx.args.dr_det_max_age_s:
                     stale.append((prn, det_age[prn]))
                     continue
                 ctx.drp.offs.append((prn, d_i))
@@ -3831,11 +3831,12 @@ def stage_dead_reckon(ctx):
                 _log_rl(
                     "detstale",
                     "clock solve: IGNORED %d detection(s) whose epoch is out of reach of now "
-                    "(%s; bound %.0f s) -- the search's time base is not this receiver's, so "
-                    "they neither solve nor bootstrap the clock"
+                    "(%s; bounds -%.0f..+%.0f s) -- the search's time base is not this "
+                    "receiver's, so they neither solve nor bootstrap the clock"
                     % (
                         len(stale),
                         ", ".join("PRN %d %+.0f s" % (p, a) for p, a in stale[:6]),
+                        ctx.args.dr_det_max_future_s,
                         ctx.args.dr_det_max_age_s,
                     ),
                     every_s=60.0,

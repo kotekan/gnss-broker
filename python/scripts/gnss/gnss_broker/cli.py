@@ -23,12 +23,15 @@ import argparse
 # sets in production is retired by moving it here with every golden still EQUIVALENT, and
 # comes back as a flag only with the A/B that needs it.
 _FROZEN = dict(
-    # A detection whose epoch is further than this from now (s, either side) stays out of the
+    # A detection whose epoch is older than this (s) stays out of the
     # receiver-clock solve and bootstrap. A latched detection ages by tens of seconds between
     # scans; one days old or in the future comes from a search whose time base is stale (12-11:
     # an aggregator that ran through two F-engine re-bases stamped its L5 detections ~2.7 days
     # off, their offsets agreed with each other, and the broker bootstrapped on them).
     dr_det_max_age_s=600.0,
+    # ... and one stamped more than this in the future (s): a real detection is never ahead of
+    # now beyond the axes' jitter, so a negative age means the search runs on an older axis.
+    dr_det_max_future_s=30.0,
     # EMA weight per solve of the clock-frequency bias that centres the search hints (and the seeds
     # under --seed-bias-source ema). Averaging ~20 solves dithers out the quantisation of the
     # search's Doppler grid.
