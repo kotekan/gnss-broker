@@ -95,6 +95,9 @@ aggregator:
             - BDS_B2A_P
         # PRNs on the BeiDou-3S codes (beidou3sCode.hpp), as in common.
         bds3s-prns: "58"
+        # Each search's own slots_config block, gnss_slots/<search>, as common's slots-config. The
+        # broker posts the searches at set_prns all the same: a search names no block over REST.
+        slots-config: true
 
 common:
     # BeiDou-3S M2-S (C58) on its own codes (beidou3sCode.hpp, measured from the sky 11-28): the root
@@ -147,6 +150,11 @@ common:
     fold-epl: true
     gpu-rows: true
     inject-host: true
+    # Slot membership as kotekan updatable config (kotekan kv/updatable-slots, int18): each chain's
+    # injectors name one block, gnss_slots/<chain> {prns: its list here, at_hop: -1}, and the broker
+    # posts its PRN map to the block of a node whose get_prns names it, at set_prns to any other. A
+    # binary without slots_config ignores the key and the blocks and is posted at set_prns.
+    slots-config: true
     record-host: true
     combine-host: true
     telem-pack-host: true

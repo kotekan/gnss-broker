@@ -1586,6 +1586,168 @@ def test_mirror_form():
     )
 
 
+def _slots_block(prns):
+    return {"kotekan_update_endpoint": "json", "prns": prns, "at_hop": -1}
+
+
+def test_slots_config_form():
+    """slots_config_form: a block per chain, shared by its injectors on both GPUs, hosted rows or
+    plain, and one per search, each named by its stages' slots_config; the block's prns is the
+    stages' own list, so the YAML writes it once. One chain on two lists is refused."""
+    l5 = [1, 3]
+    out = {
+        "gnss0_n2dual": {
+            "commands": [
+                {
+                    "name": "cudaGnssInject",
+                    "chains": {"gnss0_gps_l5": {"signal": "GPS_L5_Q_NH", "prns": l5}},
+                }
+            ]
+        },
+        "gnss1_n2dual": {
+            "commands": [
+                {"name": "cudaGnssInject", "signal": "GPS_L5_Q_NH", "prns": l5}
+            ]
+        },
+        "gps_search": {"kotekan_stage": "GnssChannelizedSearch", "prns": [7, 8]},
+    }
+    g.slots_config_form(out)
+    row = out["gnss0_n2dual"]["commands"][0]["chains"]["gnss0_gps_l5"]
+    plain = out["gnss1_n2dual"]["commands"][0]
+    check(
+        out["gnss_slots"]
+        == {"gps_l5": _slots_block([1, 3]), "gps_search": _slots_block([7, 8])}
+        and row["slots_config"] == plain["slots_config"] == "/gnss_slots/gps_l5"
+        and out["gps_search"]["slots_config"] == "/gnss_slots/gps_search",
+        "a block per chain and per search, named by its stages (%s)"
+        % (out["gnss_slots"],),
+    )
+    check(
+        out["gnss_slots"]["gps_l5"]["prns"] is row["prns"]
+        and out["gnss_slots"]["gps_search"]["prns"] is out["gps_search"]["prns"],
+        "the block's prns is the stages' own list",
+    )
+    text = yaml.safe_dump(out, default_flow_style=False, sort_keys=True)
+    tags = [ln.split()[-1][0] for ln in text.splitlines() if "prns:" in ln]
+    check(
+        sorted(tags) == ["&", "&", "*", "*", "*"],
+        "the YAML writes each list once, under an anchor, and every other prns is an alias "
+        "of it (%s)" % tags,
+    )
+    bad = {
+        k: {
+            "commands": [{"name": "cudaGnssInject", "signal": "GPS_L5_Q_NH", "prns": p}]
+        }
+        for k, p in (("a", [1]), ("b", [2]))
+    }
+    try:
+        g.slots_config_form(bad)
+        refused = None
+    except SystemExit as e:
+        refused = str(e)
+    check(
+        refused is not None and "gps_l5" in refused,
+        "two injectors of one chain on different lists are refused (%r)" % (refused,),
+    )
+
+
+def test_slots_config_aggregator():
+    """--slots-config on the aggregator: every search names a block of its own, on its own
+    PRNs; nothing else changes, and without the flag there is neither."""
+    agg = [
+        "--aggregator-instance",
+        "cx19",
+        "--aggregator-cores",
+        "0,1,2,3,4,5",
+        "--aggregator-extra-search",
+        "GAL_E5A_Q",
+        "--aggregator-extra-search",
+        "BDS_B2A_P:58",
+    ]
+    got = []
+    for extra in ([], ["--slots-config"]):
+        rc, text, err = run_gen("--base", BASE, "--node", "cx19", *agg, *extra)
+        got.append(yaml.safe_load(text) if rc == 0 else None)
+        check(rc == 0, "the aggregator config %s generates (%s)" % (extra, err[-200:]))
+    a0, a1 = got
+    if None in got:
+        return
+    searches = sorted(
+        k
+        for k, v in a1.items()
+        if isinstance(v, dict) and v.get("kotekan_stage") == "GnssChannelizedSearch"
+    )
+    check(
+        searches == ["bds_b2a_search", "gal_e5a_search", "gps_search"]
+        and a1["gnss_slots"] == {k: _slots_block(a1[k]["prns"]) for k in searches}
+        and all(a1[k]["slots_config"] == "/gnss_slots/" + k for k in searches),
+        "every search names a block of its own (%s)" % searches,
+    )
+    for k in searches:
+        del a1[k]["slots_config"]
+    del a1["gnss_slots"]
+    check(
+        a1 == a0 and "gnss_slots" not in a0,
+        "nothing else changes, and without the flag there is no block",
+    )
+
+
+def test_slots_config_node():
+    """--slots-config on a node, hosted rows and per-chain injectors: one block per chain on its
+    injectors' list, which every injector of the chain names on both GPUs; never on the host,
+    since kotekan takes slots_config per row; nothing else changes."""
+    if kotekan_src.SRC is None:
+        print("  [SKIP] node config: no kotekan tree to render the base from")
+        return
+    for hosts in (["--fold-epl", "--gpu-rows", "--inject-host"], []):
+        what = "hosted rows" if hosts else "per-chain injectors"
+        exc, plain = _lane_transfer_node(flags=hosts)
+        exc_s, cfg = _lane_transfer_node(flags=hosts + ["--slots-config"])
+        check(
+            exc is None and exc_s is None,
+            "%s: the node configs generate (%s, %s)" % (what, exc, exc_s),
+        )
+        if None in (plain, cfg):
+            continue
+        cmds = [
+            (gpu, c)
+            for gpu in (0, 1)
+            for c in cfg["gnss%d_n2dual" % gpu]["commands"]
+            if c["name"] == "cudaGnssInject"
+        ]
+        injs = [
+            (gpu, r)
+            for gpu, c in cmds
+            for r in (c["chains"].values() if "chains" in c else [c])
+        ]
+        check(
+            all(("chains" in c) == bool(hosts) for _, c in cmds)
+            and not any("chains" in c and "slots_config" in c for _, c in cmds),
+            "%s: slots_config is never on a host" % what,
+        )
+        chain = lambda r: g.broker_chain_name(r["signal"])  # noqa: E731
+        slots = cfg.get("gnss_slots", {})
+        check(
+            sorted(slots) == ["gal_e6", "gps_l5", "sbas_l5"]
+            and {gpu for gpu, _ in injs} == {0, 1}
+            and all(
+                r["slots_config"] == "/gnss_slots/" + chain(r)
+                and slots[chain(r)] == _slots_block(r["prns"])
+                for _, r in injs
+            ),
+            "%s: one block per chain, on its list, named by each of its injectors (%s)"
+            % (what, sorted(slots)),
+        )
+        for _, r in injs:
+            r.pop("slots_config", None)
+        cfg.pop("gnss_slots", None)
+        check(
+            cfg == plain,
+            "%s: nothing else changes (%s)"
+            % (what, sorted(k for k in plain if cfg.get(k) != plain[k])),
+        )
+
+
 def test_rows_capture_form():
     """--rows-capture 0 adds, to GPU 0 alone, one gate over the half's shared tiles and
     control-block arrays (clock: the first control block's seq0), a staging buffer of each
