@@ -137,19 +137,29 @@ def check_clock(log, window_s, max_bias):
 
 
 def check_nodes(nodes, prev):
+    """Each node's state and frame count. A node that does not project (the control, cx19) has no
+    n2project counter: its frames are the packet mask's sample count over the samples per frame
+    the projecting nodes show."""
     res = {}
     for n in nodes:
-        r = {"running": False, "frames": None}
+        r = {"running": False, "frames": None, "samples": None}
         try:
             r["running"] = bool(json.loads(get("http://%s:12048/status" % n)).get("running"))
-            m = re.search(rb"^kotekan_gnss_n2project_frames_total\{[^}]*\} ([0-9.e+]+)", get("http://%s:12048/metrics" % n), re.M)
+            met = get("http://%s:12048/metrics" % n)
+            m = re.search(rb"^kotekan_gnss_n2project_frames_total\{[^}]*\} ([0-9.e+]+)", met, re.M)
             r["frames"] = float(m.group(1)) if m else None
+            m = re.search(rb"^kotekan_processpacketmask_samples_total\{[^}]*\} ([0-9.e+]+)", met, re.M)
+            r["samples"] = float(m.group(1)) if m else None
         except Exception as e:
             r["error"] = repr(e)[:60]
+        res[n] = r
+    per_frame = [r["samples"] / r["frames"] for r in res.values() if r["frames"] and r["samples"]]
+    for n, r in res.items():
+        if r["frames"] is None and r["samples"] is not None and per_frame:
+            r["frames"] = r["samples"] / float(np.median(per_frame))
         p = (prev.get(n) or {}).get("frames")
         r["advancing"] = None if (r["frames"] is None or p is None) else r["frames"] > p
         r["bad"] = (not r["running"]) or r["advancing"] is False
-        res[n] = r
     return res
 
 

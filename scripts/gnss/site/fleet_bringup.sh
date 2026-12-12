@@ -82,7 +82,9 @@ all_up() {
 say "node_up $NODES"; all_up
 
 # -- 4. frames flowing ---------------------------------------------------------------------------
-frames() { ssh -o ConnectTimeout=6 "$1" 'curl -s -m 5 localhost:12048/metrics | grep -a "^kotekan_gnss_n2project_frames_total" | head -1 | cut -d" " -f2 | cut -d. -f1' 2>/dev/null; }
+# The projection's frame counter, or on a node that does not project (the control, cx19) the packet
+# mask's sample counter: either one advancing is frames flowing.
+frames() { ssh -o ConnectTimeout=6 "$1" 'm=$(curl -s -m 5 localhost:12048/metrics); l=$(echo "$m" | grep -a "^kotekan_gnss_n2project_frames_total" | head -1); [ -n "$l" ] || l=$(echo "$m" | grep -a "^kotekan_processpacketmask_samples_total" | head -1); echo "$l" | cut -d" " -f2 | cut -d. -f1' 2>/dev/null; }
 end=$(( $(now) + 900 ))
 for n in $NODES; do
     until a=$(frames "$n"); sleep 10; b=$(frames "$n"); [ -n "$a" ] && [ -n "$b" ] && [ "$b" -gt "$a" ]; do
