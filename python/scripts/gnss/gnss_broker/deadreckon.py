@@ -3809,6 +3809,7 @@ def stage_dead_reckon(ctx):
             # normalization, not the sky.
             det_age = {}
             off_inputs = {}
+            stale = []
             for prn, det in sorted(ctx.best.items()):
                 _pv = ctx.drp.pd.get((ctx.drp.tag, prn))
                 if _pv is None:
@@ -3817,12 +3818,28 @@ def stage_dead_reckon(ctx):
                     continue
                 d_i, cp_loc, t_i = _det_offset(ctx, prn, det)
                 det_age[prn] = ctx.drp.t_now_abs - t_i
+                if abs(det_age[prn]) > ctx.args.dr_det_max_age_s:
+                    stale.append((prn, det_age[prn]))
+                    continue
                 ctx.drp.offs.append((prn, d_i))
                 # WHAT MOVED records cp_loc, not raw cp: the search's cp0 embeds
                 # -t_abs*chip_rate*sign*dop/carrier, so raw cp swings by thousands of chips with the
                 # detection Doppler's pass-to-pass jitter, while the embed cancels exactly in
                 # cp_loc.
                 off_inputs[prn] = (cp_loc, t_i, det[1])
+            if stale:
+                _log_rl(
+                    "detstale",
+                    "clock solve: IGNORED %d detection(s) whose epoch is out of reach of now "
+                    "(%s; bound %.0f s) -- the search's time base is not this receiver's, so "
+                    "they neither solve nor bootstrap the clock"
+                    % (
+                        len(stale),
+                        ", ".join("PRN %d %+.0f s" % (p, a) for p, a in stale[:6]),
+                        ctx.args.dr_det_max_age_s,
+                    ),
+                    every_s=60.0,
+                )
             # --detectors-monitor: the withheld detections, measured the same way and compared
             # with the joint clock (search_monitor). They reach no solve and no seed.
             _mon = getattr(ctx, "monitor_best", None) or {}
