@@ -747,7 +747,7 @@ chains:
     # The aggregator's cs_1176_search (KV 12-06) finds a rising satellite's code phase in one
     # 16 ms window over all 2046 chips, hinted with the table's Doppler, instead of the table's
     # clock offset (theta) being stepped 0.45 us every 30 s until the DLL catches it. The search
-    # holds the six pilots (each satellite's first code; the second carries 2 ksps data in
+    # holds the seven pilots (each satellite's first code; the second carries 2 ksps data in
     # bursts, gx10 12-06), and each pilot's detection also seeds its data code (detections-pair:
     # one code epoch, in quadrature). Every code is listed in detectors-prns, so detections own
     # the seeds and the model never slews a locked code toward a theta it has not measured;
@@ -761,8 +761,8 @@ chains:
     # time: of 63,529 scans over six passes (12-07 07:45-08:56Z), 357 of the 359 that agree
     # with neither neighbouring scan are below 50, and 2 of the 54,789 above.
         detectors: http://localhost:12050/cs_1176_search
-        detectors-prns: "25,53,239,456,462,1437,1365,1368,1696,1965,1524,226"
-        detections-pair: "25:1365,53:1368,239:1696,456:1965,462:1524,1437:226"
+        detectors-prns: "25,53,239,456,462,1437,1458,1365,1368,1696,1965,1524,226,231"
+        detections-pair: "25:1365,53:1368,239:1696,456:1965,462:1524,1437:226,1458:231"
         acquire-snr: 50
         narrow-search: true
         search-margin-hz: 300

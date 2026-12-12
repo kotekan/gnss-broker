@@ -152,7 +152,7 @@ def _followers(ctx):
 
     A chain that takes detections only for --detectors-prns has no followers: its search
     holds its own fixed list, sized to those PRNs and not to the chain's slots
-    (bds_b2a_search: C58; cs_1176_search: the six CentiSpace-1 pilots), so the chain's map is
+    (bds_b2a_search: C58; cs_1176_search: the CentiSpace-1 pilots), so the chain's map is
     not that list, and the search would refuse it on every swap.
     """
     if getattr(ctx.args, "detectors_prns", None):
