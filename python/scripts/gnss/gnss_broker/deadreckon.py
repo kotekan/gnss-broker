@@ -2092,9 +2092,12 @@ def dr_nav_pages(ctx):
     seed's birth or slew attach, newer pages replace, pages past the age cap drop; the frame
     index stays, it is the seed's phase bookkeeping, not the pages'. A slewed seed (every cycle)
     or a re-pinned one (every --dr-repin-s) already takes the newest pages through
-    gw_nav_fields; this covers a seed held between re-births, and drops pages that aged out."""
-    if getattr(ctx.args, "dr_constellation", None) != "W" or not getattr(
-        ctx, "utc0_sample0", None
+    gw_nav_fields; this covers a seed held between re-births, and drops pages that aged out.
+    Nothing under --dr-nav-symbols, whose seeds carry the streamed signs' index."""
+    if (
+        getattr(ctx.args, "dr_constellation", None) != "W"
+        or getattr(ctx.args, "dr_nav_symbols", False)
+        or not getattr(ctx, "utc0_sample0", None)
     ):
         return
     g0 = ctx.dr_eph_mod.gpst_of_utc(ctx.utc0_sample0)
@@ -2127,9 +2130,12 @@ def gw_nav_fields(ctx, v, prn, ref_hop, off_chips, shipped_phase_chips=None):
     the frame index of the phase at ref_hop (gw_nav_frame), always, and the satellite's message
     pages (gw_pages_for) when there are any. A tracker wipes only with both; dr_nav_pages
     attaches pages that arrive later. nav_phase_at_ref is for stage_push_seeds, which moves the
-    frame with the trim; it is not posted."""
-    if getattr(ctx.args, "dr_constellation", None) != "W" or not getattr(
-        ctx, "utc0_sample0", None
+    frame with the trim; it is not posted. A GuoWang chain under --dr-nav-symbols takes the
+    site's streamed signs instead (nav_symbol_fields): no pages, which the node would prefer."""
+    if (
+        getattr(ctx.args, "dr_constellation", None) != "W"
+        or getattr(ctx.args, "dr_nav_symbols", False)
+        or not getattr(ctx, "utc0_sample0", None)
     ):
         return None
     t_ref = ref_hop / ctx.args.hops_per_sec

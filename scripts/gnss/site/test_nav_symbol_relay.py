@@ -124,6 +124,17 @@ class Take(unittest.TestCase):
             r.pending["GPS_L2C_CM"], [dict(prn=5, sym0=8, signs="+-", stream_id=3)]
         )
 
+    def test_guowang_symbols_post_as_frames(self):
+        # A 4 ms GuoWang ranging symbol is two 2 ms frames: index and sign both doubled.
+        r = self.relay()
+        r.targets = dict(
+            r.targets, GW_1202=["http://cx43:12048/gnss0_gw_1202_inject/set_nav_symbols"]
+        )
+        r.take(R.parse(R.pack(3, "W", 9, 703, 6, True, 1000, [1, -1, -1])[4:]), time.time())
+        self.assertEqual(
+            r.pending["GW_1202"], [dict(prn=703, sym0=2000, signs="++----", stream_id=6)]
+        )
+
     def test_value_signal_without_values_is_dropped(self):
         r = self.relay()
         r.take(R.parse(R.pack(1, "J", 11, 201, 4, True, 7, [1, 1])[4:]), time.time())

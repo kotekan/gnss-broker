@@ -60,6 +60,7 @@ SIG_DESC = {
     2: "BDS_B2B_I",
     7: "BDS_B3I_NH",
     8: ("GLO_L2OF_MC", "GLO_L1OF_MC"),
+    9: "GW_1202",
     10: "GLO_L2P",
     11: "QZSS_L6D",
     12: "QZSS_L6E",
@@ -70,6 +71,10 @@ def sig_descs(sig):
     """The chain descriptors a stream signal's symbols go to (SIG_DESC), as a tuple."""
     d = SIG_DESC.get(sig)
     return () if d is None else (d,) if isinstance(d, str) else tuple(d)
+# Code periods per streamed symbol, where the node's psi path takes one sign per period: a GuoWang
+# ranging symbol is 4 ms, two 2 ms frames (GW_1202's code period), and 4 ms edges are even frames
+# on GPST from the GPS epoch, so symbol k is frames 2k and 2k+1.
+FRAMES_PER_SYMBOL = {9: 2}
 # Signals whose symbols are values (flag bit 2), posted as "values" instead of "signs".
 VALUE_SIGS = {11, 12}
 # Signals whose unresolved symbols go out too: the wipe needs them coherent within a record
@@ -100,6 +105,7 @@ SIG_T = {
     6: 0.005,
     7: 0.02,
     8: 0.01,
+    9: 0.004,
     10: 0.004,
     11: 0.004,
     12: 0.004,
@@ -352,10 +358,11 @@ class Relay:
                     stream_id=rec["stream_id"],
                 )
             else:
+                k = FRAMES_PER_SYMBOL.get(rec["sig"], 1)
                 row = dict(
                     prn=rec["prn"],
-                    sym0=rec["sym0"],
-                    signs=rec["signs"],
+                    sym0=rec["sym0"] * k,
+                    signs="".join(c * k for c in rec["signs"]),
                     stream_id=rec["stream_id"],
                 )
             with self.lock:
