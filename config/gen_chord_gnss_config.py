@@ -2912,6 +2912,89 @@ def rows_capture_form(blocks, cap_blocks, args, gpu, node, record_dir, sink_core
     )
 
 
+def rows_subtract_gpus(args):
+    """The GPU halves --rows-subtract names: [] without the flag."""
+    v = getattr(args, "rows_subtract", None)
+    if v is None:
+        return []
+    return sorted({int(x) for x in str(v).split(",") if x.strip()})
+
+
+def rows_subtract_bytes(n, n_slots):
+    """GnssN2RowsSubtract's record: the header, the stations padded to 8 bytes, then per slot
+    16 bytes and two lower triangles of complex<float>."""
+    return 64 + (4 * n + 7) // 8 * 8 + n_slots * (16 + 16 * (n * (n + 1) // 2))
+
+
+def rows_subtract_form(out, cfg, args, gpu, node):
+    """--rows-subtract: GnssN2RowsSubtract beside GPU @p gpu's projection, and a rawFileWrite of
+    its records under <record_dir>/subrec. Per bin it sums the projected live blocks and the
+    correction a replica subtraction would make to them, from the half's shared rows and the lane
+    basis the live frame names as applied (lib/stages/gnss/GnssN2RowsSubtract.hpp); the science
+    data are not changed. Its four inputs are read, copied and released at once, so it holds
+    up neither the trackers nor the projection."""
+    stage = out.get("gnss_n2_project", {}).get("proj_%d" % gpu)
+    if stage is None or not stage.get("gpu"):
+        raise SystemExit(
+            "--rows-subtract %d: GPU %d's projection must run on the GPU (--n2-project-gpu)"
+            % (gpu, gpu)
+        )
+    dual = out.get("gnss%d_n2dual" % gpu, {})
+    rows = dual.get("gnss_rows")
+    chains = out.get("gnss%d_records" % gpu, {}).get("chains", {})
+    if not rows:
+        raise SystemExit("--rows-subtract %d: GPU %d has no gnss_rows" % (gpu, gpu))
+    fids = []
+    for r in rows:
+        ids = chains.get(r["name"], {}).get("channel_ids")
+        if ids is None or len(ids) != len(r["channels"]):
+            raise SystemExit(
+                "--rows-subtract %d: no channel_ids of %d channels for row %s"
+                % (gpu, len(r["channels"]), r["name"])
+            )
+        fids.append([int(f) for f in ids])
+    n, n_slots = len(stage["stations"]), int(stage["num_local_freq"])
+    pool = gnss_cores(cfg["runtime"], gpu)
+    core = [pool[(gpu + 7) % len(pool)]]
+    buf = "gnss%d_rows_subtract_buf" % gpu
+    out[buf] = {
+        "kotekan_buffer": "standard",
+        "num_frames": 4,
+        "frame_size": rows_subtract_bytes(n, n_slots),
+    }
+    out["gnss%d_rows_subtract" % gpu] = {
+        "kotekan_stage": "GnssN2RowsSubtract",
+        "live_buf": "gnss%d_n2live" % gpu,
+        "basis_buf": "gnss%d_lane_basis" % gpu,
+        "rows_tiles_buf": "gnss%d_rows_tiles_buf" % gpu,
+        "rows_ctl_buf": "gnss%d_rows_ctl_buf" % gpu,
+        "out_buf": buf,
+        "rows_path": "/gnss%d_n2dual" % gpu,
+        "row_freq_ids": fids,
+        "stations": list(stage["stations"]),
+        "num_local_freq": n_slots,
+        "frames_per_bin": args.rows_subtract_frames_per_bin,
+        "cpu_affinity": core,
+    }
+    out["gnss%d_rows_subtract_sink" % gpu] = {
+        "kotekan_stage": "rawFileWrite",
+        "in_buf": buf,
+        "base_dir": (args.record_dir or cfg["runtime"]["record_dir"]) + "/subrec",
+        "file_name": "%s_gnss%d_subrec" % (node, gpu),
+        "file_ext": "raw",
+        "prefix_hostname": False,
+        "num_frames_per_file": 16,
+        "continue_numbering": True,
+        "create_base_dir": True,
+        "cpu_affinity": core,
+    }
+    print(
+        f"  gpu{gpu}: rows subtraction record, {len(rows)} rows, {n_slots} live channels, "
+        f"{out[buf]['frame_size'] / 1e6:.1f} MB per {args.rows_subtract_frames_per_bin} frames",
+        file=sys.stderr,
+    )
+
+
 # Streamed data symbols that are not one code period, by tracker descriptor, in component chips:
 # the unit of the broker's nav_frame_at_ref (its primary period) and the symbol the stream sends
 # (gnssTrackChain.hpp nav_frame_chips, nav_symbol_chips). GLONASS P: 1 ms periods of a 1 s code,
@@ -5013,6 +5096,27 @@ def main():
         help="frames of slack between the --rows-capture gate and each writer (default 8)",
     )
     ap.add_argument(
+        "--rows-subtract",
+        nargs="?",
+        const="0,1",
+        default=None,
+        metavar="GPUS",
+        dest="rows_subtract",
+        help="with --gpu-rows and --n2-project-gpu on these GPU halves (comma list of 0 and 1; "
+        "bare flag = both): GnssN2RowsSubtract records, per bin and live channel, the sum of the "
+        "projected blocks and of the correction a replica subtraction would make to them, from "
+        "the half's tracker rows, under <record_dir>/subrec (5.2 MB per 21.5 s bin). The "
+        "science data are not changed. Read with scripts/gnss/subrec_read.py.",
+    )
+    ap.add_argument(
+        "--rows-subtract-frames-per-bin",
+        type=int,
+        default=512,
+        metavar="N",
+        dest="rows_subtract_frames_per_bin",
+        help="frames per --rows-subtract record (default 512, 21.5 s)",
+    )
+    ap.add_argument(
         "--beam-dump-freq-ids",
         default="",
         metavar="RANGES",
@@ -6123,6 +6227,21 @@ def main():
                 "--rows-capture: a comma list of GPU halves 0 and 1 (%r)"
                 % (args.rows_capture,)
             )
+    if args.rows_subtract is not None:
+        if not args.gpu_rows:
+            raise SystemExit(
+                "--rows-subtract requires --gpu-rows: it reads the half's shared tiles and "
+                "control-block arrays"
+            )
+        try:
+            bad = [g for g in rows_subtract_gpus(args) if g not in (0, 1)]
+        except ValueError:
+            bad = [args.rows_subtract]
+        if bad or not rows_subtract_gpus(args):
+            raise SystemExit(
+                "--rows-subtract: a comma list of GPU halves 0 and 1 (%r)"
+                % (args.rows_subtract,)
+            )
     args.bds3s_prns = [int(p) for p in args.bds3s_prns.split(",") if p.strip()]
     if any(not 1 <= p <= 63 for p in args.bds3s_prns):
         raise SystemExit("--bds3s-prns: BeiDou PRNs are 1..63")
@@ -7063,6 +7182,8 @@ def main():
             _serve |= set(_row.get("channel_ids", [])) - set(_stage["live_freq_ids"])
         if _serve:
             _stage["lane_serve_freq_ids"] = sorted(_serve)
+    for _gpu in rows_subtract_gpus(args):
+        rows_subtract_form(out, cfg, args, _gpu, args.node)
     add_dtv_subtract(out, cfg, args, args.node, out.get("samples_per_data_set", 8192))
     add_data_lag(out, cfg, args, out.get("samples_per_data_set", 8192))
 

@@ -3361,6 +3361,77 @@ def test_n2_project_lane_inchannel_deflate():
     )
 
 
+def test_rows_subtract_form():
+    """--rows-subtract 0 adds to GPU 0 alone a GnssN2RowsSubtract on its live blocks, lane basis
+    and shared rows, its record buffer and a writer, with each row's channel ids from the
+    records block; it is refused where GPU 0 projects on the CPU."""
+    if kotekan_src.SRC is None:
+        print("  [SKIP] node config: no kotekan tree to render the base from")
+        return
+    base = ["--fold-epl", "--gpu-rows", "--inject-host", "--record-host"]
+    base += ["--n2-project-source", "lanes", "--proj-mean", "--n2-project-gpu", "0"]
+    exc, plain = _lane_transfer_node(flags=base)
+    exc_s, sub = _lane_transfer_node(flags=base + ["--rows-subtract", "0"])
+    check(
+        exc is None and exc_s is None,
+        "the node configs generate (%s, %s)" % (exc, exc_s),
+    )
+    if None in (plain, sub):
+        return
+    added = sorted(set(sub) - set(plain))
+    check(
+        added
+        == [
+            "gnss0_rows_subtract",
+            "gnss0_rows_subtract_buf",
+            "gnss0_rows_subtract_sink",
+        ],
+        "three blocks are added, on GPU 0 only (%s)" % (added,),
+    )
+    check(
+        all(sub[k] == plain[k] for k in plain),
+        "no other block changes: %s" % ([k for k in plain if sub[k] != plain[k]],),
+    )
+    st, p0 = sub["gnss0_rows_subtract"], sub["gnss_n2_project"]["proj_0"]
+    rows = sub["gnss0_n2dual"]["gnss_rows"]
+    check(
+        (st["live_buf"], st["basis_buf"], st["rows_tiles_buf"], st["rows_ctl_buf"])
+        == (
+            "gnss0_n2live",
+            "gnss0_lane_basis",
+            "gnss0_rows_tiles_buf",
+            "gnss0_rows_ctl_buf",
+        )
+        and st["rows_path"] == "/gnss0_n2dual"
+        and st["stations"] == p0["stations"]
+        and st["num_local_freq"] == p0["num_local_freq"]
+        and p0["basis_buf"] == "gnss0_lane_basis",
+        "the stage reads the projector's live blocks and lane basis and the half's rows",
+    )
+    check(
+        len(st["row_freq_ids"]) == len(rows)
+        and all(
+            ids == sub["gnss0_records"]["chains"][r["name"]]["channel_ids"]
+            and len(ids) == len(r["channels"])
+            for ids, r in zip(st["row_freq_ids"], rows)
+        ),
+        "each row's channel ids, in gnss_rows order",
+    )
+    n, S = len(p0["stations"]), p0["num_local_freq"]
+    check(
+        sub["gnss0_rows_subtract_buf"]["frame_size"]
+        == 64 + (4 * n + 7) // 8 * 8 + S * (16 + 16 * (n * (n + 1) // 2)),
+        "the record buffer holds the header, stations and two lower triangles per slot",
+    )
+    exc_c, _ = _lane_transfer_node(
+        flags=base[:-2] + ["--n2-project-gpu", "1", "--rows-subtract", "0"]
+    )
+    check(
+        exc_c is not None and "--n2-project-gpu" in exc_c,
+        "refused where GPU 0 projects on the CPU (%s)" % exc_c,
+    )
+
+
 def test_n2_project_gpu():
     """--n2-project-gpu 0: GPU 0's projection runs in its run_n2k (cudaGnssN2Project after the
     stock cudaCorrelator, the applied record copied out to N2Accumulate, which reads the stock
