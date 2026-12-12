@@ -1232,8 +1232,9 @@ nodes:
     # cx43 ran the native deflation on three workers first (12-04 21:12Z, cores fixed 22:06Z); now common.
     # Lane plan step 2 (KV 12-08): cx43 projects its carried channels from the gather's plan.
     # cx43 carried the model lanes (12-11) and the lane response's line fit (12-12) as canaries;
-    # the model lanes and the lane response are in common since 12-12.
-    cx43: {rows-capture: "0", lane-dump-period-s: 0.04, fleet-lane-plan: true}
+    # the model lanes and the lane response are in common since 12-12. cx43 measures the model
+    # sources for the relay's per-satellite gate (canary 12-12, KV: model_sources.py "gate").
+    cx43: {rows-capture: "0", lane-dump-period-s: 0.04, fleet-lane-plan: true, n2-project-lane-model-measure-every: 4}
     cx44: {fleet-lane-plan: true}
     # #190 canary, second attempt (the first, 10-20 12:16-12:27Z, relaunched every ~3 min: the
     # assembler slot was already at ~99% on the fleet binary at 96 elements, the elem
