@@ -186,6 +186,52 @@ def test_inst_stage():
     )
 
 
+def test_model_gate():
+    """A gated group's decoys and "apply" go only to GPUs that measure; a GPU's sums are
+    taken whole after a list reached it (the node restarted them), else less the last read.
+    """
+    grp = [
+        {"name": "gw/A", "fids": [[6450, 6460]], "apply": True},
+        {"name": "gw/A/decoy", "fids": [[6450, 6460]], "apply": False, "decoy": True},
+        {"name": "gw/B", "fids": [[6450, 6460]], "apply": False},
+    ]
+    meas, old = _Unit("cx43/0", [6455]), _Unit("cx44/0", [6455])
+    meas.measures = True
+    check(
+        lane_relay.model_for(meas, grp)
+        == [
+            {"name": "gw/A", "fids": [[6450, 6460]], "apply": True},
+            {"name": "gw/A/decoy", "fids": [[6450, 6460]], "apply": False},
+            {"name": "gw/B", "fids": [[6450, 6460]], "apply": False},
+        ],
+        "a measuring GPU gets every entry, the decoy marker left behind",
+    )
+    check(
+        lane_relay.model_for(old, grp)
+        == [
+            {"name": "gw/A", "fids": [[6450, 6460]]},
+            {"name": "gw/B", "fids": [[6450, 6460]]},
+        ],
+        "a GPU that does not measure: no decoys and no apply (all projected, as before)",
+    )
+    r1 = [{"name": "gw/A", "n": 30, "z2": 60.0}, {"name": "gw/B", "n": 30, "z2": 31.0}]
+    d, last = lane_relay.model_sums(r1, None, False)
+    check(
+        d == {"gw/A": (30, 60.0), "gw/B": (30, 31.0)}, "the first read is taken whole"
+    )
+    r2 = [{"name": "gw/A", "n": 50, "z2": 90.0}, {"name": "gw/B", "n": 50, "z2": 52.0}]
+    d, last = lane_relay.model_sums(r2, last, False)
+    check(
+        d == {"gw/A": (20, 30.0), "gw/B": (20, 21.0)},
+        "no list since: the last read is taken off (%s)" % d,
+    )
+    r3 = [{"name": "gw/A", "n": 12, "z2": 13.0}]
+    d, last = lane_relay.model_sums(r3, last, True)
+    check(
+        d == {"gw/A": (12, 13.0)}, "a list reached it: the node restarted, taken whole"
+    )
+
+
 def test_inst_errors_are_logged():
     """A failed get_lane_inst is logged, rate-limited, naming the url, as set_lanes is."""
     relay = lane_relay.Relay.__new__(lane_relay.Relay)
@@ -219,6 +265,7 @@ def test_inst_errors_are_logged():
 class _Unit:
     def __init__(self, name, live):
         self.name, self.node, self.live = name, name.split("/")[0], live
+        self.measures = False
 
     def wants(self, ranges):
         return lane_relay.Gpu.wants(self, ranges)

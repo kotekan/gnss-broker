@@ -160,6 +160,99 @@ def test_group():
     )
 
 
+def test_gate():
+    """A gated group lists each satellite and a decoy, unprojected until the fleet's
+    measurements put the track above its decoy by on_sigma; it stays projected down to
+    off_sigma, and a satellite with nothing measured for window_s is forgotten."""
+    los = {"A": unit(90.0, 30.0), "B": unit(250.0, 50.0)}
+    sats = [("A", 100, "A"), ("B", 200, "B")]
+    saved = MS.enu
+    MS.enu = lambda sat, t: np.array([los[sat]] * len(t))
+    try:
+        g = MS.Group({"gate": {"min_n": 50}}, sats=sats, name="gw1268")
+        g.set_locked(set(), 0.0)
+        fids = [(6443, 6546)]
+        t0 = 1.0
+        g.set_locked(set(), t0)
+        out = g.listing(t0, fids)
+        check(
+            [(it["name"], it["apply"], it.get("decoy", False)) for it in out]
+            == [
+                ("gw1268/A", False, False),
+                ("gw1268/A/decoy", False, True),
+                ("gw1268/B", False, False),
+                ("gw1268/B/decoy", False, True),
+            ],
+            "each satellite and its decoy, named by group, none projected yet",
+        )
+        d = np.array(out[1]["los"])
+        dl = MS.GATE_DEFAULTS["decoy_dlm"]
+        check(
+            np.isclose(np.linalg.norm(d), 1.0)
+            and d[2] > los["A"][2]
+            and np.allclose(np.abs(d[:2] - los["A"][:2]), dl),
+            "the decoy is the track moved %.3f in each direction cosine towards the zenith"
+            % dl,
+        )
+
+        def st(
+            a, b
+        ):  # mean z^2 on A's track and B's, 100 measurements each, decoys at 1
+            return {
+                "gw1268/A": (100, 100.0 * a),
+                "gw1268/A/decoy": (100, 100.0),
+                "gw1268/B": (100, 100.0 * b),
+                "gw1268/B/decoy": (100, 100.0),
+            }
+
+        changed = g.gate_update(st(2.0, 1.0), t0 + 1.0)
+        check(
+            [(k, on) for k, on, _, _ in changed] == [("gw1268/A", True)]
+            and abs(g.score["A"][0] - 1.0 / np.sqrt(0.02)) < 1e-9,
+            "A at 2x its decoy (score %.2f) is projected, B at 1x is not"
+            % g.score["A"][0],
+        )
+        out = g.listing(t0 + 1.0, fids)
+        check(
+            [it["apply"] for it in out] == [True, False, False, False],
+            "the listing carries the decision; a decoy never",
+        )
+        # within the window the old measurements still count: (1.0 + 0.1) / 200 / 0.1 = 5.5
+        g.gate_update(st(1.1, 1.0), t0 + 2.0)
+        check(
+            g.on["A"] and abs(g.score["A"][0] - 5.5) < 1e-9,
+            "between off_sigma and on_sigma (%.2f) it stays projected"
+            % g.score["A"][0],
+        )
+        g.gate_update(st(1.0, 1.0), t0 + 11.5)
+        check(
+            not g.on["A"] and g.score["A"][0] < 2.0,
+            "once the window holds only the decoy's level it is not projected",
+        )
+        g.gate_update({}, t0 + 30.0)
+        check(
+            "A" not in g.on and "B" not in g.on,
+            "nothing measured for window_s: forgotten",
+        )
+        few = {"gw1268/A": (20, 200.0), "gw1268/A/decoy": (20, 20.0)}
+        g.set_locked(set(), t0 + 31.0)
+        g.listing(t0 + 31.0, fids)
+        g.gate_update(few, t0 + 31.0)
+        check(
+            not g.on["A"] and g.score["A"][0] is None,
+            "fewer than min_n measurements: no decision",
+        )
+        ungated = MS.Group({}, sats=sats, name="gw")
+        ungated.set_locked(set(), t0)
+        check(
+            [it["name"] for it in ungated.listing(t0, fids)] == ["A", "B"]
+            and ungated.gate_update(st(5.0, 5.0), t0) == [],
+            "without a gate: the satellite's own name, no decoy, nothing to update",
+        )
+    finally:
+        MS.enu = saved
+
+
 def test_fid_range():
     lo, hi = MS.fid_range(1221.0, 1235.0)
     check(

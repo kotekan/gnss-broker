@@ -5532,6 +5532,15 @@ def main():
         "--lane-inst-phase",
     )
     ap.add_argument(
+        "--n2-project-lane-model-measure-every",
+        type=int,
+        default=0,
+        help="GnssN2Project measures each modelled emitter on each channel once in this many "
+        "frames and reports the sums in get_lanes, for the lane relay's per-satellite gate "
+        '(lane_model_measure_every; model_sources.py "gate"). 0: off. Needs '
+        "--n2-project-lane-model and --n2-project-lane-inchannel",
+    )
+    ap.add_argument(
         "--n2-project-gpu",
         type=str,
         default="",
@@ -6732,6 +6741,19 @@ def main():
                             "instrumental phase table)"
                         )
                     _stage["lane_model"] = True
+                if args.n2_project_lane_model_measure_every:
+                    if args.n2_project_lane_model_measure_every < 0 or not (
+                        args.n2_project_lane_model and args.n2_project_lane_inchannel
+                    ):
+                        raise SystemExit(
+                            "--n2-project-lane-model-measure-every needs a count > 0, "
+                            "--n2-project-lane-model and --n2-project-lane-inchannel (the "
+                            "sources arrive with lane_model and are measured on the in-channel "
+                            "block)"
+                        )
+                    _stage["lane_model_measure_every"] = int(
+                        args.n2_project_lane_model_measure_every
+                    )
                 _missing = sorted(
                     set(_stage["tracker_stations"])
                     - set(_st)

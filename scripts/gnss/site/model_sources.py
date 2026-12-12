@@ -36,6 +36,19 @@ satellite's (the phase table is from an unpolarised source), so its effect rests
 in-channel measurement, which takes the two halves as separate pointers. Without a lock list
 younger than GROUP_STATUS_MAX_AGE_S the group lists nothing. "nodes" keeps the group's entries
 to those nodes (lane_relay.py), for a canary.
+
+A group with "gate": {"on_sigma", "off_sigma", "window_s", "min_n", "decoy_dlm"} (each
+optional) projects a satellite only once the fleet sees it transmitting in the group's bands.
+Its entries are named "<group>/<satellite>", each with a decoy "<group>/<satellite>/decoy" that
+is never projected: the same track moved by decoy_dlm in both direction cosines towards the
+zenith. The array's first grating lobes are 0.038 and 0.028 away in direction cosine (6.3 and
+8.5 m spacings at 1.25 GHz), so 0.012 puts the decoy 0.017 from the satellite and at least
+0.020 from each lobe, five or more of the array's 0.0032 resolution: it sees the same sky but
+neither the satellite nor its aliases. The nodes with lane_model_measure_every measure both
+(GnssN2Project: the sum of z^2 outside the basis' other lanes, ~1 per measurement on noise) and
+lane_relay.py feeds the fleet's sums to gate_update. Over the last window_s, score = (mean z^2
+on the track - on the decoy) / its noise rms, the decoy's mean as the noise level; a satellite
+is projected from score >= on_sigma until it falls below off_sigma, and starts unprojected.
 """
 import argparse
 import glob
@@ -66,6 +79,13 @@ GROUP_ELEMENTS_S = 600.0  # the newest element file is looked for this often
 GROUP_STATUS_S = 2.0  # the broker's lock list is read this often (its cycle),
 GROUP_STATUS_MAX_AGE_S = 6.0  # and not used when older than this
 GROUP_STATUS_TIMEOUT_S = 0.3
+GATE_DEFAULTS = {
+    "on_sigma": 6.0,  # projected from this score,
+    "off_sigma": 2.0,  # until it falls below this
+    "window_s": 10.0,  # the sums of the last this many seconds
+    "min_n": 200,  # measurements of each, track and decoy, before a decision
+    "decoy_dlm": 0.012,  # the decoy's offset in each direction cosine
+}
 
 
 def fid_range(lo_mhz, hi_mhz):
@@ -84,7 +104,7 @@ def load_sources(path):
                 raise ValueError("bad model source %r" % (s,))
             s["fids"] = [fid_range(lo, hi) for lo, hi in s["bands_mhz"]]
             s["resp"] = {}
-            s["grp"] = Group(s["group"])
+            s["grp"] = Group(s["group"], name=s["name"])
             continue
         if not all(k in s for k in ("name", "norad", "tle", "bands_mhz")):
             raise ValueError("bad model source %r" % (s,))
@@ -162,11 +182,26 @@ def el_az(los):
     )
 
 
+def decoy_los(los, dlm):
+    """The decoy's line of sight: `los` moved by `dlm` in each direction cosine towards the
+    zenith."""
+    e = float(los[0]) - math.copysign(dlm, float(los[0]))
+    n = float(los[1]) - math.copysign(dlm, float(los[1]))
+    return np.array([e, n, math.sqrt(max(0.0, 1.0 - e * e - n * n))])
+
+
 class Group:
     """A library's transmitting satellites, listed while they are up and not locked."""
 
-    def __init__(self, spec, sats=None):
+    def __init__(self, spec, sats=None, name=""):
         self.spec = spec
+        self.name = name
+        self.gate = None
+        if spec.get("gate") is not None:
+            self.gate = dict(GATE_DEFAULTS, **spec["gate"])
+        self.on = {}  # gated: satellite -> projected
+        self.hist = {}  # gated: satellite -> [(t, n, z2, n_decoy, z2_decoy)]
+        self.score = {}  # gated: satellite -> (score, n, n_decoy) at the last update
         self.el_min = float(spec.get("el_min_deg", 0.0))
         self.el_max = float(spec.get("el_max_deg", 90.0))
         self.margin = float(spec.get("mask_margin_deg", 1.0))
@@ -274,8 +309,56 @@ class Group:
             }
             if self.nodes:
                 item["nodes"] = self.nodes
+            if self.gate is None:
+                out.append(item)
+                continue
+            item["name"] = "%s/%s" % (self.name, nm)
+            item["apply"] = self.on.setdefault(nm, False)
             out.append(item)
+            dl, dl1 = (decoy_los(x, self.gate["decoy_dlm"]) for x in (los, los1))
+            out.append(
+                dict(
+                    item,
+                    name=item["name"] + "/decoy",
+                    los=[float(x) for x in dl],
+                    los_rate=[float(x) for x in dl1 - dl],
+                    apply=False,
+                    decoy=True,
+                )
+            )
         return out
+
+    def gate_update(self, stats, t):
+        """One relay cycle's fleet sums, {entry name: (n, sum of z^2)}: each listed
+        satellite's window, score and projected state. A satellite with nothing in its window
+        is forgotten."""
+        if self.gate is None:
+            return []
+        g, changed = self.gate, []
+        for nm in list(self.on):
+            key = "%s/%s" % (self.name, nm)
+            n, z2 = stats.get(key, (0, 0.0))
+            nd, zd = stats.get(key + "/decoy", (0, 0.0))
+            h = self.hist.setdefault(nm, [])
+            if n > 0 or nd > 0:
+                h.append((t, n, z2, nd, zd))
+            h[:] = [x for x in h if x[0] > t - g["window_s"]]
+            if not h:
+                del self.hist[nm], self.on[nm]
+                self.score.pop(nm, None)
+                continue
+            sn, sz, sdn, sdz = (sum(x[i] for x in h) for i in range(1, 5))
+            if sn < g["min_n"] or sdn < g["min_n"] or not sdz > 0.0:
+                self.score[nm] = (None, sn, sdn)
+                continue
+            mu = sdz / sdn
+            score = (sz / sn - mu) / (mu * math.sqrt(1.0 / sn + 1.0 / sdn))
+            self.score[nm] = (score, sn, sdn)
+            was = self.on[nm]
+            self.on[nm] = score >= g["on_sigma"] or (was and score >= g["off_sigma"])
+            if self.on[nm] != was:
+                changed.append((key, self.on[nm], score, sn))
+        return changed
 
 
 def listing(t, sources):

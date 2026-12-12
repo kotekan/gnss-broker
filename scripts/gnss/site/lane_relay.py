@@ -28,7 +28,11 @@
        whose config has lane_model also carries "model": the emitters of FILE no chain tracks
        (model_sources.py), those above the horizon whose bands meet its live channels, each a
        line of sight, its rate and its channels, with a learned response where one is held;
-       [] when none is up, omitted when the list cannot be made.
+       [] when none is up, omitted when the list cannot be made. A gated group's satellites
+       (model_sources.py "gate") are projected only once the GPUs whose get_lanes reports
+       "model" (lane_model_measure_every) see them transmitting: those GPUs get every entry,
+       decoys and "apply" included; the others get the group's satellites without the gate,
+       as before. DIR/current.json's "gate" holds each gated satellite's state and score.
   show One cycle, printed: per GPU what it serves and what it would receive. Nothing posted.
 
 Reads config/gnss_fleet_chord.yaml (fleet-lane-transfer), config/chord_gnss_node.yaml
@@ -149,12 +153,36 @@ def gpu_offsets(nodes_path):
 
 def model_for(u, model):
     """The modelled emitters GPU `u` gets: those whose bands meet its live channels, and of a
-    group kept to some nodes ("nodes", model_sources.py) only where u's node is one."""
-    return [
-        {k: v for k, v in m.items() if k != "nodes"}
-        for m in model
-        if u.wants(m["fids"]) and (not m.get("nodes") or u.node in m["nodes"])
-    ]
+    group kept to some nodes ("nodes", model_sources.py) only where u's node is one. A GPU
+    that does not measure them gets no decoys and no "apply": every satellite is projected.
+    """
+    out = []
+    for m in model:
+        if not u.wants(m["fids"]) or (m.get("nodes") and u.node not in m["nodes"]):
+            continue
+        if m.get("decoy") and not u.measures:
+            continue
+        drop = ("nodes", "decoy") if u.measures else ("nodes", "decoy", "apply")
+        out.append({k: v for k, v in m.items() if k not in drop})
+    return out
+
+
+def model_sums(reply, last, reset):
+    """A GPU's get_lanes "model" as {name: (n, sum of z^2)} since the previous read: the node
+    restarts its sums when it takes a new list (`reset`), else the previous read `last` is
+    taken off."""
+    now = {}
+    for m in reply:
+        n0, z0 = now.get(m["name"], (0, 0.0))
+        now[m["name"]] = (n0 + int(m["n"]), z0 + float(m["z2"]))
+    if reset or last is None:
+        return now, now
+    delta = {}
+    for k, (n, z2) in now.items():
+        pn, pz = last.get(k, (0, 0.0))
+        if n >= pn:
+            delta[k] = (n - pn, max(0.0, z2 - pz))
+    return delta, now
 
 
 def model_label(s):
@@ -178,6 +206,8 @@ class Gpu:
         self.protect = bool(stage.get("lane_protect", False))
         # lane_model: its set_lanes carries the modelled emitters (--model)
         self.model = bool(stage.get("lane_model", False))
+        # its get_lanes reports the model sources' measurements (lane_model_measure_every)
+        self.measures = False
         live = stage.get("live_freq_ids", []) or []
         self.live = sorted(int(f) for f in live if int(f) % 16 == offset)
         self.base = "http://%s:%d/gnss_n2_project/proj_%d" % (node, PORT, gpu)
@@ -316,6 +346,9 @@ class Relay:
             model_sources.load_sources(a.model) if getattr(a, "model", None) else None
         )
         self.model, self.model_names = None, None
+        # gated groups: the fleet's measurements this cycle, {name: (n, z2)}; per GPU the last
+        # read and whether a model list has reached it since (the node then restarted its sums)
+        self.model_stats, self.model_last, self.model_reset = {}, {}, {}
         self.pool = concurrent.futures.ThreadPoolExecutor(max(4, 2 * len(self.units)))
         log(
             "lane relay: %d GPU(s), %d source(s), %d receiver(s); transfers %s"
@@ -392,6 +425,7 @@ class Relay:
         status = {}
         best = {}
         powers = {}
+        stats = {}
         for u, r in self.pool.map(self.get, srcs):
             if "error" in r:
                 status[u.name] = {"error": r["error"]}
@@ -407,6 +441,16 @@ class Relay:
                 "lanes": len(lanes),
                 "n": r.get("n"),
             }
+            u.measures = "model" in r
+            if u.measures:
+                d, self.model_last[u.name] = model_sums(
+                    r["model"] or [],
+                    self.model_last.get(u.name),
+                    self.model_reset.pop(u.name, False),
+                )
+                for k, (n, z2) in d.items():
+                    n0, z0 = stats.get(k, (0, 0.0))
+                    stats[k] = (n0 + n, z0 + z2)
             for L in lanes:
                 tag, prn = parse_owner(L.get("owner", ""))
                 if tag is None or (tag not in self.table and tag not in self.bright):
@@ -415,6 +459,7 @@ class Relay:
                 key = (tag, prn)
                 if key not in best or L["coh"] > best[key][0]["coh"]:
                     best[key] = (L, u)
+        self.model_stats = stats
         return best, status, powers
 
     def read_phase(self):
@@ -531,10 +576,38 @@ class Relay:
                 )
         if failed == len(self.msrc):
             return None
-        names = sorted(set(m["name"] for m in out))
+        names = sorted(set(m["name"] for m in out if not m.get("decoy")))
         if names != self.model_names:
             log("model: %s" % (", ".join(names) or "none up"))
             self.model_names = names
+        return out
+
+    def gate_update(self, t=None):
+        """The gated groups' decisions from this cycle's measurements."""
+        t = time.time() if t is None else t
+        for s in getattr(self, "msrc", None) or []:
+            if "grp" not in s or s["grp"].gate is None:
+                continue
+            for key, on, score, n in s["grp"].gate_update(self.model_stats, t):
+                log(
+                    "gate: %s %s (score %.1f over %d measurements)"
+                    % (key, "projected" if on else "not projected", score, n)
+                )
+
+    def gate_status(self):
+        out = {}
+        for s in getattr(self, "msrc", None) or []:
+            if "grp" not in s or s["grp"].gate is None:
+                continue
+            g = s["grp"]
+            for nm, on in sorted(g.on.items()):
+                sc, n, nd = g.score.get(nm, (None, 0, 0))
+                out["%s/%s" % (g.name, nm)] = {
+                    "on": on,
+                    "score": None if sc is None else round(sc, 2),
+                    "n": n,
+                    "n_decoy": nd,
+                }
         return out
 
     def body_for(
@@ -608,6 +681,7 @@ class Relay:
                         ERR_EVERY_S,
                     )
         self.protect = self.make_protect()
+        self.gate_update()
         self.model = self.make_model()
         rx_status = {}
         if post:
@@ -646,6 +720,8 @@ class Relay:
                     )
                 else:
                     rx_status[u.name] = {"sent": n_sent, "ready": bool(r.get("ready"))}
+                    if "model" in body:
+                        self.model_reset[u.name] = True
         status = {
             "t": time.time(),
             "cycle_s": round(time.monotonic() - t0, 3),
@@ -684,8 +760,11 @@ class Relay:
             "model": (
                 None
                 if getattr(self, "msrc", None) is None
-                else sorted(set(m["name"] for m in self.model or []))
+                else sorted(
+                    set(m["name"] for m in self.model or [] if not m.get("decoy"))
+                )
             ),
+            "gate": self.gate_status(),
         }
         return status
 
