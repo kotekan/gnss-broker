@@ -221,6 +221,14 @@ class TestPostCadence(_Case):
         slow = _posts([(t, {}) for t in self.CYCLES], az_rate=0.06, el_rate=0.0)
         self.assertEqual([t for t, _ in slow], [1000, 1030, 1060])
 
+    def test_an_assembler_that_failed_is_retried_every_30_s(self):
+        """Posting every cycle, a node that hangs costs its timeout once per 30 s, not per
+        cycle; the others keep their posts."""
+        tried = []
+        fast = _posts([(t, {}) for t in self.CYCLES], az_rate=0.3, el_rate=0.1, down=tried)
+        self.assertEqual([t for t, _ in fast], list(self.CYCLES))
+        self.assertEqual(tried, [1000, 1030, 1060])
+
     def test_a_guowang_pass_arms_the_freeze_within_a_cycle(self):
         """Across the boresight at 0.34 deg/s (1100 km): the first "_bore" inside the 6 deg
         freeze cone is posted within one cycle of the entry, where the 30 s cadence alone
@@ -234,9 +242,11 @@ class TestPostCadence(_Case):
         self.assertEqual([t for t, b in posts if b["_bore"][0] > 10.0], [1000])
 
 
-def _posts(cycles, az_rate=0.01, el_rate=-0.02):
+def _posts(cycles, az_rate=0.01, el_rate=-0.02, down=None):
     """[(t0, body)]: what stage_almanac_predict posts to the assemblers over `cycles`, one
-    (t0, transit sky) per cycle. The chain's one satellite is at el 45 with these rates, deg/s."""
+    (t0, transit sky) per cycle. The chain's one satellite is at el 45 with these rates, deg/s.
+    With `down` (a list) a second assembler, on cx27, refuses every post, and the cycles that
+    tried it are appended to the list."""
     posts = []
     ctx = types.SimpleNamespace(
         args=types.SimpleNamespace(
@@ -259,7 +269,8 @@ def _posts(cycles, az_rate=0.01, el_rate=-0.02):
         alm_sys="G",
         alm_min_prn=1,
         alm_now=lambda: datetime.fromtimestamp(T_GW, tz=timezone.utc),
-        dll_combiners=["http://cx19:12048/n2combine"],
+        dll_combiners=["http://cx19:12048/n2combine"]
+        + ([] if down is None else ["http://cx27:12048/n2combine"]),
         geom_post_t=[0.0],
         transit_pd=None,
         publisher=None,
@@ -272,7 +283,15 @@ def _posts(cycles, az_rate=0.01, el_rate=-0.02):
     row = (-1200.0, 0.4, 45.0, 2.1e7, 1e-5, 120.0, az_rate, el_rate, 1.7e9)
     saved = (almanac.brdc_predict, almanac._post, almanac._log_rl, almanac.timebase)
     almanac.brdc_predict = lambda *a: {5: row}
-    almanac._post = lambda url, body, timeout=5.0: posts.append((ctx.t0, body))
+
+    def _post(url, body, timeout=5.0):
+        if "cx27" in url:
+            down.append(ctx.t0)
+            raise OSError("timed out")
+        posts.append((ctx.t0, body))
+
+    almanac._post = _post
+    almanac._geom_post_failed.clear()
     almanac._log_rl = lambda key, msg, every_s=10.0: None
     almanac.timebase = types.SimpleNamespace(observe=lambda c, log_rl: None)
     try:

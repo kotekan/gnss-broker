@@ -38,6 +38,10 @@ _POST_S = 30.0
 _LEO_POST_S = 1.5
 _LEO_NEAR_DEG = 10.0
 _FAST_DEG_S = 0.05
+# When each assembler's geometry post last failed. The posts go one after another with a 2 s
+# timeout, so an assembler that failed is tried again only _POST_S later: a node that hangs
+# must not add seconds to every cycle of a chain that posts every cycle.
+_geom_post_failed = {}
 # How often an FDMA chain's missing carrier offsets are looked for (_refresh_fdma), s
 FDMA_REFRESH_S = 60.0
 # The PRNs a GPS, Galileo, BeiDou or GLONASS chain may warm-search (searchhint._warm_hints): each
@@ -334,6 +338,8 @@ def stage_almanac_predict(ctx):
                 if _body:
                     _okc = 0
                     for _u2 in ctx.dll_combiners:
+                        if ctx.t0 - _geom_post_failed.get(_u2, -_POST_S) < _POST_S:
+                            continue
                         _asm = _u2.replace("n2combine", "n2assemble")
                         try:
                             _post(
@@ -342,6 +348,7 @@ def stage_almanac_predict(ctx):
                             )
                             _okc += 1
                         except Exception as _e2:
+                            _geom_post_failed[_u2] = ctx.t0
                             _log_rl(
                                 "geom-post",
                                 "sat-geometry post failed (%s): %s" % (_u2, _e2),
