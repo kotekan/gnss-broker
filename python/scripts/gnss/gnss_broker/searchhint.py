@@ -13,7 +13,13 @@ so the error sustains itself. See `clockbias.py`.
 """
 
 from gnss_broker.transport import _post, _log, _log_rl, axis_now, now_utc_s
-from gnss_broker.clockhealth import dr_solve_healthy, nh_joint_settled
+from gnss_broker.clockbias import bias_narrow_ok
+from gnss_broker.clockhealth import (
+    dr_solve_healthy,
+    nh_dop_gate_hz,
+    nh_dop_resid_hz,
+    nh_joint_settled,
+)
 from gnss_broker.deadreckon import dr_owns_unhinted
 
 # A PRN no orbit source predicts (ctx.unpredicted) is searched over the whole MEO Doppler range
@@ -60,8 +66,9 @@ def stage_narrow_search(ctx):
     the detectors.
 
     Doppler hints cover every up, capable PRN, with the narrow margin once the clock bias is
-    solved and not stale and the wide margin otherwise (see the module docstring), widened by
-    the Doppler's own change over one pass. With
+    solved, not stale and not an unconfirmed adoption (clockbias.bias_narrow_ok), and the wide
+    margin otherwise (see the module docstring), widened by the Doppler's own change over one
+    pass. With
     --hint-skip-dr a locked PRN this chain can dead-reckon gets none
     (deadreckon.dr_owns_unhinted). With --warm-search-prns the PRNs no orbit source predicts
     are hinted too (_warm_hints).
@@ -69,7 +76,7 @@ def stage_narrow_search(ctx):
     if ctx.args.narrow_search and ctx.args.almanac and (ctx.pred or ctx.unpredicted):
         margin = (
             ctx.args.search_margin_hz
-            if ctx.cb.ema is not None and not ctx.cb.stale
+            if bias_narrow_ok(ctx.cb)
             else ctx.args.search_margin_wide_hz
         )
         only = getattr(ctx.args, "detectors_prns", None)
@@ -188,6 +195,14 @@ def stage_narrow_search(ctx):
                     ):
                         continue
                     ctx.nho.last_rh[_p] = _rh
+                    # An overlay sideband (clockhealth.nh_dop_gate_hz) teaches nothing.
+                    _b = getattr(ctx, "best", {}).get(_p) or getattr(
+                        ctx, "monitor_best", {}
+                    ).get(_p)
+                    if _b is not None and _b[3] == _rh:
+                        _gate = nh_dop_gate_hz(ctx)
+                        if _gate > 0.0 and abs(nh_dop_resid_hz(ctx, _p, _b[1])) > _gate:
+                            continue
                     _t = ctx.utc0_sample0 + _rh / ctx.args.hops_per_sec
                     ctx.nho.off_hist.append(
                         (_t, (_pred_nh(_p, _t) - _nh) % ctx.args.nh_overlay_len)
@@ -284,10 +299,12 @@ def stage_narrow_search(ctx):
                 int(margin),
                 (
                     "bias solved"
-                    if ctx.cb.ema is not None and not ctx.cb.stale
-                    else "bias STALE, wide re-solve"
-                    if ctx.cb.ema is not None
+                    if bias_narrow_ok(ctx.cb)
                     else "pre-solve wide"
+                    if ctx.cb.ema is None
+                    else "bias STALE, wide re-solve"
+                    if ctx.cb.stale
+                    else "bias UNCONFIRMED, wide"
                 ),
                 pushed,
                 len(ctx.detectors),

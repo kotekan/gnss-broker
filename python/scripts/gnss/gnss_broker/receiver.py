@@ -88,6 +88,7 @@ class Receiver(object):
         self._code = {}  # (band, chain) -> _Shared (dimensionless l-a)
         self._dr = {}  # (band, chain) -> _Shared (chips, + drift in extra)
         self._freq = {}  # chain -> _Shared (oscillator fractional frequency error)
+        self._freq_conf = None  # (fractional frequency error, t): the last confirmed one
         self._clkmod = {}  # chain -> _Shared (the receiver clock in seconds,
         # known mod extra["epoch_s"], e.g. the NH joint
         # fit's clock mod 20 ms): what extends a
@@ -355,18 +356,34 @@ class Receiver(object):
         """
         return self._best(self._code, exclude, max_age_s, t_now, key2=None)
 
-    def contribute_freq_bias(self, chain, frac, n_sats, t):
+    def contribute_freq_bias(self, chain, frac, n_sats, t, n_agree=None):
         """Publish the oscillator's fractional frequency error: a chain's solved clock-frequency
         bias over its carrier. Receiver-wide, like (l-a). freq_bias gives it to a chain with no
         detections of its own, which on a free-running oscillator has no other way to know
-        its seeds' Doppler offset or its clock's drift."""
+        its seeds' Doppler offset or its clock's drift. Its weight is the number of satellites
+        that agree on it (clockbias.bias_agreement), n_sats when not given."""
         if frac is None:
             return
+        w = n_sats if n_agree is None else n_agree
         with self._lock:
-            self._freq[chain] = _Shared(float(frac), chain, int(n_sats or 0), t)
+            self._freq[chain] = _Shared(float(frac), chain, int(w or 0), t)
 
     def freq_bias(self, exclude=None, max_age_s=120.0, t_now=None):
         return self._best(self._freq, exclude, max_age_s, t_now, key2=None)
+
+    def confirm_freq_bias(self, frac, t):
+        """Record a fractional frequency error confirmed at t: solved from enough agreeing
+        satellites, or the joint state's clock rate (almanac.adopt_freq_bias)."""
+        with self._lock:
+            self._freq_conf = (float(frac), t)
+
+    def freq_bias_confirmed(self, frac, tol_frac, max_age_s, t_now):
+        """Is `frac` within tol_frac of the error last confirmed, no more than max_age_s ago? A
+        donor whose satellites drop from three to two keeps a bias confirmed a minute ago; one
+        that jumps does not."""
+        with self._lock:
+            c = self._freq_conf
+        return c is not None and t_now - c[1] <= max_age_s and abs(frac - c[0]) <= tol_frac
 
     def contribute_dr_clock(
         self,
@@ -461,21 +478,22 @@ class Receiver(object):
             )
 
     def contribute_clock_mod_epoch(
-        self, chain, seconds, epoch_s, n_sats, t, healthy=None
+        self, chain, seconds, epoch_s, n_sats, t, healthy=None, guard=None
     ):
         """The receiver clock as a time, known mod epoch_s. Contributed by an estimator that
         resolves a longer modulus than a primary code period: the NH joint fit (--nh-joint;
         clock mod 20 ms from the strong GPS satellites' votes). Consumers use it to extend a
-        precise short-window donor clock across their own longer code period."""
+        precise short-window donor clock across their own longer code period. `guard` is what
+        the fit passed (seeding._nh_joint_guard); only a healthy, guarded record is saved."""
         with self._lock:
             self._clkmod[chain] = _Shared(
                 float(seconds),
                 chain,
                 int(n_sats or 0),
                 t,
-                extra={"epoch_s": float(epoch_s), "healthy": healthy},
+                extra={"epoch_s": float(epoch_s), "healthy": healthy, "guard": guard},
             )
-            if healthy:
+            if healthy and guard:
                 self._save_clock_mod(self._clkmod[chain])
 
     # The record is a constant of the F-engine's run (clock_mod_epoch), not of this process: a
@@ -484,7 +502,9 @@ class Receiver(object):
     # at three restarts, the record +200 to +208 chips each time). So it is saved with the
     # frame 0 it was measured under, at most once a minute, and taken back when the anchor
     # latches on that same frame 0; under another frame 0 it is not, and the fit is waited for
-    # as before. It keeps its own time, so the consumers' age bounds still judge it.
+    # as before. It keeps its own time, so the consumers' age bounds still judge it. Only a
+    # record that passed the fit's guard is saved, with the guard, and one without is not taken
+    # back: a wrong period restored would outlive the restart meant to clear it.
     _CLKMOD_SAVE_S = 60.0
 
     def _save_clock_mod(self, rec):
@@ -502,6 +522,7 @@ class Receiver(object):
             "epoch_s": rec.extra["epoch_s"],
             "n_sats": rec.weight,
             "t": rec.t,
+            "guard": rec.extra["guard"],
         }
         try:
             tmp = "%s.tmp.%d" % (self._clkmod_store, os.getpid())
@@ -519,12 +540,18 @@ class Receiver(object):
             with open(self._clkmod_store) as fh:
                 doc = json.load(fh)
             anchor, chain = float(doc["anchor"]), str(doc["chain"])
+            guard = doc.get("guard")
             rec = _Shared(
                 float(doc["seconds"]),
                 chain,
                 int(doc["n_sats"]),
                 float(doc["t"]),
-                extra={"epoch_s": float(doc["epoch_s"]), "healthy": True, "restored": True},
+                extra={
+                    "epoch_s": float(doc["epoch_s"]),
+                    "healthy": True,
+                    "restored": True,
+                    "guard": guard,
+                },
             )
         except FileNotFoundError:
             return
@@ -535,6 +562,12 @@ class Receiver(object):
             self._log(
                 "clock-mod-epoch record NOT restored: it was measured under frame 0 %.6f, this "
                 "run's is %.6f; the NH joint fit will measure it" % (anchor, self._anchor)
+            )
+            return
+        if not guard:
+            self._log(
+                "clock-mod-epoch record NOT restored: it was saved without the NH joint fit's "
+                "guard (the vote's Doppler gate, the runner-up margin); the fit will measure it"
             )
             return
         self._clkmod.setdefault(chain, rec)

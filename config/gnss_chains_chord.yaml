@@ -226,6 +226,11 @@ chains:
     # agree, every detection takes its overlay segment from the consensus and keeps only its
     # measured fine phase, overriding the debounce. A strong detection that disagrees is logged.
         nh-joint: apply
+    # A detection further than this from the model's Doppler does not vote and teaches the nh
+    # hint nothing: it is an overlay sideband (clockhealth.nh_dop_gate_hz). The default is a
+    # quarter of the code rate, 250 Hz; here the hints are +-100 Hz about a bias within ~20 Hz
+    # of zero, and on 12-12 0.4 % of this chain's detections read more than 125 Hz off.
+        nh-joint-max-dop-resid-hz: 125
     # A satellite enters the cp_held seed freeze (anchor, rate and phase frozen; the DLL owns
     # the residual; CP_ERR referees) after 5 consecutive fleet-present cycles, as well as on
     # the amp_snr path, which flickers with the deep fold. fit_trusted is still required.
