@@ -34,6 +34,12 @@
 # prints the result; `broker_multi.py --list` prints each chain's resolved flags.
 
 common:
+    # Not a chain flag: where the Receiver keeps the clock-mod-epoch record (gps_l5's NH joint
+    # fit, the receiver clock mod 20 ms) across a broker restart. It is a constant of the
+    # F-engine's run, saved with its frame 0 and taken back at the start under the same one, so
+    # the chains whose code is longer than gps_l5's 1 ms window (gw_1202, gps_l2c, gal_e1c, ...)
+    # bootstrap their clock at once and do not wait for the fit to re-measure it.
+    clock-mod-store: /var/tmp/gnss-logs/clock_mod_epoch.json
   # -- the receiver: one telescope, one site, one F-engine --
     # A gnss node: the first choice for bare stage names and time0-endpoint, not a dependency
     # (#200): the anchor falls back to any tracker host and `combiner` to dll-combiners.

@@ -84,6 +84,8 @@ def load(path, cfg=None):
     common = dict(cfg.get("common") or {})
     # The interface watcher's settings (gnss_broker/iface_watch.py), not a chain flag.
     common.pop("iface", None)
+    # The Receiver's file for the clock-mod-epoch record (main), not a chain flag.
+    common.pop("clock-mod-store", None)
     chains = cfg.get("chains") or {}
     if not chains:
         sys.exit("%s defines no chains" % path)
@@ -154,7 +156,10 @@ def main():
             print("%s:\n  %s\n" % (name, " ".join(argv + extra)))
         return
 
-    rx = receiver.Receiver(log=transport._log)
+    rx = receiver.Receiver(
+        log=transport._log,
+        clock_mod_store=(cfg.get("common") or {}).get("clock-mod-store"),
+    )
     transport.set_log_tag("driver")
     # The kotekan interface this broker speaks. telem loads it on import, so a missing or
     # corrupt golden has already stopped the start, never a chain mid-run.

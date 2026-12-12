@@ -28,6 +28,8 @@ Chains are threads of one process (scripts/gnss/broker_multi.py). Every method t
 writes shared state takes the one RLock (time_anchor's fetch and brdc's build run outside it),
 and a contributed _Shared is replaced, never mutated.
 """
+import json
+import os
 import threading
 
 from .transport import _log
@@ -73,11 +75,15 @@ class _Shared(object):
 class Receiver(object):
     """Instrument-scope state, shared by every chain in the process."""
 
-    def __init__(self, log=None):
+    def __init__(self, log=None, clock_mod_store=None):
         self._lock = threading.RLock()
         self._log = log or _log
         self._anchor = None  # utc0_sample0, latched once for the telescope
         self._anchor_src = None
+        # A file that keeps the clock-mod-epoch record across a restart of this process, or
+        # None (_save_clock_mod, _restore_clock_mod).
+        self._clkmod_store = clock_mod_store
+        self._clkmod_saved_t = None  # the record time last written
         self._brdc = {}  # cache key -> the {"mod","eph","eph_t"} state dict
         self._code = {}  # (band, chain) -> _Shared (dimensionless l-a)
         self._dr = {}  # (band, chain) -> _Shared (chips, + drift in extra)
@@ -279,6 +285,7 @@ class Receiver(object):
         with self._lock:
             if not self._anchor:
                 self._anchor, self._anchor_src = float(v), chain
+                self._restore_clock_mod()
                 return self._anchor
             if abs(self._anchor - float(v)) > 1e-3:
                 # Two chains disagreeing about frame 0 means the F-engine restarted between
@@ -468,6 +475,73 @@ class Receiver(object):
                 t,
                 extra={"epoch_s": float(epoch_s), "healthy": healthy},
             )
+            if healthy:
+                self._save_clock_mod(self._clkmod[chain])
+
+    # The record is a constant of the F-engine's run (clock_mod_epoch), not of this process: a
+    # restarted broker that forgot it kept every chain with a code longer than its donor's
+    # window dark until the NH joint fit had re-measured it, 1 to 20 minutes (12-12: gw_1202
+    # at three restarts, the record +200 to +208 chips each time). So it is saved with the
+    # frame 0 it was measured under, at most once a minute, and taken back when the anchor
+    # latches on that same frame 0; under another frame 0 it is not, and the fit is waited for
+    # as before. It keeps its own time, so the consumers' age bounds still judge it.
+    _CLKMOD_SAVE_S = 60.0
+
+    def _save_clock_mod(self, rec):
+        if not self._clkmod_store or not self._anchor:
+            return
+        if (
+            self._clkmod_saved_t is not None
+            and 0.0 <= rec.t - self._clkmod_saved_t < self._CLKMOD_SAVE_S
+        ):
+            return
+        doc = {
+            "anchor": self._anchor,
+            "chain": rec.src,
+            "seconds": rec.value,
+            "epoch_s": rec.extra["epoch_s"],
+            "n_sats": rec.weight,
+            "t": rec.t,
+        }
+        try:
+            tmp = "%s.tmp.%d" % (self._clkmod_store, os.getpid())
+            with open(tmp, "w") as fh:
+                json.dump(doc, fh)
+            os.replace(tmp, self._clkmod_store)
+            self._clkmod_saved_t = rec.t
+        except OSError as e:
+            self._log("clock-mod-epoch record not saved (%s): %s" % (self._clkmod_store, e))
+
+    def _restore_clock_mod(self):
+        if not self._clkmod_store:
+            return
+        try:
+            with open(self._clkmod_store) as fh:
+                doc = json.load(fh)
+            anchor, chain = float(doc["anchor"]), str(doc["chain"])
+            rec = _Shared(
+                float(doc["seconds"]),
+                chain,
+                int(doc["n_sats"]),
+                float(doc["t"]),
+                extra={"epoch_s": float(doc["epoch_s"]), "healthy": True, "restored": True},
+            )
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            self._log("clock-mod-epoch record not restored (%s): %r" % (self._clkmod_store, e))
+            return
+        if abs(anchor - self._anchor) > 1e-3:
+            self._log(
+                "clock-mod-epoch record NOT restored: it was measured under frame 0 %.6f, this "
+                "run's is %.6f; the NH joint fit will measure it" % (anchor, self._anchor)
+            )
+            return
+        self._clkmod.setdefault(chain, rec)
+        self._log(
+            "clock-mod-epoch record RESTORED from '%s': %.3f ms mod %.0f ms, measured at %.0f "
+            "under this frame 0" % (chain, rec.value * 1e3, rec.extra["epoch_s"] * 1e3, rec.t)
+        )
 
     def clock_mod_epoch(self, min_epoch_s, exclude=None, max_age_s=3600.0, t_now=None):
         """Freshest clock-mod record whose epoch covers min_epoch_s. The long default age
