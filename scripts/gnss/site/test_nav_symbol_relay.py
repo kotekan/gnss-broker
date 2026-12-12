@@ -135,6 +135,17 @@ class Take(unittest.TestCase):
             r.pending["GW_1202"], [dict(prn=703, sym0=2000, signs="++----", stream_id=6)]
         )
 
+    def test_sbas_l5_symbols_post_one_per_code_period(self):
+        # A 2 ms SBAS L5 symbol is one SBAS_L5_I_MC code period: posted as streamed.
+        r = self.relay()
+        r.targets = dict(
+            r.targets, SBAS_L5_I_MC=["http://cx43:12048/gnss0_sbas_l5_inject/set_nav_symbols"]
+        )
+        r.take(R.parse(R.pack(3, "S", 13, 133, 4, True, 5000, [1, -1, 1])[4:]), time.time())
+        self.assertEqual(
+            r.pending["SBAS_L5_I_MC"], [dict(prn=133, sym0=5000, signs="+-+", stream_id=4)]
+        )
+
     def test_value_signal_without_values_is_dropped(self):
         r = self.relay()
         r.take(R.parse(R.pack(1, "J", 11, 201, 4, True, 7, [1, 1])[4:]), time.time())

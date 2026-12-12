@@ -64,6 +64,7 @@ SIG_DESC = {
     10: "GLO_L2P",
     11: "QZSS_L6D",
     12: "QZSS_L6E",
+    13: "SBAS_L5_I_MC",
 }
 
 
@@ -95,6 +96,7 @@ SIG_NAME = {
     10: "GLO_L2P",
     11: "L6D",
     12: "L6E",
+    13: "SBAS_L5",
 }
 SIG_T = {
     1: 0.02,
@@ -109,6 +111,7 @@ SIG_T = {
     10: 0.004,
     11: 0.004,
     12: 0.004,
+    13: 0.002,
 }
 GPS_EPOCH_UNIX = 315964800.0
 GPS_MINUS_UTC_S = 18.0  # leap seconds since the GPS epoch, unchanged since 2017

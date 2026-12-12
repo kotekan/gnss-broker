@@ -813,6 +813,10 @@ chains:
     # at el -90.
     sbas_l5:
         signal: sbas_l5
+        # The standalone's SBAS L5 I symbols (NSYM sig 13, 2 ms, one per code period; KV 12-12): seeds
+        # carry the symbol index from the GPS epoch; a record wipes only once the node holds all its
+        # symbols, so until the site streams them the chain tracks as before.
+        dr-nav-symbols: true
         prn-reconfig-prns: "131,133,135,121,123,136"
         probe-dark: true
         probe-dark-prns: "121,123,136"
