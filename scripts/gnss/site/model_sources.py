@@ -19,12 +19,32 @@ the source within MAX_DEG of where it is now, its entry carries g, the phase-ali
 K nearest; the band's other channels share one entry without it. On SVN 49's L2 lobe (cx43,
 12-09's table on 12-11) the share of each 21 s bin's cross power one lane takes out was 0.36
 for the model alone, 0.44 with g, 0.59 for the bin's top eigenvector, 0.01 for a decoy.
+
+A group entry lists a constellation's satellites while a chain does not hold them: {"name",
+"group": {"library": guowang_1202_db.json, "elements": glob of OMM or TLE files (the newest is
+read), "status": the broker's <chain>/get_status URL, "mask": horizon file (optional),
+"mask_margin_deg", "el_min_deg", "el_max_deg", "nodes": [node, ...] (optional)}, "bands_mhz"}.
+Each cycle, every library satellite marked transmitting that is above the elevation cut (the
+mask less its margin, at least el_min_deg) and below el_max_deg gets one entry, unless the
+broker holds its code present and locked and it is the highest satellite carrying that code
+(the broker's own choice among code-mates). el_max_deg keeps the lanes to the rise and set: a
+satellite that passes high without a lock is one that is not transmitting there, and its lane
+would take a strip of sky through the beam for nothing. A rising GuoWang satellite is above
+CHORD's terrain for about two minutes before its first lock (12-12: median 118 s), and that
+time was most of the projected 1202 MHz residual. The model lane's X-to-Y relation is not the
+satellite's (the phase table is from an unpolarised source), so its effect rests on the node's
+in-channel measurement, which takes the two halves as separate pointers. Without a lock list
+younger than GROUP_STATUS_MAX_AGE_S the group lists nothing. "nodes" keeps the group's entries
+to those nodes (lane_relay.py), for a canary.
 """
 import argparse
+import glob
 import json
 import math
 import os
 import sys
+import time
+import urllib.request
 
 import numpy as np
 
@@ -40,6 +60,12 @@ import guowang_passes as gp  # noqa: E402
 CH_MHZ = 0.1953125
 MAX_DEG = 0.3  # the table's nearest entry must be this close
 K = 5  # entries averaged
+GROUP_COARSE_S = 15.0  # every satellite of a group is placed this often,
+GROUP_NEAR_DEG = 4.0  # and each cycle those within this of the elevation cut
+GROUP_ELEMENTS_S = 600.0  # the newest element file is looked for this often
+GROUP_STATUS_S = 2.0  # the broker's lock list is read this often (its cycle),
+GROUP_STATUS_MAX_AGE_S = 6.0  # and not used when older than this
+GROUP_STATUS_TIMEOUT_S = 0.3
 
 
 def fid_range(lo_mhz, hi_mhz):
@@ -53,6 +79,13 @@ def load_sources(path):
     with open(path) as fh:
         src = json.load(fh)
     for s in src:
+        if "group" in s:
+            if not all(k in s for k in ("name", "bands_mhz")):
+                raise ValueError("bad model source %r" % (s,))
+            s["fids"] = [fid_range(lo, hi) for lo, hi in s["bands_mhz"]]
+            s["resp"] = {}
+            s["grp"] = Group(s["group"])
+            continue
         if not all(k in s for k in ("name", "norad", "tle", "bands_mhz")):
             raise ValueError("bad model source %r" % (s,))
         sats = [x for x in load.tle_file(s["tle"]) if x.model.satnum == int(s["norad"])]
@@ -75,12 +108,24 @@ def load_sources(path):
     return src
 
 
+_SKY = {}
+
+
+def sky():
+    """(timescale, site), made once."""
+    if not _SKY:
+        from skyfield.api import load, wgs84
+
+        _SKY["ts"] = load.timescale()
+        _SKY["site"] = wgs84.latlon(
+            gp.SITE["lat"], gp.SITE["lon"], elevation_m=gp.SITE["h"]
+        )
+    return _SKY["ts"], _SKY["site"]
+
+
 def enu(sat, t):
     """ENU unit lines of sight of `sat` at the unix times `t` ([n][3])."""
-    from skyfield.api import load, wgs84
-
-    ts = load.timescale()
-    site = wgs84.latlon(gp.SITE["lat"], gp.SITE["lon"], elevation_m=gp.SITE["h"])
+    ts, site = sky()
     alt, az, _ = (sat - site).at(gp.ts_unix(ts, t)).altaz()
     e, a = np.radians(alt.degrees), np.radians(az.degrees)
     return np.stack([np.cos(e) * np.sin(a), np.cos(e) * np.cos(a), np.sin(e)], -1)
@@ -100,11 +145,148 @@ def response(los_tab, g_tab, los):
     return acc / max(np.sqrt(np.mean(np.abs(acc) ** 2)), 1e-30)
 
 
+def locked_prns(rows):
+    """The codes a broker get_status holds present and locked (its noise probes left out)."""
+    return {
+        int(r["prn"])
+        for r in rows
+        if r.get("prompt_lock") and r.get("fleet_present") and not r.get("noise_probe")
+    }
+
+
+def el_az(los):
+    """(elevation, azimuth) in degrees of an ENU unit vector."""
+    return (
+        math.degrees(math.asin(max(-1.0, min(1.0, float(los[2]))))),
+        math.degrees(math.atan2(float(los[0]), float(los[1]))) % 360.0,
+    )
+
+
+class Group:
+    """A library's transmitting satellites, listed while they are up and not locked."""
+
+    def __init__(self, spec, sats=None):
+        self.spec = spec
+        self.el_min = float(spec.get("el_min_deg", 0.0))
+        self.el_max = float(spec.get("el_max_deg", 90.0))
+        self.margin = float(spec.get("mask_margin_deg", 1.0))
+        self.nodes = sorted(spec.get("nodes") or [])
+        self.mask = None
+        if spec.get("mask"):
+            with open(spec["mask"]) as fh:
+                m = json.load(fh)
+            el = np.asarray(m["el_deg"], float)
+            self.mask = (
+                np.asarray(m["az_deg"], float),
+                np.nan_to_num(el, nan=float(np.nanmedian(el))),
+            )
+        self.lib = {}  # catnum -> (name, prn)
+        if spec.get("library"):
+            with open(spec["library"]) as fh:
+                lib = json.load(fh)["satellites"]
+            for name, v in lib.items():
+                if (
+                    v.get("status") == "transmitting"
+                    and v.get("catnum")
+                    and v.get("g2_phase") is not None
+                ):
+                    self.lib[int(v["catnum"])] = (name, int(v["g2_phase"]) + 1)
+        self.sats = sats or []  # [(name, prn, satellite)]
+        self.elements, self.elements_t = None, -1e18
+        self.near, self.near_t = [], -1e18
+        self.locked, self.locked_t, self.status_t = None, -1e18, -1e18
+
+    def cut(self, az):
+        """The elevation a satellite must clear at azimuth `az`."""
+        if self.mask is None:
+            return self.el_min
+        m = float(np.interp(az % 360.0, self.mask[0], self.mask[1], period=360.0))
+        return max(self.el_min, m - self.margin)
+
+    def load_elements(self, t):
+        """The satellites of the newest element file, when it changed."""
+        if t - self.elements_t < GROUP_ELEMENTS_S or not self.spec.get("elements"):
+            return
+        self.elements_t = t
+        files = sorted(glob.glob(self.spec["elements"]), key=os.path.getmtime)
+        if not files or files[-1] == self.elements:
+            return
+        ts, _ = sky()
+        sats = []
+        for x in gp.read_elements(files[-1], ts, ""):
+            ent = self.lib.get(int(x.model.satnum))
+            if ent:
+                sats.append((ent[0], ent[1], x))
+        if sats:
+            self.sats, self.elements, self.near_t = sats, files[-1], -1e18
+
+    def read_status(self, t):
+        """The broker's lock list, at most every GROUP_STATUS_S."""
+        if t - self.status_t < GROUP_STATUS_S or not self.spec.get("status"):
+            return
+        self.status_t = t
+        try:
+            with urllib.request.urlopen(
+                self.spec["status"], timeout=GROUP_STATUS_TIMEOUT_S
+            ) as r:
+                self.set_locked(locked_prns(json.load(r)), t)
+        except (OSError, ValueError, KeyError, TypeError):
+            pass  # the list ages out and the group lists nothing
+
+    def set_locked(self, prns, t):
+        self.locked, self.locked_t = set(prns), t
+
+    def listing(self, t, fids):
+        self.load_elements(t)
+        self.read_status(t)
+        if self.locked is None or t - self.locked_t > GROUP_STATUS_MAX_AGE_S:
+            return []
+        if t - self.near_t >= GROUP_COARSE_S:
+            self.near_t, self.near = t, []
+            low = (
+                self.el_min
+                if self.mask is None
+                else max(self.el_min, float(self.mask[1].min()) - self.margin)
+            )
+            for ent in self.sats:
+                if el_az(enu(ent[2], [t])[0])[0] > low - GROUP_NEAR_DEG:
+                    self.near.append(ent)
+        up, top = [], {}
+        for nm, prn, sat in self.near:
+            los, los1 = enu(sat, [t, t + 1.0])
+            el, az = el_az(los)
+            if el <= 0.0:
+                continue
+            if prn not in top or el > top[prn][0]:
+                top[prn] = (el, nm)
+            if self.cut(az) <= el <= self.el_max:
+                up.append((nm, prn, los, los1))
+        out = []
+        for nm, prn, los, los1 in up:
+            if prn in self.locked and top[prn][1] == nm:
+                continue
+            item = {
+                "name": nm,
+                "t_utc": t,
+                "los": [float(x) for x in los],
+                "los_rate": [float(x) for x in los1 - los],
+                "fids": [list(r) for r in fids],
+            }
+            if self.nodes:
+                item["nodes"] = self.nodes
+            out.append(item)
+        return out
+
+
 def listing(t, sources):
     """This instant's set_lanes "model" items: per source above the horizon, one per channel
-    with a learned response and one for the rest of its bands."""
+    with a learned response and one for the rest of its bands; per group, one per satellite
+    that is up and not locked."""
     out = []
     for s in sources:
+        if "grp" in s:
+            out.extend(s["grp"].listing(t, s["fids"]))
+            continue
         los, los1 = enu(s["sat"], [t, t + 1.0])
         if los[2] <= 0.0:
             continue
@@ -152,8 +334,6 @@ def main():
     ap.add_argument("sources", help="JSON source list")
     ap.add_argument("--t", type=float, default=None, help="unix time (default now)")
     a = ap.parse_args()
-    import time
-
     t = time.time() if a.t is None else a.t
     for it in listing(t, load_sources(a.sources)):
         el = math.degrees(math.asin(it["los"][2]))
