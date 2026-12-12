@@ -1864,6 +1864,58 @@ def lane_plan_gather_blocks(cfg, args, cores):
     return blocks
 
 
+def elem_dir_response(spec):
+    """{chain key: (tau_s, fit, lead_s)} from --elem-dir-response "KEY:TAU_S[:FIT[:LEAD_S]],...".
+    Raises SystemExit on a malformed entry, an unknown chain, or a lead without the line fit.
+    """
+    out = {}
+    known = {r.key for r in chain_rows()}
+    for ent in (spec or "").split(","):
+        ent = ent.strip()
+        if not ent:
+            continue
+        p = ent.split(":")
+        try:
+            key, tau = p[0], float(p[1])
+            fit = int(p[2]) if len(p) > 2 else 0
+            lead = float(p[3]) if len(p) > 3 else 0.0
+            if len(p) > 4:
+                raise ValueError("too many fields")
+        except (IndexError, ValueError) as e:
+            raise SystemExit(
+                f"--elem-dir-response {ent!r}: want KEY:TAU_S[:FIT[:LEAD_S]] ({e})"
+            )
+        if key not in known:
+            raise SystemExit(
+                f"--elem-dir-response {ent!r}: {key} is not a chain of the table"
+            )
+        if key in out:
+            raise SystemExit(f"--elem-dir-response names {key} twice")
+        if not tau > 0.0 or fit not in (0, 1) or lead < 0.0 or (lead > 0.0 and not fit):
+            raise SystemExit(
+                f"--elem-dir-response {ent!r}: TAU_S > 0, FIT 0 (average) or 1 (line), "
+                "LEAD_S >= 0 and only with FIT 1"
+            )
+        out[key] = (tau, fit, lead)
+    return out
+
+
+def elem_dir_response_keys(args, key):
+    """A chain's own lane-direction response (--elem-dir-response): the averaging time, and
+    the line fit with its read-ahead (gnssLaneDirection.hpp). Nothing for a chain it does not
+    name: the stage's 0.5 s average stands, and a fleet without the option is byte-identical.
+    """
+    r = elem_dir_response(getattr(args, "elem_dir_response", None)).get(key)
+    if r is None or getattr(args, "elem_dir_publish", "off") != "all":
+        return {}
+    out = {"elem_dir_tau_s": r[0]}
+    if r[1]:
+        out["elem_dir_fit"] = 1
+        if r[2]:
+            out["elem_dir_lead_s"] = r[2]
+    return out
+
+
 def elem_proj_keys(args):
     """Assembler keys for the bright-satellite projection (gnssProjSubspace.hpp); nothing unless
     --elem-proj-mode is shadow or live, so a fleet without it is byte-identical. The mode is
@@ -2381,6 +2433,7 @@ def build_n2dual_branch(cfg, node, gpu, chan_idx, freq_ids, args, spds, chain=No
                 bad_input_set(cfg, args),
             ),
             **elem_proj_keys(args),
+            **elem_dir_response_keys(args, row.key),
             "elem_proj_sys": row.proj_sys,
             **lane_transfer_keys(cfg, node, gpu, V["chain"], freq_ids, args),
             # --lane-inst-phase: the transfers are carried by GnssN2Project's table instead.
@@ -5672,6 +5725,16 @@ def main():
         "with the slot's most coherent channel to this cos^2, so a pass's leakage into a channel "
         "with no history (a lobe edge) is not held; default the stage's 0 = off (nothing "
         "emitted)",
+    )
+    ap.add_argument(
+        "--elem-dir-response",
+        default=None,
+        metavar="KEY:TAU_S[:FIT[:LEAD_S]],...",
+        help="with --elem-dir-publish all: per chain (its table key), the lane direction's "
+        "averaging time, and FIT 1 for a line per element instead of the average, read LEAD_S "
+        "past the last record. For a chain whose satellites cross the dishes' sidelobes in "
+        "seconds (GuoWang, CentiSpace): the 0.5 s average lags their response. Chains not named "
+        "keep the stage's default (nothing emitted)",
     )
     ap.add_argument(
         "--elem-dir-coh-min",
