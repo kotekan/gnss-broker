@@ -2974,6 +2974,7 @@ def rows_subtract_form(out, cfg, args, gpu, node):
         "stations": list(stage["stations"]),
         "num_local_freq": n_slots,
         "frames_per_bin": args.rows_subtract_frames_per_bin,
+        "every_frames": args.rows_subtract_every,
         "cpu_affinity": core,
     }
     out["gnss%d_rows_subtract_sink" % gpu] = {
@@ -5115,6 +5116,15 @@ def main():
         metavar="N",
         dest="rows_subtract_frames_per_bin",
         help="frames per --rows-subtract record (default 512, 21.5 s)",
+    )
+    ap.add_argument(
+        "--rows-subtract-every",
+        type=int,
+        default=1,
+        metavar="N",
+        dest="rows_subtract_every",
+        help="--rows-subtract adds one frame in N to its record (default 1): ~13 ms of one "
+        "core per frame added",
     )
     ap.add_argument(
         "--beam-dump-freq-ids",

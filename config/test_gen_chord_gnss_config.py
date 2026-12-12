@@ -3408,6 +3408,7 @@ def test_rows_subtract_form():
         and p0["basis_buf"] == "gnss0_lane_basis",
         "the stage reads the projector's live blocks and lane basis and the half's rows",
     )
+    check(st["every_frames"] == 1, "every frame by default (%s)" % st.get("every_frames"))
     check(
         len(st["row_freq_ids"]) == len(rows)
         and all(
