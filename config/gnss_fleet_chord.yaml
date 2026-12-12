@@ -306,6 +306,11 @@ common:
     n2-project-lane-inchannel-full-deflate: true
     n2-project-lane-inchannel-native-deflate: true
     n2-project-lane-protect: true
+    # Lanes for the emitters no chain tracks, from a model of their track (the relay's --model
+    # list: SVN 49 on L2). While SVN 49 was up on 12-12, cx43 with it left 0.46-0.58 of cx44's
+    # 1221-1234 MHz residual over the same pairs, and 1.00 while it was down. A channel outside
+    # the learned response table (cx43's) takes the model direction alone.
+    n2-project-lane-model: true
     elem-dir-publish: all
     # A bright pass takes the other satellites' tracker lock, so their lanes stopped: in the
     # 10-30/31 recv1 files the exactly-nulled directions fell from ~20 to 2-3 at G13 (0.03 deg)
@@ -343,6 +348,12 @@ common:
     # Live only from the projection's own floor (lane_coh_min 0.08): a lane published live
     # between 0.05 and 0.08 was dropped there with nothing held.
     elem-dir-coh-min: 0.08
+    # The lane direction's averaging time per chain (gnssLaneDirection.hpp; the stage's 0.5 s
+    # for a chain not named). GuoWang and CentiSpace are in low orbit: a dish's response to them
+    # changes within half a second. GuoWang's projected core against cx44's over the same pairs,
+    # 12-12: 0.94-0.96 before, 0.88-0.90 with 0.15 s (cx51); the 0.5 s line fit read 0.1 s ahead
+    # did no better (cx43, 0.82-0.87 to 0.79-0.82).
+    elem-dir-response: "gw_1202:0.15,cs_1176:0.15"
     # GuoWang beam dump (cudaGnssBeamDump, docs/CHORD_GUOWANG_BEAMDUMP_PLAN.md): per selected
     # channel the whitened top-eigenvector beam over the 128 inputs, written only while the
     # pass scheduler (scripts/gnss/beam_dump_sched.py) arms the gnss<g>_beamdump_gate around
@@ -1220,12 +1231,9 @@ nodes:
     # common since the fleet cycle of the 12-04/05 night.
     # cx43 ran the native deflation on three workers first (12-04 21:12Z, cores fixed 22:06Z); now common.
     # Lane plan step 2 (KV 12-08): cx43 projects its carried channels from the gather's plan.
-    # Model lanes canary (KV 12-11): cx43 adds lanes for modelled emitters the relay posts (SVN 49
-    # on L2 first; its learned response table is from cx43).
-    # Lane response canary (KV 12-12): GuoWang's lane direction as a line per element over 0.5 s,
-    # read 0.1 s ahead, on cx43; as a 0.15 s average on cx51; the 0.5 s average elsewhere. Judged
-    # on each node's projected GuoWang core against cx19's control over one hour.
-    cx43: {rows-capture: "0", lane-dump-period-s: 0.04, fleet-lane-plan: true, n2-project-lane-model: true, elem-dir-response: "gw_1202:0.5:1:0.1"}
+    # cx43 carried the model lanes (12-11) and the lane response's line fit (12-12) as canaries;
+    # the model lanes and the lane response are in common since 12-12.
+    cx43: {rows-capture: "0", lane-dump-period-s: 0.04, fleet-lane-plan: true}
     cx44: {fleet-lane-plan: true}
     # #190 canary, second attempt (the first, 10-20 12:16-12:27Z, relaunched every ~3 min: the
     # assembler slot was already at ~99% on the fleet binary at 96 elements, the elem
@@ -1237,7 +1245,7 @@ nodes:
     # satellite). It now takes the W dumps for gps_l2pw (semi-codeless GPS L2 P(Y), canary 2026-12-10): the
     # chain is built only on a node with pw-relay. It replaces the raw mirror row, whose comb
     # channels on the L2 lobe the gps_l2pw row now covers.
-    cx51: {pw-relay: 10.222.0.56, fleet-lane-plan: true, elem-dir-response: "gw_1202:0.15"}
+    cx51: {pw-relay: 10.222.0.56, fleet-lane-plan: true}
     # cx47 and cx52 joined 2026-10-25 (#216: the whole band, all sixteen combs), taken out of
     # production for the purpose (choco maintenance mode). To give either back: `role: off`,
     # regenerate, restart, and choco maintenance mode off. cx47 given back 2026-10-30 (baseband work),
