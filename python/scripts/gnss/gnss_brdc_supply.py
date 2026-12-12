@@ -588,7 +588,7 @@ _DAILY_TTL_S = 3600.0
 # 16:08:40 but not at 16:23:40, the R variant at 15:10:49 and 16:10:51. A current-day daily is
 # looked at again once a 15-min slot (:08:40 + 15 k min) has had _BKG_MARGIN_S to land
 # (bkg_published), so a change is fetched within ~4 min of BKG's whatever its cadence; the look
-# is conditional (If-Modified-Since, _get_daily), so an unchanged file costs a 304 and no body.
+# is a HEAD first (_get_daily: BKG ignores If-Modified-Since), so an unchanged file costs no body.
 # _DAILY_TTL_S stays the outer bound. A changed file is ~1 MB (S) or ~0.3 MB (R).
 _BKG_PERIOD_S = 900.0
 _BKG_OFFSET_S = 8 * 60 + 40.0
@@ -603,8 +603,9 @@ def bkg_published(t=None):
 
 
 def _get_daily(url, headers, local):
-    """Fetch one daily mirror into `local`, conditionally on a cached copy (If-Modified-Since its
-    mtime): an unchanged file answers 304 with no body. Either way the copy's mtime becomes
+    """Fetch one daily mirror into `local`, conditionally on a cached copy: a HEAD whose
+    Last-Modified is no newer than the copy's mtime, or a 304 to If-Modified-Since, is an
+    unchanged file and moves no body. Either way the copy's mtime becomes
     the newest landed publication (bkg_published), or the file's own Last-Modified when later,
     so _daily_fresh holds it current until the next slot and the next If-Modified-Since asks
     about exactly what has not been seen. True when `local` holds the mirror's current file,
@@ -613,6 +614,21 @@ def _get_daily(url, headers, local):
     h = dict(headers)
     if os.path.exists(local):
         h["If-Modified-Since"] = email.utils.formatdate(os.path.getmtime(local), usegmt=True)
+        # BKG answers If-Modified-Since with the whole file (200, 2026-12-12), but a HEAD
+        # carries its Last-Modified: no newer than the copy is unchanged, with no body moved.
+        try:
+            req = urllib.request.Request(url, headers=dict(headers), method="HEAD")
+            with urllib.request.urlopen(req, timeout=30) as r:
+                hdr = getattr(r, "headers", None)
+                v = hdr.get("Last-Modified") if hdr is not None else None
+            if v:
+                lm = email.utils.parsedate_to_datetime(v).timestamp()
+                if lm <= os.path.getmtime(local):
+                    t = max(bkg_published(), lm)
+                    os.utime(local, (t, t))
+                    return True
+        except Exception:
+            pass  # no HEAD answer: the GET below decides
     lm = None
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=30) as r:

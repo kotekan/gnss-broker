@@ -25,6 +25,7 @@ docs/CHORD_PEER_COMPARISON_PURGE.md, appendix).
 @author Keith Vanderlinde
 """
 
+import email.utils
 import gzip
 import os
 import shutil
@@ -1009,11 +1010,13 @@ def test_current_day_daily_ttl():
                         "%s: a current-day daily %s is %s"
                         % (who, what, "re-fetched" if want else "reused, no dial"),
                     )
-        # An unchanged file: the look is conditional and BKG answers 304 with no body; the copy
-        # stays, becomes current until the next slot, and nothing is written.
+        # An unchanged file at a mirror with no HEAD: the GET is conditional and answers 304 with
+        # no body; the copy stays, becomes current until the next slot, and nothing is written.
         asked = []
 
         def fake_304(req, **kw):
+            if req.get_method() == "HEAD":
+                raise urllib.error.URLError("this mirror serves no HEAD")
             asked.append(req.get_header("If-modified-since"))
             raise urllib.error.HTTPError(req.full_url, 304, "Not Modified", {}, None)
 
@@ -1032,6 +1035,37 @@ def test_current_day_daily_ttl():
                 and os.path.getmtime(p) >= pub and sup._daily_fresh(p),
                 "an unchanged daily: a conditional look (If-Modified-Since), 304, the copy kept "
                 "and current until the next slot",
+            )
+        # BKG ignores If-Modified-Since but a HEAD carries Last-Modified: one no newer than the
+        # copy is an unchanged file, and no GET follows.
+        methods = []
+
+        class _Head(object):
+            headers = {"Last-Modified": email.utils.formatdate(pub - 300.0, usegmt=True)}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def fake_head(req, **kw):
+            methods.append(req.get_method())
+            if req.get_method() == "HEAD":
+                return _Head()
+            raise AssertionError("a GET after an unchanged HEAD")
+
+        urllib.request.urlopen = fake_head
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, name)
+            with open(p, "wb") as f:
+                f.write(gzip.compress(b"an old daily"))
+            t = pub - 60.0
+            os.utime(p, (t, t))
+            got = via_variant(d)
+            check(
+                got == p and methods == ["HEAD"] and sup._daily_fresh(p),
+                "an unchanged daily by its HEAD's Last-Modified: no GET, current until the next slot",
             )
     finally:
         sup._src_dead.clear()
