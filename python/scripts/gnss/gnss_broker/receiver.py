@@ -461,21 +461,22 @@ class Receiver(object):
             )
 
     def contribute_clock_mod_epoch(
-        self, chain, seconds, epoch_s, n_sats, t, healthy=None
+        self, chain, seconds, epoch_s, n_sats, t, healthy=None, guard=None
     ):
         """The receiver clock as a time, known mod epoch_s. Contributed by an estimator that
         resolves a longer modulus than a primary code period: the NH joint fit (--nh-joint;
         clock mod 20 ms from the strong GPS satellites' votes). Consumers use it to extend a
-        precise short-window donor clock across their own longer code period."""
+        precise short-window donor clock across their own longer code period. `guard` is what
+        the fit passed (seeding._nh_joint_guard); only a healthy, guarded record is saved."""
         with self._lock:
             self._clkmod[chain] = _Shared(
                 float(seconds),
                 chain,
                 int(n_sats or 0),
                 t,
-                extra={"epoch_s": float(epoch_s), "healthy": healthy},
+                extra={"epoch_s": float(epoch_s), "healthy": healthy, "guard": guard},
             )
-            if healthy:
+            if healthy and guard:
                 self._save_clock_mod(self._clkmod[chain])
 
     # The record is a constant of the F-engine's run (clock_mod_epoch), not of this process: a
@@ -484,7 +485,9 @@ class Receiver(object):
     # at three restarts, the record +200 to +208 chips each time). So it is saved with the
     # frame 0 it was measured under, at most once a minute, and taken back when the anchor
     # latches on that same frame 0; under another frame 0 it is not, and the fit is waited for
-    # as before. It keeps its own time, so the consumers' age bounds still judge it.
+    # as before. It keeps its own time, so the consumers' age bounds still judge it. Only a
+    # record that passed the fit's guard is saved, with the guard, and one without is not taken
+    # back: a wrong period restored would outlive the restart meant to clear it.
     _CLKMOD_SAVE_S = 60.0
 
     def _save_clock_mod(self, rec):
@@ -502,6 +505,7 @@ class Receiver(object):
             "epoch_s": rec.extra["epoch_s"],
             "n_sats": rec.weight,
             "t": rec.t,
+            "guard": rec.extra["guard"],
         }
         try:
             tmp = "%s.tmp.%d" % (self._clkmod_store, os.getpid())
@@ -519,12 +523,18 @@ class Receiver(object):
             with open(self._clkmod_store) as fh:
                 doc = json.load(fh)
             anchor, chain = float(doc["anchor"]), str(doc["chain"])
+            guard = doc.get("guard")
             rec = _Shared(
                 float(doc["seconds"]),
                 chain,
                 int(doc["n_sats"]),
                 float(doc["t"]),
-                extra={"epoch_s": float(doc["epoch_s"]), "healthy": True, "restored": True},
+                extra={
+                    "epoch_s": float(doc["epoch_s"]),
+                    "healthy": True,
+                    "restored": True,
+                    "guard": guard,
+                },
             )
         except FileNotFoundError:
             return
@@ -535,6 +545,12 @@ class Receiver(object):
             self._log(
                 "clock-mod-epoch record NOT restored: it was measured under frame 0 %.6f, this "
                 "run's is %.6f; the NH joint fit will measure it" % (anchor, self._anchor)
+            )
+            return
+        if not guard:
+            self._log(
+                "clock-mod-epoch record NOT restored: it was saved without the NH joint fit's "
+                "guard (the vote's Doppler gate, the runner-up margin); the fit will measure it"
             )
             return
         self._clkmod.setdefault(chain, rec)
