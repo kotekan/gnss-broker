@@ -3283,6 +3283,48 @@ def test_n2_project_lane_model():
     )
 
 
+
+def test_n2_project_lane_model_measure_every():
+    """--n2-project-lane-model-measure-every N: both GPUs' stages take lane_model_measure_every;
+    refused without lane_model or the in-channel update; absent, no key is written."""
+    if kotekan_src.SRC is None:
+        print("  [SKIP] node config: no kotekan tree to render the base from")
+        return
+    on = [
+        "--n2-project-source",
+        "lanes",
+        "--proj-mean",
+        "--fleet-lanes",
+        "--lane-inst-phase",
+        "--n2-project-noise-model",
+        "--n2-project-lane-inchannel",
+        "--n2-project-lane-model",
+    ]
+    exc, cfg = _lane_transfer_node(flags=on + ["--n2-project-lane-model-measure-every", "4"])
+    check(exc is None, "the node config generates (%s)" % exc)
+    if exc is not None:
+        return
+    check(
+        all(
+            cfg["gnss_n2_project"]["proj_%d" % g].get("lane_model_measure_every") == 4
+            for g in (0, 1)
+        ),
+        "both GPUs: lane_model_measure_every 4",
+    )
+    exc, cfg = _lane_transfer_node(flags=on)
+    check(
+        exc is None
+        and not any(
+            "lane_model_measure_every" in cfg["gnss_n2_project"]["proj_%d" % g] for g in (0, 1)
+        ),
+        "without the flag no key is written",
+    )
+    exc, _ = _lane_transfer_node(flags=on[:-1] + ["--n2-project-lane-model-measure-every", "4"])
+    check(
+        exc is not None and "--n2-project-lane-model-measure-every needs" in exc,
+        "without --n2-project-lane-model refused (%s)" % exc,
+    )
+
 def test_n2_project_lane_inchannel_deflate():
     """--n2-project-lane-inchannel-native-deflate / -full-deflate: both GPUs' stages take the keys;
     refused without the in-channel update; absent, no key is written."""
