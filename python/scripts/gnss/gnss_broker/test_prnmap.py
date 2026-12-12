@@ -765,6 +765,232 @@ def test_sbas_chains_yaml():
         )
 
 
+def test_slots_config():
+    """slots_config: a node whose get_prns names a block is posted the map there, {"prns",
+    "at_hop"}, a node that names none at its set_prns as before, every one with the same deadline
+    (None goes to a block as -1, the next frame); a block the chain's instances on a node share
+    is posted once; the search keeps set_prns; a refusal's reason reaches the log."""
+    import http.server
+    import io
+    import json
+    import threading
+    import urllib.error
+
+    from gnss_broker import transport
+
+    print("\nslots_config: block nodes and set_prns nodes, one deadline")
+    blk = "/gnss_slots/gal_e5a"
+    check(
+        prnmap.block_url("http://cx19:12048/gnss0_gal_e5a_inject", blk)
+        == "http://cx19:12048/gnss_slots/gal_e5a"
+        and prnmap.block_url("http://cx19:12048/gnss1_gal_e5a_inject", blk[1:])
+        == "http://cx19:12048/gnss_slots/gal_e5a",
+        "the block is at its own path on the tracker's host and port",
+    )
+
+    # _poll keeps the block a node names, and forgets it with the map.
+    _pc = Ctx([1, 2, 3], {1: 40.0})
+    _ep = _pc.trackers[0]
+    _pc.prnmap.maps, _pc.prnmap.tried = {}, {}
+    _saved_get = prnmap._get
+    try:
+        for reply, want, what in (
+            ({"prns": [1, 2, 3], "last_hop": 1, "slots_config": blk}, blk, "names one"),
+            (
+                {"prns": [1, 2, 3], "last_hop": 1, "slots_config": ""},
+                None,
+                "names none",
+            ),
+            ({"prns": [1, 2, 3], "last_hop": 1}, None, "has no key (older binary)"),
+        ):
+            _pc.prnmap.blocks[_ep] = "/stale"
+            prnmap._get = lambda url, timeout=5.0, _r=reply: dict(_r)
+            prnmap._poll(_pc, _pc.prnmap, [_ep])
+            check(
+                _pc.prnmap.blocks.get(_ep) == want,
+                "get_prns %s: block %r (got %r)"
+                % (what, want, _pc.prnmap.blocks.get(_ep)),
+            )
+
+        def _dead(url, timeout=5.0):
+            raise RuntimeError("timed out")
+
+        _pc.prnmap.blocks[_ep] = blk
+        prnmap._get = _dead
+        prnmap._poll(_pc, _pc.prnmap, [_ep])
+        check(
+            _ep not in _pc.prnmap.blocks,
+            "a node that does not answer is forgotten with its map: set_prns until it names "
+            "a block again",
+        )
+    finally:
+        prnmap._get = _saved_get
+
+    # A mixed fleet: node1 names a block, node2 none. One cycle, one swap.
+    sky = {1: +40.0, 2: -50.0, 3: -60.0, 9: +30.0}
+
+    def mixed(**kw):
+        POSTS[:] = []
+        c = Ctx([1, 2, 3], sky, **kw)
+        c.fe_hop_t = 2000.0 - 1.0
+        c.prnmap.blocks = {"http://node1": blk}
+        run_cycle(c, 2000.0)
+        return c, {u: b for u, b in POSTS}
+
+    _c, posts = mixed()
+    hop = 1_000_000_000 + int(round((1.0 + _c.args.prn_reconfig_lead_s) * 125000.0))
+    check(
+        sorted(posts)
+        == [
+            "http://node1/gnss_slots/gal_e5a",
+            "http://node2/set_prns",
+            "http://search1/set_prns",
+        ],
+        "the block node is posted at its block, the other at set_prns, the search at its "
+        "set_prns (%s)" % sorted(posts),
+    )
+    b1 = posts.get("http://node1/gnss_slots/gal_e5a", {})
+    b2 = posts.get("http://node2/set_prns", {})
+    check(
+        set(b1) == {"prns", "at_hop"}
+        and b1.get("prns") == b2.get("prns")
+        and 9 in b1.get("prns", []),
+        "the block gets exactly prns and at_hop, the same map (%s, %s)" % (b1, b2),
+    )
+    check(
+        b1.get("at_hop") == b2.get("at_hop") == hop,
+        "the mixed fleet crosses at ONE hop: the block's at_hop is set_prns' (%s, %s, want %d)"
+        % (b1.get("at_hop"), b2.get("at_hop"), hop),
+    )
+    check(
+        posts.get("http://search1/set_prns") == {"prns": b2.get("prns")},
+        "the search keeps set_prns, without the deadline",
+    )
+    check(
+        _c.prnmap.blocks == {} and _c.prnmap.maps == {},
+        "after the post every node is read again, its block with its map",
+    )
+
+    # No axis: set_prns goes without a deadline, the block with -1 (the next frame).
+    _c, posts = mixed(fe_hop_now=None)
+    check(
+        posts.get("http://node1/gnss_slots/gal_e5a", {}).get("at_hop") == -1
+        and set(posts.get("http://node2/set_prns", {})) == {"prns"},
+        "an unscheduled swap: at_hop -1 to the block, none to set_prns (%s)" % posts,
+    )
+
+    # No node names a block: the requests are the ones before slots_config.
+    POSTS[:] = []
+    _c = Ctx([1, 2, 3], sky)
+    _c.fe_hop_t = 2000.0 - 1.0
+    run_cycle(_c, 2000.0)
+    check(
+        [u for u, _ in POSTS]
+        == ["http://node1/set_prns", "http://node2/set_prns", "http://search1/set_prns"]
+        and all(set(b) == {"prns", "at_hop"} for u, b in POSTS[:2]),
+        "a fleet without blocks is posted at set_prns as before (%s)" % POSTS,
+    )
+
+    # Two instances of the chain on one node share its block: one POST, both posted.
+    POSTS[:] = []
+    LOGS[:] = []
+    _c = Ctx([1, 2, 3], sky)
+    _c.trackers = [
+        "http://cx19:12048/gnss0_gal_e5a_inject",
+        "http://cx19:12048/gnss1_gal_e5a_inject",
+    ]
+    _c.fe_hop_t = 2000.0 - 1.0
+    _c.prnmap.blocks = {ep: blk for ep in _c.trackers}
+    run_cycle(_c, 2000.0)
+    node_posts = [u for u, _ in POSTS if "search" not in u]
+    check(
+        node_posts == ["http://cx19:12048/gnss_slots/gal_e5a"],
+        "a block both GPUs' instances name is posted once (%s)" % node_posts,
+    )
+    check(
+        any("posted to 2/2 node(s)" in m for m in LOGS),
+        "... and both count as posted",
+    )
+
+    # A node back on its boot list is put back on the fleet's map at its block, unscheduled.
+    fleet, boot = [1, 2, 36], [1, 2, 3]
+    POSTS[:] = []
+    CTX[0] = None
+    _r = Ctx(fleet, {1: 40.0, 2: 30.0, 36: 83.0, 3: -5.0})
+    _r.trackers = ["http://node%d" % i for i in range(1, 4)]
+    _r.prnmap.maps = {ep: list(fleet) for ep in _r.trackers}
+    _r.prnmap.maps["http://node3"] = list(boot)
+    _r.prnmap.tried = {ep: 1000.0 for ep in _r.trackers}
+    _r.prnmap.blocks = {"http://node3": blk}
+    _r.t0 = _r.prnmap.poll_t = 1000.0
+    prnmap.stage_prn_membership(_r)
+    check(
+        POSTS == [("http://node3/gnss_slots/gal_e5a", {"prns": fleet, "at_hop": -1})],
+        "a resync of a block node posts the fleet's map to its block, at_hop -1 (%s)"
+        % POSTS,
+    )
+
+    # A refusal's reason reaches the log: kotekan answers {"message": ...} with the 400.
+    reason = "prns has 2 entries but this chain has 3 slots"
+
+    def _refuse(url, payload, timeout=5.0):
+        raise urllib.error.HTTPError(
+            url,
+            400,
+            "Bad Request",
+            {},
+            io.BytesIO(json.dumps({"message": reason, "code": 400}).encode()),
+        )
+
+    saved_post = prnmap._post
+    POSTS[:] = []
+    LOGS[:] = []
+    try:
+        prnmap._post = _refuse
+        _c, _ = mixed()
+    finally:
+        prnmap._post = saved_post
+    check(
+        any("REFUSED by every node" in m and reason in m for m in LOGS)
+        and reason in _c.prnmap.err,
+        "a 400's reason is in the REFUSED line and the stage's last error (%s)"
+        % [m for m in LOGS if "REFUSED" in m],
+    )
+
+    # The transport keeps the body of a 400 for that.
+    class _H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            body = json.dumps({"message": reason, "code": 400}).encode()
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), _H)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        url = "http://127.0.0.1:%d/gnss_slots/gal_e5a" % srv.server_address[1]
+        try:
+            transport.http_request("POST", url, 5.0, data=b"{}")
+            got = "no error"
+        except urllib.error.HTTPError as e:
+            got = prnmap.refusal(e)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    check(
+        got == "HTTP Error 400: Bad Request (%s)" % reason,
+        "transport.http_request keeps a 400's body, and refusal() reads its reason (%r)"
+        % got,
+    )
+
+
 def main():
     prnmap._get = _no_get
     prnmap._post = _rec_post
@@ -1795,6 +2021,7 @@ def main():
     check(prnmap._followers(_fc) == [], "no follower under --detectors-prns")
 
     test_boresight_rank()
+    test_slots_config()
     test_sbas_apply()
     test_chains_config()
     test_sbas_chains_yaml()

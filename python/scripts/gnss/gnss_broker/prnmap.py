@@ -33,13 +33,20 @@ that node to its config list. A node back on its boot list while the rest of the
 the broker's map is put back on that map (_resync_split); until it is, the fleet is split and
 nothing else changes.
 
+A node whose get_prns names a slots_config block (kotekan's updatable config; the generator's
+--slots-config) is posted the map there, {"prns", "at_hop"}, and any other node at its
+set_prns as before, with the same map and deadline (_map_request), so a fleet of both kinds
+crosses together.
+
 @author Keith Vanderlinde
 """
 
+import json
 import math
 import os
 import re
 import time
+import urllib.parse
 
 from gnss_broker import node_api, sky
 from gnss_broker.transport import (
@@ -110,10 +117,14 @@ class PrnMapState(object):
         "pending",
         "applied",
         "resync_t",
+        "blocks",
     )
 
     def __init__(self):
         self.maps = {}  # endpoint -> [prn per slot]
+        # endpoint -> the path of the slots_config block its get_prns named; absent: set_prns.
+        # Read and dropped with the map, so a node restarted on another binary is asked anew.
+        self.blocks = {}
         self.pending = {}  # endpoint -> a staged swap had not crossed when it was read
         self.applied = None  # the last map this broker posted and a node accepted
         self.resync_t = {}  # endpoint -> t of the last resync posted to it
@@ -186,6 +197,12 @@ def _poll(ctx, st, eps):
         else:
             st.maps.pop(ep, None)
             st.pending.pop(ep, None)
+        # A binary without slots_config names none ("" or no key): that node takes set_prns.
+        _sc = r.get("slots_config")
+        if isinstance(_sc, str) and _sc.strip():
+            st.blocks[ep] = _sc.strip()
+        else:
+            st.blocks.pop(ep, None)
         # A node that answers this GET is running, so last_hop < 0 (or no last_hop at all)
         # means nothing feeds its deadline clock (note_frame_hop), and every scheduled swap
         # there applies at once with no error on either side. Nothing else would show it.
@@ -203,10 +220,13 @@ def _poll(ctx, st, eps):
         st.err = "%s: %s" % (ep, e)
         st.maps.pop(ep, None)
         st.pending.pop(ep, None)
+        st.blocks.pop(ep, None)
     # Endpoints that have left the configured list must not linger in the consensus.
     for gone in [k for k in st.maps if k not in eps]:
         st.maps.pop(gone, None)
         st.pending.pop(gone, None)
+    for gone in [k for k in st.blocks if k not in eps]:
+        st.blocks.pop(gone, None)
     for gone in [k for k in st.tried if k not in eps]:
         st.tried.pop(gone, None)
 
@@ -248,6 +268,59 @@ def _consensus(maps):
     return first
 
 
+def block_url(ep, path):
+    """The URL of the updatable block at `path` on the node that serves the tracker at `ep`: the
+    same scheme, host and port, the block's own path (configUpdater serves it at its config
+    path, not under the tracker's)."""
+    u = urllib.parse.urlsplit(ep)
+    return "%s://%s/%s" % (u.scheme, u.netloc, path.lstrip("/"))
+
+
+def _map_request(st, ep, prns, at_hop):
+    """(url, body, where) of the POST of the map `prns` to the tracker at `ep`, to cross at frame
+    hop `at_hop` (None: the next frame), and where it went for the log. A node whose get_prns
+    named a slots_config block is posted {"prns", "at_hop"} there: configUpdater takes only every
+    key of the block at its type, so None goes as -1, which the node takes as the next frame, as
+    set_prns takes an absent at_hop. Any other node is posted at its set_prns exactly as before,
+    the deadline omitted when there is none: a binary without slots_config answers a POST to a
+    block with 200 and applies nothing, so only a node that names a block gets one."""
+    block = st.blocks.get(ep)
+    if block:
+        url = block_url(ep, block)
+        return url, {"prns": prns, "at_hop": -1 if at_hop is None else int(at_hop)}, url
+    body = {"prns": prns}
+    if at_hop is not None:
+        body["at_hop"] = at_hop
+    return node_api.post_request(ep, "set_prns", body) + (ep,)
+
+
+def _map_posts(st, eps, prns, at_hop):
+    """[(url, body, where, [endpoints])]: the map posts for `eps`, one per distinct request. The
+    chain's instances on one node share its block (one per chain, both GPUs), so the block is
+    posted once for all of them."""
+    out = {}
+    for ep in eps:
+        url, body, where = _map_request(st, ep, prns, at_hop)
+        key = (url, json.dumps(body, sort_keys=True))
+        if key not in out:
+            out[key] = (url, body, where, [])
+        out[key][3].append(ep)
+    return list(out.values())
+
+
+def refusal(e):
+    """An exception from a POST, with the node's reason when it sent one: kotekan answers a
+    refused request (a 400 from set_prns or a block's validators) with {"message": ...}. Reads
+    the error's body, so call it once per error."""
+    read = getattr(e, "read", None)
+    try:
+        body = read() if callable(read) else b""
+        msg = json.loads(body.decode()).get("message") if body else None
+    except Exception:
+        msg = None
+    return "%s (%s)" % (e, msg) if msg else str(e)
+
+
 def _resync_split(ctx, st, eps, now):
     """Put endpoints that left the fleet's map back on it. False if the split is ambiguous.
 
@@ -281,28 +354,32 @@ def _resync_split(ctx, st, eps, now):
         return False
     tag = log_tag() or a.signal
     odd = [ep for ep in eps if st.maps.get(ep) != ref]
+    due = []
     for ep in odd:
         # A node that keeps refusing is retried once per interval, not every cycle.
         if now - st.resync_t.get(ep, -1e18) < a.prn_reconfig_interval_s:
             continue
         st.resync_t[ep] = now
-        n_moved = sum(1 for x, y in zip(st.maps[ep], ref) if x != y)
+        due.append(ep)
+    for url, body, where, posted in _map_posts(st, due, ref, None):
         try:
-            _post(
-                *node_api.post_request(ep, "set_prns", {"prns": ref}),
-                timeout=a.prn_reconfig_timeout_s,
-            )
-            _log(
-                "PRN MAP %s: %s held a different map in %d slot(s) (a restart reverts a node "
-                "to its config list) -- put back on the fleet's map. Those slots acquire COLD."
-                % (tag, ep, n_moved)
-            )
+            _post(url, body, timeout=a.prn_reconfig_timeout_s)
+            for ep in posted:
+                n_moved = sum(1 for x, y in zip(st.maps[ep], ref) if x != y)
+                _log(
+                    "PRN MAP %s: %s held a different map in %d slot(s) (a restart reverts a "
+                    "node to its config list) -- put back on the fleet's map%s. Those slots "
+                    "acquire COLD."
+                    % (tag, ep, n_moved, "" if where == ep else " (%s)" % where)
+                )
         except Exception as e:
-            st.err = "%s: %s" % (ep, e)
-            _log("PRN MAP %s: resync of %s REFUSED (%s)" % (tag, ep, e))
+            why = refusal(e)
+            st.err = "%s: %s" % (where, why)
+            _log("PRN MAP %s: resync of %s REFUSED (%s)" % (tag, where, why))
         # Read it back before believing it.
-        st.maps.pop(ep, None)
-        st.pending.pop(ep, None)
+        for ep in posted:
+            st.maps.pop(ep, None)
+            st.pending.pop(ep, None)
     return True
 
 
@@ -1042,27 +1119,25 @@ def _apply_map(ctx, st, cur, want_map, moved, why, new, now):
     a = ctx.args
     tag = log_tag() or a.signal
     st.last_swap_t = now
+    # One deadline for every node, whichever way it is posted (_map_request), so a fleet of
+    # block and set_prns nodes crosses on one frame.
     at_hop = _at_hop(ctx, a, now)
-    body = {"prns": want_map}
-    if at_hop is not None:
-        body["at_hop"] = at_hop
     ok, bad = 0, ""
-    for ep in _endpoints(ctx):
+    for url, body, where, posted in _map_posts(st, _endpoints(ctx), want_map, at_hop):
         try:
-            _post(
-                *node_api.post_request(ep, "set_prns", body),
-                timeout=a.prn_reconfig_timeout_s,
-            )
-            ok += 1
+            _post(url, body, timeout=a.prn_reconfig_timeout_s)
+            ok += len(posted)
         except Exception as e:
-            bad = "%s: %s" % (ep, e)
+            bad = "%s: %s" % (where, refusal(e))
     n_follow = 0
     for ep in _followers(ctx):
         try:
             # The search gets the map but not the deadline: it applies a staged map between
             # passes, with no frame boundary to test a deadline against. It is not in the
             # record path, so an early swap there costs a re-scan, not a corrupted
-            # accumulator.
+            # accumulator. Always at its set_prns, even where its config gives it a
+            # slots_config block: a search serves no get_prns to name one, and a binary
+            # without slots_config would answer a POST to a block with 200 and change nothing.
             _post(
                 "%s/set_prns" % ep, {"prns": want_map}, timeout=a.prn_reconfig_timeout_s
             )
@@ -1072,7 +1147,7 @@ def _apply_map(ctx, st, cur, want_map, moved, why, new, now):
             # one that has: worth logging, but no reason to leave the producer half-swapped.
             _log(
                 "PRN MAP: follower %s refused the map (%s) -- it now searches a DIFFERENT "
-                "set from the one the tracker holds." % (ep, e)
+                "set from the one the tracker holds." % (ep, refusal(e))
             )
     if ok == 0:
         st.err = bad
@@ -1084,6 +1159,7 @@ def _apply_map(ctx, st, cur, want_map, moved, why, new, now):
     # diffs against what the nodes hold, and a POST that is accepted but does not take stays
     # visible.
     st.maps.clear()  # a full re-sweep before the next decision
+    st.blocks.clear()
     st.tried.clear()
     st.poll_t = 0.0
     _log(
