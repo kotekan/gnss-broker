@@ -434,6 +434,31 @@ def test_model():
         check(r.make_model(1.8e9) is None, "a failed ephemeris -> None (left out)")
     finally:
         lane_relay.model_sources.listing = saved
+    # one source failing leaves the others listed
+    r.msrc = [{"name": "SVN49"}, {"name": "guowang"}]
+
+    def one(t, src):
+        if src[0]["name"] == "guowang":
+            raise RuntimeError("boom")
+        return items[1:]
+
+    lane_relay.model_sources.listing = one
+    try:
+        check(r.make_model(1.8e9) == items[1:], "a failed source leaves the others")
+    finally:
+        lane_relay.model_sources.listing = saved
+    # a group kept to some nodes: only their GPUs get it, and "nodes" does not travel
+    grp = [
+        {"name": "DIGUI-56", "fids": [[6250, 6260]], "nodes": ["cx43"]},
+        {"name": "SVN49", "fids": [[6250, 6260]]},
+    ]
+    other.model = True
+    check(
+        lane_relay.model_for(rx, grp)
+        == [{"name": "DIGUI-56", "fids": [[6250, 6260]]}, grp[1]],
+        "a node of the group's list gets its entries, without the list",
+    )
+    check(lane_relay.model_for(other, grp) == [grp[1]], "another node does not")
 
 
 def test_protect():

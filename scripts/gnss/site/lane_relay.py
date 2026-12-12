@@ -147,6 +147,24 @@ def gpu_offsets(nodes_path):
     }
 
 
+def model_for(u, model):
+    """The modelled emitters GPU `u` gets: those whose bands meet its live channels, and of a
+    group kept to some nodes ("nodes", model_sources.py) only where u's node is one."""
+    return [
+        {k: v for k, v in m.items() if k != "nodes"}
+        for m in model
+        if u.wants(m["fids"]) and (not m.get("nodes") or u.node in m["nodes"])
+    ]
+
+
+def model_label(s):
+    """A model source's name for the startup line."""
+    if "grp" in s:
+        on = ", on " + ",".join(s["grp"].nodes) if s["grp"].nodes else ""
+        return "%s (up and not locked%s)" % (s["name"], on)
+    return s["name"] + (" (learned response)" if s["resp"] else "")
+
+
 class Gpu:
     """One projecting GPU: a source when its stage publishes lanes, a receiver with
     fleet_lanes."""
@@ -326,10 +344,7 @@ class Relay:
             log(
                 "lane relay: modelling %s, to %s"
                 % (
-                    ", ".join(
-                        "%s%s" % (s["name"], " (learned response)" if s["resp"] else "")
-                        for s in self.msrc
-                    ),
+                    ", ".join(model_label(s) for s in self.msrc),
                     ", ".join(u.name for u in self.units if u.receiver and u.model)
                     or "(no lane_model GPU: nothing will carry it)",
                 )
@@ -503,10 +518,18 @@ class Relay:
         if getattr(self, "msrc", None) is None:
             return None
         t = time.time() if t is None else t
-        try:
-            out = model_sources.listing(t, self.msrc)
-        except Exception as e:  # noqa: BLE001 -- never let the list stop the lanes
-            self.rl("model", "model: %s: %s" % (type(e).__name__, e), ERR_EVERY_S)
+        out, failed = [], 0
+        for s in self.msrc:  # one source's failure leaves the others listed
+            try:
+                out.extend(model_sources.listing(t, [s]))
+            except Exception as e:  # noqa: BLE001 -- never let the list stop the lanes
+                failed += 1
+                self.rl(
+                    "model/" + s["name"],
+                    "model %s: %s: %s" % (s["name"], type(e).__name__, e),
+                    ERR_EVERY_S,
+                )
+        if failed == len(self.msrc):
             return None
         names = sorted(set(m["name"] for m in out))
         if names != self.model_names:
@@ -553,7 +576,7 @@ class Relay:
         if protect is not None and u.protect:
             body["protect"] = protect
         if model is not None and u.model:
-            body["model"] = [m for m in model if u.wants(m["fids"])]
+            body["model"] = model_for(u, model)
         return body
 
     def cycle(self, post=True):

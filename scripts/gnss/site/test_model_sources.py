@@ -86,6 +86,80 @@ def test_listing():
         MS.enu = saved
 
 
+def test_group():
+    """A group lists its satellites that are up and not locked: on a locked code the highest
+    satellite is the locked one and a code-mate below it is listed; the elevation cut is the
+    mask less its margin; without a fresh lock list, nothing."""
+    los = {
+        "A": unit(90.0, 30.0),
+        "B": unit(100.0, 12.0),
+        "C": unit(200.0, 7.5),
+        "D": unit(200.0, 6.0),
+    }
+    sats = [("A", 100, "A"), ("B", 100, "B"), ("C", 200, "C"), ("D", 300, "D")]
+    saved = MS.enu
+    MS.enu = lambda sat, t: np.array([los[sat]] * len(t))
+    try:
+        g = MS.Group({"mask_margin_deg": 1.0, "nodes": ["cx43"]}, sats=sats)
+        g.mask = (np.array([0.0, 180.0, 359.0]), np.array([8.0, 8.0, 8.0]))
+        fids = [(6112, 6197)]
+        t0 = 1.8e9
+        check(g.listing(t0, fids) == [], "no lock list yet: nothing")
+        g.set_locked({100}, t0)
+        out = g.listing(t0, fids)
+        check(
+            [it["name"] for it in out] == ["B", "C"],
+            "the locked code's highest satellite and the one under the cut are left out (%s)"
+            % [it["name"] for it in out],
+        )
+        check(
+            out[0]["fids"] == [[6112, 6197]]
+            and out[0]["nodes"] == ["cx43"]
+            and out[0]["los_rate"] == [0.0, 0.0, 0.0]
+            and np.allclose(out[0]["los"], los["B"]),
+            "an entry carries the band, the group's nodes and the line of sight",
+        )
+        g.set_locked(set(), t0)
+        check(
+            [it["name"] for it in g.listing(t0, fids)] == ["A", "B", "C"],
+            "nothing locked: every satellite above the cut",
+        )
+        check(
+            g.listing(t0 + MS.GROUP_STATUS_MAX_AGE_S + 1.0, fids) == [],
+            "a lock list older than GROUP_STATUS_MAX_AGE_S: nothing",
+        )
+        g2 = MS.Group({}, sats=sats)
+        g2.set_locked({100, 200}, t0)
+        out = g2.listing(t0, fids)
+        check(
+            [it["name"] for it in out] == ["B", "D"] and "nodes" not in out[0],
+            "no mask: the horizon is the cut, and no node list rides the entries",
+        )
+        g3 = MS.Group({"el_max_deg": 25.0}, sats=sats)
+        g3.set_locked(set(), t0)
+        check(
+            [it["name"] for it in g3.listing(t0, fids)] == ["B", "C", "D"],
+            "el_max_deg: a satellite above it is not listed",
+        )
+        src = [{"name": "guowang", "fids": fids, "resp": {}, "grp": g2}]
+        check(
+            [it["name"] for it in MS.listing(t0, src)] == ["B", "D"],
+            "listing() takes a group's entries beside the single sources'",
+        )
+    finally:
+        MS.enu = saved
+    rows = [
+        {"prn": 1, "noise_probe": True, "prompt_lock": True, "fleet_present": True},
+        {"prn": 10, "noise_probe": False, "prompt_lock": True, "fleet_present": True},
+        {"prn": 11, "prompt_lock": True, "fleet_present": False},
+        {"prn": 12, "prompt_lock": False, "fleet_present": True},
+    ]
+    check(
+        MS.locked_prns(rows) == {10},
+        "locked = present and locked, the noise probes left out",
+    )
+
+
 def test_fid_range():
     lo, hi = MS.fid_range(1221.0, 1235.0)
     check(
