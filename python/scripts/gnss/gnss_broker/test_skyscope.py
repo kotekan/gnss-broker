@@ -952,7 +952,7 @@ def test_current_day_daily_ttl():
     from gnss_broker import sky
     from gnss_ephemeris import GLONASS_MAX_AGE_S
 
-    print("\nthe current-day daily is re-fetched hourly (GLONASS's fallback supply)")
+    print("\nthe current-day daily is re-fetched after each BKG publication (15 min)")
     body = gzip.compress(b"a fresh daily")
     dials = []
 
@@ -985,7 +985,12 @@ def test_current_day_daily_ttl():
         sup._earthdata_token = lambda: None
         urllib.request.urlopen = fake_urlopen
         sup._src_dead.clear()
-        for age_min, want in ((50, False), (70, True)):
+        pub = sup.bkg_published()
+        for what, t, want in (
+            ("fetched after the latest landed publication", pub + 30.0, False),
+            ("fetched before the latest landed publication", pub - 60.0, True),
+            ("70 min old", time.time() - 70 * 60.0, True),
+        ):
             for who, call in (
                 ("_try_refresh_daily", via_variant),
                 ("_fetch_brdc_merged", via_merged),
@@ -994,7 +999,6 @@ def test_current_day_daily_ttl():
                     p = os.path.join(d, name)
                     with open(p, "wb") as f:
                         f.write(gzip.compress(b"an old daily"))
-                    t = time.time() - age_min * 60.0
                     os.utime(p, (t, t))
                     del dials[:]
                     got = call(d)
@@ -1002,14 +1006,23 @@ def test_current_day_daily_ttl():
                         now_body = f.read()
                     check(
                         got == p and bool(dials) == want and (now_body == body) == want,
-                        "%s: a %d min old current-day daily is %s"
-                        % (who, age_min, "re-fetched" if want else "reused, no dial"),
+                        "%s: a current-day daily %s is %s"
+                        % (who, what, "re-fetched" if want else "reused, no dial"),
                     )
     finally:
         sup._src_dead.clear()
         sup._src_dead.update(saved[0])
         sup._earthdata_token, urllib.request.urlopen = saved[1], saved[2]
 
+    # BKG publishes at :08:40 + 15 k min; a publication counts two minutes later.
+    day = datetime(2026, 12, 12, tzinfo=timezone.utc).timestamp()
+    for hms, want in (("16:10:39", "15:53:40"), ("16:10:41", "16:08:40"), ("00:05:00", "23:53:40")):
+        h, m, sec = (int(x) for x in hms.split(":"))
+        got = sup.bkg_published(day + h * 3600 + m * 60 + sec)
+        check(
+            time.strftime("%H:%M:%S", time.gmtime(got)) == want,
+            "bkg_published(%s) = %s (the newest publication two minutes old)" % (hms, want),
+        )
     lag = 25 * 60.0
     check(
         sup._DAILY_TTL_S + lag + 2 * sky._SKY_REFRESH_S <= GLONASS_MAX_AGE_S,

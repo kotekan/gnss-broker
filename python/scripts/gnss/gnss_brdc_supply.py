@@ -147,7 +147,7 @@ _HOURLY_TARGET = {"G": (1, 20), "E": (1, 18), "C": (19, 20), "R": (1, 16)}
 _HOURLY_MAX_FETCH = (
     12  # a budget of ~1.5 MB and a few seconds, spent on the widest stations first
 )
-_HOURLY_TTL_S = 1800.0  # reuse a merge that met its target for half an hour
+_HOURLY_TTL_S = 900.0  # reuse a merge that met its target for 15 min (KV 12-12: 15-min cadence)
 # A below-target merge is retried sooner: the usual cause is merging early in the hour, before
 # the slow stations upload the hour that just closed, and they are usually there minutes later.
 _HOURLY_THIN_TTL_S = (
@@ -581,6 +581,30 @@ def _fetch_station_hourly(when, cache_dir, token):
 # new file) stays under the cap. A previous-day daily is final; _fetch_brdc_merged reuses it
 # at any age.
 _DAILY_TTL_S = 3600.0
+# BKG rewrites its current-day dailies from the IGS real-time streams every 15 min (the header's
+# "Ephemeris from Data Streams updated every 15min"): the S variant at about :08:40, :23:40,
+# :38:40 and :53:40 (Last-Modified 15:38:25 and 16:08:40 on 2026-12-12), the R variant on some
+# of those (15:10:49). A current-day daily is re-fetched once a publication newer than the copy
+# has had _BKG_MARGIN_S to land (bkg_published), so the fetch follows each update by about two
+# minutes instead of waiting out the hour; _DAILY_TTL_S stays the outer bound. Each fetch is
+# ~1 MB (S) and ~0.3 MB (R).
+_BKG_PERIOD_S = 900.0
+_BKG_OFFSET_S = 8 * 60 + 40.0
+_BKG_MARGIN_S = 120.0
+
+
+def bkg_published(t=None):
+    """The newest BKG publication time (unix s) whose _BKG_MARGIN_S has passed at `t` (now)."""
+    t = time.time() if t is None else float(t)
+    u = t - _BKG_MARGIN_S - _BKG_OFFSET_S
+    return (u // _BKG_PERIOD_S) * _BKG_PERIOD_S + _BKG_OFFSET_S
+
+
+def _daily_fresh(local):
+    """Whether a cached current-day daily is still current: fetched after the newest landed BKG
+    publication (bkg_published) and less than _DAILY_TTL_S ago."""
+    m = os.path.getmtime(local)
+    return m >= bkg_published() and time.time() - m < _DAILY_TTL_S
 # The previous UTC day's dailies stay among the sources this long into the day: best_eph's 4 h
 # window still reaches their last records, and the new day's file holds only the satellites
 # that have broadcast since midnight.
@@ -601,7 +625,7 @@ def _try_refresh_daily(kind, year, doy, cache_dir, tok):
     while the other does not)."""
     name = "BRDC00WRD_%s_%04d%03d0000_01D_MN.rnx.gz" % (kind, year, doy)
     local = os.path.join(cache_dir, name)
-    if os.path.exists(local) and time.time() - os.path.getmtime(local) < _DAILY_TTL_S:
+    if os.path.exists(local) and _daily_fresh(local):
         return local
     for url, headers in _brdc_sources(kind, year, doy):
         if _src_skip(url):
@@ -942,12 +966,10 @@ def _fetch_brdc_merged(when=None, cache_dir=CACHE):
             )
             for kind in ("S", "R")
         ]
-        # 1) a fresh current-day cache (< _DAILY_TTL_S) or any cached previous-day file (final)
+        # 1) a current current-day cache (_daily_fresh) or any cached previous-day file (final)
         #    is usable as-is, no network needed.
         for _kind, local in locals_:
-            if os.path.exists(local) and (
-                back == 1 or time.time() - os.path.getmtime(local) < _DAILY_TTL_S
-            ):
+            if os.path.exists(local) and (back == 1 or _daily_fresh(local)):
                 return local
         # 2) (re-)download this day (current-day files grow through the day, so refresh a stale
         #    cache to pull the newest toes). Try each mirror (BKG, then CDDIS if a token exists);
