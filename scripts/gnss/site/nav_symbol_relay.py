@@ -52,7 +52,7 @@ GEN = "config/generated/chord_gnss_%s_multi.yaml"
 # Records held for the capture writer. It writes to NFS, which can stall for minutes;
 # the receive thread never waits for it, and a record past this many is dropped and
 # counted.
-CAPTURE_QUEUE_MAX = 200000
+CAPTURE_QUEUE_MAX = 1000000
 PORT = 12048
 MAGIC = 0x4D59534E
 HEAD = struct.Struct("<IHIBBHIHHqddd")
@@ -82,7 +82,8 @@ def sig_descs(sig):
 FRAMES_PER_SYMBOL = {9: 2}
 # Signals whose symbols are values (flag bit 2), posted as "values" instead of "signs".
 VALUE_SIGS = {11, 12}
-# Signals whose unresolved symbols go out too: the wipe needs them coherent within a record
+# Signals whose unresolved symbols go out by default (--accept-unresolved-sigs): the wipe needs
+# them coherent within a record
 # only, and a sign common to a whole stream is a constant carrier phase the fleet loop takes up.
 # The gx10 resolves GLONASS P's signs from the frame sync of the P message; a stream it has not
 # locked to that yet comes unresolved.
@@ -273,7 +274,8 @@ class Target(threading.Thread):
         self.conn = None
         self.q = queue.Queue(maxsize=50)
         self.sent = self.dropped = self.failed = 0
-        self.logged = (0, 0)  # dropped, failed at the last report
+        self.stale = 0  # batches dropped while backing off from a down node
+        self.logged = (0, 0, 0)  # dropped, failed, stale at the last report
 
     def offer(self, data):
         try:
@@ -317,7 +319,7 @@ class Target(threading.Thread):
                         self.q.get_nowait()
                     except queue.Empty:
                         break
-                    self.dropped += 1
+                    self.stale += 1
 
 
 class Relay:
@@ -340,6 +342,10 @@ class Relay:
                 t.start()
         self.cap = None
         self.cap_hour = None
+        sigs = getattr(a, "accept_unresolved_sigs", None)
+        self.unresolved_sigs = (
+            ACCEPT_UNRESOLVED if sigs is None else {int(x) for x in sigs.split(",") if x}
+        )
         self.cap_q = queue.Queue(maxsize=CAPTURE_QUEUE_MAX)
         self.cap_dropped = 0
         if a.capture:
@@ -397,7 +403,7 @@ class Relay:
         if tx is not None:
             self.ages.setdefault(name, []).append(t_arr - tx)
         descs = [d for d in sig_descs(rec["sig"]) if d in self.targets]
-        unresolved_ok = self.a.accept_unresolved or rec["sig"] in ACCEPT_UNRESOLVED
+        unresolved_ok = self.a.accept_unresolved or rec["sig"] in self.unresolved_sigs
         # A value signal's record without values, or values on a sign signal: a sender out of step
         # with this table. Counted (the minute's line shows it) and dropped.
         if (rec["sig"] in VALUE_SIGS) != (rec["values"] is not None):
@@ -462,15 +468,16 @@ class Relay:
             slow = []
             for t in tg:
                 d, f = t.dropped - t.logged[0], t.failed - t.logged[1]
-                t.logged = (t.dropped, t.failed)
-                if d or f:
-                    slow.append("%s %d/%d" % (t.name, d, f))
+                st = t.stale - t.logged[2]
+                t.logged = (t.dropped, t.failed, t.stale)
+                if d or f or st:
+                    slow.append("%s %d/%d/%d" % (t.name, d, f, st))
             if self.cap_dropped:
                 log("capture: %d records dropped (writer behind)" % self.cap_dropped)
                 self.cap_dropped = 0
             log(
                 "NAVSYM 60s: %s | seq gaps %d | posts %d dropped %d failed %d over %d targets"
-                " (totals) | dropped/failed this minute: %s"
+                " (totals) | dropped/failed/stale this minute: %s"
                 % (
                     "; ".join(parts) or "nothing",
                     self.gaps,
@@ -560,6 +567,12 @@ def main():
         "--accept-unresolved",
         action="store_true",
         help="also pass symbols whose sign the sender has not resolved",
+    )
+    ap.add_argument(
+        "--accept-unresolved-sigs",
+        default=",".join(str(x) for x in sorted(ACCEPT_UNRESOLVED)),
+        help="signals (wire sig numbers, SIG,SIG) whose unresolved symbols pass: a sender "
+        "must keep one sign for a stream's life or start a new stream_id (default: %(default)s)",
     )
     ap.add_argument(
         "--root", default=K, help="the checkout whose config/generated/ to read"

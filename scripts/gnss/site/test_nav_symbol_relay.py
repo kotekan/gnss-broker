@@ -105,6 +105,7 @@ class Take(unittest.TestCase):
     def relay(self):
         r = R.Relay.__new__(R.Relay)
         r.a = types.SimpleNamespace(accept_unresolved=False)
+        r.unresolved_sigs = R.ACCEPT_UNRESOLVED
         r.lock = threading.Lock()
         r.pending, r.ages, r.counts = {}, {}, {}
         r.targets = {"QZSS_L6D": [], "GPS_L2C_CM": []}
@@ -135,6 +136,34 @@ class Take(unittest.TestCase):
         self.assertEqual(
             r.pending["GW_1202"], [dict(prn=703, sym0=2000, signs="++----", stream_id=6)]
         )
+
+    def test_unresolved_guowang_passes_only_when_listed(self):
+        # A restarted GW stream's head goes out unresolved; the relay passes it only for the
+        # signals --accept-unresolved-sigs names (default: GLONASS P alone).
+        rec = R.parse(R.pack(3, "W", 9, 703, 6, False, 1000, [1, -1])[4:])
+        r = self.relay()
+        r.targets = dict(r.targets, GW_1202=["http://cx43:12048/gnss0_gw_1202_inject/x"])
+        r.take(rec, time.time())
+        self.assertNotIn("GW_1202", r.pending)
+        r.unresolved_sigs = {9, 10}
+        r.take(rec, time.time())
+        self.assertEqual(
+            r.pending["GW_1202"], [dict(prn=703, sym0=2000, signs="++--", stream_id=6)]
+        )
+
+    def test_unresolved_sigs_from_the_option(self):
+        a = types.SimpleNamespace(
+            listen="127.0.0.1:0", batch_ms=10.0, timeout=1.0, nodes=None, capture=None,
+            keep_hours=1.0, accept_unresolved=False, root=".", accept_unresolved_sigs="9,10",
+        )
+        orig = R.targets
+        R.targets = lambda root, nodes=None: {}
+        try:
+            self.assertEqual(R.Relay(a).unresolved_sigs, {9, 10})
+            del a.accept_unresolved_sigs
+            self.assertEqual(R.Relay(a).unresolved_sigs, R.ACCEPT_UNRESOLVED)
+        finally:
+            R.targets = orig
 
     def test_sbas_l5_symbols_post_one_per_code_period(self):
         # A 2 ms SBAS L5 symbol is one SBAS_L5_I_MC code period: posted as streamed.
@@ -263,7 +292,8 @@ class TargetBackoff(unittest.TestCase):
             time.sleep(0.02)
         # 2 at once, then waits of 0.5 and 1 s: 3 or 4 attempts against ~100 batches
         self.assertLessEqual(t.failed, 5)
-        self.assertGreater(t.dropped, 50)
+        self.assertGreater(t.stale, 50)
+        self.assertEqual(t.dropped, 0)
 
     def test_one_failure_retries_at_once(self):
         got = []

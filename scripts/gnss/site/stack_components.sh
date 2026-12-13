@@ -211,11 +211,13 @@ gnss_component() {
         # VM's site address. GNSS_NAVRELAY_NODES (NODE,NODE; a drop-in on gnss-navrelay) limits
         # the targets to those nodes: a node lent out fails every post, and a relay posting to
         # it falls behind on all the others. GNSS_NAVRELAY_LISTEN (a drop-in) moves the relay to
-        # another host: the sender's server_ip must follow.
+        # another host: the sender's server_ip must follow. GNSS_NAVRELAY_UNRESOLVED_SIGS
+        # (SIG,SIG) sets which signals' unresolved symbols pass (the relay's default: 10).
         GNSS_EXEC=(/usr/bin/python3 -u "$GNSS_K/scripts/gnss/site/nav_symbol_relay.py" run
                    --listen "${GNSS_NAVRELAY_LISTEN:-10.222.0.56:12080}"
                    --capture "$GNSS_OBS_OUT/nav_symbols"
-                   ${GNSS_NAVRELAY_NODES:+--nodes "$GNSS_NAVRELAY_NODES"})
+                   ${GNSS_NAVRELAY_NODES:+--nodes "$GNSS_NAVRELAY_NODES"}
+                   ${GNSS_NAVRELAY_UNRESOLVED_SIGS:+--accept-unresolved-sigs "$GNSS_NAVRELAY_UNRESOLVED_SIGS"})
         ;;
 
     mirrorrelay)
