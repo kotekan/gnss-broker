@@ -213,7 +213,7 @@ chains:
     # The fleet ADR folds the plain prompt (fleetadr module note): the replica carries every sign
     # change this pilot makes (adr-full-cycle in the chains table), so a slip is a whole cycle and
     # the absolute fraction (fadr_abs) is defined mod 1. get_records 12-13: no sign flips between
-    # records on the steady satellites of every instance checked.
+    # records on the steady satellites of every instance checked. Set on each such pilot below.
         fadr-full-cycle: 1
     # Dead-reckon and slew seeds also carry the code phase at ref_hop
     # (code_phase_at_ref_chips), which the tracker's propagate_seed prefers over the sample-0
@@ -380,10 +380,7 @@ chains:
   # the two bands carry the same satellites, so each is the other's control, and a comparison
   # between them should differ in one key.
     gal_e5a:
-    # The fleet ADR folds the plain prompt (fleetadr module note): the replica carries every sign
-    # change this pilot makes (adr-full-cycle in the chains table), so a slip is a whole cycle and
-    # the absolute fraction (fadr_abs) is defined mod 1. get_records 12-13: no sign flips between
-    # records on the steady satellites of every instance checked.
+    # The fleet ADR folds the plain prompt: see gps_l5.
         fadr-full-cycle: 1
     # The array's direction-dependent code delay (gnss_broker/gdvmap.py: ~+8.5 m north low, +2 E/W
     # low, ~0 south and high), fitted at the Tau A pointing; it applies only while the installed
@@ -516,10 +513,7 @@ chains:
   # for the reasons given there. It sets no dr-forecast-lead-s, so its dead-reckon seeds are
   # built for the current time rather than for a hop 1 s ahead.
     bds_b2a:
-    # The fleet ADR folds the plain prompt (fleetadr module note): the replica carries every sign
-    # change this pilot makes (adr-full-cycle in the chains table), so a slip is a whole cycle and
-    # the absolute fraction (fadr_abs) is defined mod 1. get_records 12-13: no sign flips between
-    # records on the steady satellites of every instance checked.
+    # The fleet ADR folds the plain prompt: see gps_l5.
         fadr-full-cycle: 1
         gdv-map: config/gdvmap_taua_20261030.json
         gdv-band: bds_b2a
@@ -576,10 +570,7 @@ chains:
   # same rays at a second carrier is what lets a per-band instrumental delay (tau_band) be told
   # apart from a per-satellite bias.
     gal_e5b:
-    # The fleet ADR folds the plain prompt (fleetadr module note): the replica carries every sign
-    # change this pilot makes (adr-full-cycle in the chains table), so a slip is a whole cycle and
-    # the absolute fraction (fadr_abs) is defined mod 1. get_records 12-13: no sign flips between
-    # records on the steady satellites of every instance checked.
+    # The fleet ADR folds the plain prompt: see gps_l5.
         fadr-full-cycle: 1
         # A GuoWang pass vetoes like a GNSS transit: this band overlaps GuoWang's 1202 lobe.
         gw-transits: 1
@@ -672,10 +663,7 @@ chains:
   # before each refresh. With BKG down as well no daily covers today (CDDIS publishes closed days
   # only), and the chain loses its satellites 2.5 h after the last hourly record.
     glo_l3oc:
-    # The fleet ADR folds the plain prompt (fleetadr module note): the replica carries every sign
-    # change this pilot makes (adr-full-cycle in the chains table), so a slip is a whole cycle and
-    # the absolute fraction (fadr_abs) is defined mod 1. get_records 12-13: no sign flips between
-    # records on the steady satellites of every instance checked.
+    # The fleet ADR folds the plain prompt: see gps_l5.
         fadr-full-cycle: 1
         # A GuoWang pass vetoes like a GNSS transit: this band overlaps GuoWang's 1202 lobe.
         gw-transits: 1
@@ -915,10 +903,7 @@ chains:
   # gps_l5's chip rate, dr-clock-adopt converts the adopted clock as a time
   # (Receiver.clock_chips_convert); taken as raw chips it would read as twice the time.
     gal_e6:
-    # The fleet ADR folds the plain prompt (fleetadr module note): the replica carries every sign
-    # change this pilot makes (adr-full-cycle in the chains table), so a slip is a whole cycle and
-    # the absolute fraction (fadr_abs) is defined mod 1. get_records 12-13: no sign flips between
-    # records on the steady satellites of every instance checked.
+    # The fleet ADR folds the plain prompt: see gps_l5.
         fadr-full-cycle: 1
         # A GuoWang pass vetoes like a GNSS transit: this band overlaps GuoWang's 1268 lobe (its top 5 MHz).
         gw-transits: 1
@@ -951,10 +936,7 @@ chains:
   # at most one, on one GPU. The fleet loop combines the instances that report, so sensitivity
   # is fleet-wide, and a PRN an instance never despreads is skipped by the combine.
     gps_l2c:
-    # The fleet ADR folds the plain prompt (fleetadr module note): the replica carries every sign
-    # change this pilot makes (adr-full-cycle in the chains table), so a slip is a whole cycle and
-    # the absolute fraction (fadr_abs) is defined mod 1. get_records 12-13: no sign flips between
-    # records on the steady satellites of every instance checked.
+    # The fleet ADR folds the plain prompt: see gps_l5.
         fadr-full-cycle: 1
         signal: gps_l2c
     # As gps_l5's gate, cut for L2C (Block IIR-M and later): the PRNs it excludes are neither
@@ -1025,10 +1007,7 @@ chains:
   # channels (~60% of the power; 6385, 6387, 6393, 6395 and 6401 are on cx47 and cx52). The fleet
   # loop sums the instances coherently, as on L2C, so sensitivity is fleet-wide.
     glo_l2oc:
-    # The fleet ADR folds the plain prompt (fleetadr module note): the replica carries every sign
-    # change this pilot makes (adr-full-cycle in the chains table), so a slip is a whole cycle and
-    # the absolute fraction (fadr_abs) is defined mod 1. get_records 12-13: no sign flips between
-    # records on the steady satellites of every instance checked.
+    # The fleet ADR folds the plain prompt: see gps_l5.
         fadr-full-cycle: 1
         signal: glo_l2oc
     # The K generations only, from the registry's block types (prnmap: L3OC rides K and M+, the
@@ -1335,10 +1314,7 @@ chains:
   # capable set. The probes: 199 and 200 (QZS-3, QZS-6), geostationary at el -23 and -41, and
   # 193, a code no satellite sends, at el -90.
     qzss_l5:
-    # The fleet ADR folds the plain prompt (fleetadr module note): the replica carries every sign
-    # change this pilot makes (adr-full-cycle in the chains table), so a slip is a whole cycle and
-    # the absolute fraction (fadr_abs) is defined mod 1. get_records 12-13: no sign flips between
-    # records on the steady satellites of every instance checked.
+    # The fleet ADR folds the plain prompt: see gps_l5.
         fadr-full-cycle: 1
         signal: qzss_l5
         prn-reconfig-prns: "194,195,196,201,199,200,193"
@@ -1416,10 +1392,7 @@ chains:
   # The probes: 199 and 200 (QZS-6, el -41, no L2C), and 193, a code no satellite sends, at
   # el -90. Like gps_l2c, the chain exists only on a GPU that holds an L2C channel (`fleet`).
     qzss_l2c:
-    # The fleet ADR folds the plain prompt (fleetadr module note): the replica carries every sign
-    # change this pilot makes (adr-full-cycle in the chains table), so a slip is a whole cycle and
-    # the absolute fraction (fadr_abs) is defined mod 1. get_records 12-13: no sign flips between
-    # records on the steady satellites of every instance checked.
+    # The fleet ADR folds the plain prompt: see gps_l5.
         fadr-full-cycle: 1
         signal: qzss_l2c
         prn-reconfig-prns: "194,195,196,199,200,193"

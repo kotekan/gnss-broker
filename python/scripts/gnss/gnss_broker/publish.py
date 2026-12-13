@@ -552,6 +552,7 @@ class FleetPublisher:
                     "fadr_abs_mod": (_fadr.get(prn) or {}).get("abs_mod"),
                     "fadr_abs": (_fadr.get(prn) or {}).get("abs"),
                     "fadr_abs0": (_fadr.get(prn) or {}).get("abs0"),
+                    "fadr_n_flip": (_fadr.get(prn) or {}).get("n_flip"),
                     # the ADR at the newest fleet-wide grid hop (fleetadr.GRID_HOPS): the sample
                     # at which every chain's rows carry the same hop, so bands pair exactly
                     "fadr_g_hop": (_fadr.get(prn) or {}).get("g_hop"),

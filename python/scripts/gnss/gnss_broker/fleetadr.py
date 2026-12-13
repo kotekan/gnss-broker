@@ -74,8 +74,14 @@ sign between records: an overlay or nav symbol the replica does not carry. On a 
 carries its overlay (the chain table's adr-full-cycle) the exported prompt keeps its sign, so the
 increment is arg(A_i(k) conj A_i(k-1)) / 2pi, unambiguous to +-0.5 cycles per record rather than
 +-0.25, and a slip is a whole cycle, repaired by whole cycles. For steps under a quarter cycle the
-two folds give the same increment; what changes is that the arc never moves by a half cycle, so a
-phase that crosses a deep null keeps its sign.
+two folds give the same increment; what changes is that a slip repair never moves the arc by half a
+cycle, so the arc's fraction stays the received phase's. A fleet step past a quarter cycle (every
+instance's prompt changing sign at once: a deep null, or a replica-side flip) ends the arc instead
+of being folded as +-0.5 with its sign set by noise (n_flip counts them). A null the phase turns
+through over several records is followed (each step under a quarter cycle); one taken in a single
+record leaves two arcs, and the sign across it is what the next arc's abs0 carries, not the arc.
+The silence verdict reads power in dB and the squared step's agreement in both folds, so it keeps
+its operating point.
 
 The absolute fraction (abs, abs0). Each record also carries the replica's carrier phase anchored
 at absolute sample 0 (REC_ANG0, the kernel's anchor) and the rotation the export applied (REC_PHI0:
@@ -177,6 +183,7 @@ class SatAdr(object):
         "last_break",
         "abs0",
         "abs_last",
+        "n_flip",
     )
 
     def __init__(self):
@@ -231,6 +238,7 @@ class SatAdr(object):
         # reference: the fold builds neither per record)
         self.abs0 = None
         self.abs_last = ({}, ())
+        self.n_flip = 0  # full_cycle: arcs this satellite ended on a fleet-wide sign change
 
 
 DARK_DB = 10.0  # the instances' prompt power this far below their level is down
@@ -254,18 +262,22 @@ def fleet_abs(insts, mod=1.0):
     """(frac, spread, n): the instances' absolute fractions phi_i = ((ang0 - phi0) - arg A)/2pi
     (module note) as a circular mean on the period `mod` (1 cycle, or 0.5 where the fold is
     squared and A's sign is not the signal's), frac in [0, mod), spread the circular standard
-    deviation in cycles; None when no instance carries the slots. insts: (A, ang0, phi0)."""
+    deviation in cycles, each instance weighted by |A|; None when no instance carries the slots.
+    insts: (A, ang0, phi0)."""
     m = 1.0 / mod
     z = 0j
+    w = 0.0
     n = 0
     for A, ang0, phi0 in insts:
         if not A or ang0 - ang0 != 0.0 or phi0 - phi0 != 0.0:  # no prompt, or a NaN slot
             continue
-        z += cmath.exp(1j * m * ((ang0 - phi0) - cmath.phase(A)))
+        a = abs(A)  # weighted by amplitude: a weak instance counts for less in mean and spread
+        z += a * cmath.exp(1j * m * ((ang0 - phi0) - cmath.phase(A)))
+        w += a
         n += 1
     if n == 0:
         return None
-    r = abs(z) / n
+    r = min(abs(z) / w, 1.0)
     frac = (cmath.phase(z) / (TWO_PI * m)) % mod if z else 0.0
     spread = math.sqrt(-2.0 * math.log(max(r, 1e-12))) / (TWO_PI * m)
     return (frac, spread, n)
@@ -316,7 +328,7 @@ def fold_record(
     decay_db = lvl_decay_db_h * (hpr / float(hps)) / 3600.0
     # the fold's period: a squared prompt's increment is ambiguous by half a cycle, a plain one's
     # (full_cycle) by a whole cycle; slips are repaired in the same unit
-    div, per = (TWO_PI, 1.0) if full_cycle else (FOUR_PI, 0.5)
+    div, per, db_k = (TWO_PI, 1.0, 20.0) if full_cycle else (FOUR_PI, 0.5, 10.0)
     inst_prev = st.inst_prev
     inst_x = st.inst_x
     lvl = st.lvl
@@ -348,14 +360,17 @@ def fold_record(
         if pv is not None and pv[2]:
             d = s * pv[2].conjugate()
             if pv[0] == hop_before and d:
-                z += d / abs(d)
+                u = d / abs(d)
+                # the agreement statistic on the squared step in both folds: a plain step has half
+                # the squared one's phase spread, and R_MIN was set on the squared one
+                z += u * u if full_cycle else u
                 n_r += 1
             if contiguous and pv[0] == prev:
                 vouch.append(i)
                 v_dcmd.append(pv[1] * dt)
                 v_trim.append(v[1])
                 xs.append(inst_x.get(i, x0) + cmath.phase(d) / div)
-        p_db = 10.0 * math.log10(abs(s))
+        p_db = db_k * math.log10(abs(s))  # power in dB: |S| is power, |A| (full_cycle) amplitude
         h = lvl.get(i)  # [level dB, records learned]
         if h is None:
             lvl[i] = [p_db, 1]
@@ -415,6 +430,7 @@ def fold_record(
             inst_prev[i] = (hop, v[0], v[2])
         return False
     n_vouch = len(vouch)
+    flip = False
     if n_vouch >= min_inst:
         dcmd = sorted(v_dcmd)[n_vouch // 2]
         trim = sorted(v_trim)[n_vouch // 2]
@@ -423,12 +439,12 @@ def fold_record(
         # A slip is repaired before the final median is taken, not re-seated after. The
         # squared phasor's increment is ambiguous by half a cycle, so a weak instance whose
         # prompt phase moves more than a quarter cycle in one record steps its own sum by
-        # exactly +-0.5 (a plain one's, full_cycle, by +-1). Re-seating it to a median taken with the slipped values inside the
-        # sorted list moves that median (one rank per slipper, several when a weak satellite's
-        # instances slip together), and the re-seated copies then hold those ranks, so the
-        # step stays. Undoing each slip by whole half-cycles puts the instance back at its own
-        # rank first, so the median never sees it move; re-seating remains only for an
-        # excursion that is not a multiple of a half cycle.
+        # exactly +-0.5 (a plain one's, full_cycle, by +-1). Re-seating it to a median taken
+        # with the slipped values inside the sorted list moves that median (one rank per
+        # slipper, several when a weak satellite's instances slip together), and the re-seated
+        # copies then hold those ranks, so the step stays. Undoing each slip by whole periods
+        # puts the instance back at its own rank first, so the median never sees it move;
+        # re-seating remains only for an excursion that is not a multiple of the period.
         slipped = [k for k, x in enumerate(xs) if abs(x - res) > 0.3]
         if slipped:
             for k in slipped:
@@ -437,6 +453,12 @@ def fold_record(
             for k, x in enumerate(xs):
                 if abs(x - res) > 0.3:  # not a slip: an excursion, re-seat it
                     xs[k] = res
+        # full_cycle: a fleet step past a quarter cycle is every instance's prompt changing
+        # sign at once (a deep null, or a replica-side flip the squared fold was immune to).
+        # Each instance's +-0.5 is set by noise and the median picks a side, so the step is not
+        # accounted for: the arc ends there (the absolute fraction ties the next one on).
+        flip = full_cycle and abs(res - st.res) > 0.25
+    if n_vouch >= min_inst and not flip:
         inst_x.update(zip(vouch, xs))
         if n_vouch != n_usable:
             for i in live:
@@ -473,6 +495,9 @@ def fold_record(
                 "n_vouch": n_vouch,
                 "inst_lag_rec": [(hop - h) / float(hpr) for h in _seen[-3:]],
             }
+            if flip:
+                st.last_break["flip"] = True
+                st.n_flip += 1
         st.dark = 0
         st.dark_silent = 0
         st.noenergy = 0
@@ -841,6 +866,7 @@ class FleetAdr(object):
                 "abs_mod": mod,
                 "abs": list(fleet_abs(_abs_of(*s.abs_last), mod) or ()) or None,
                 "abs0": list(s.abs0) if s.abs0 else None,
+                "n_flip": s.n_flip,
             }
             # Only this arc's snapshots: a break resets the accumulator, so an older arc's
             # phase is not continuous with the current one and must never pair against it.

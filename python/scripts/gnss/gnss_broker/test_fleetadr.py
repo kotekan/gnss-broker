@@ -869,7 +869,8 @@ class FullCycleAndAbsolute(unittest.TestCase):
             rec = {}
             for i in range(len(sky.phi0)):
                 extra = 2 * math.pi * 0.6 if (i == 3 and k >= 100) else 0.0
-                rec[i] = (sky.dop_cmd, 0.0, sky.amp[i] * cmath.exp(1j * (ang - sky.phi0[i] + extra)))
+                a = sky.amp[i] * cmath.exp(1j * (ang - sky.phi0[i] + extra))
+                rec[i] = (sky.dop_cmd, 0.0, a)
             fa.fold_record(st, hop, rec, HPR, full_cycle=True)
         self.assertEqual(st.arc, 1)
         self.assertLess(abs(st.adr - dop_only(sky, hops[-1], hops[0])), 1e-3)
@@ -894,6 +895,64 @@ class FullCycleAndAbsolute(unittest.TestCase):
         want = dop_only(sky, hops[-1], hops[0]) + 0.5
         for full, st in sts.items():
             self.assertLess(abs(st.adr - want), 1e-3, (full, st.adr, want))
+
+    @staticmethod
+    def _plain_rec(sky, hop, insts=None, scale=1.0, noise=False, sign=1.0):
+        """Plain prompts (full_cycle's S); scale is amplitude, noise replaces the phase."""
+        ang = -2 * math.pi * sky.phi_res(hop)
+        rec = {}
+        for i in insts if insts is not None else range(len(sky.phi0)):
+            ph = random.uniform(-math.pi, math.pi) if noise else ang - sky.phi0[i]
+            rec[i] = (sky.dop_cmd, 0.0, sign * scale * sky.amp[i] * cmath.exp(1j * ph))
+        return rec
+
+    def test_silence_keeps_its_operating_point_in_the_plain_fold(self):
+        """Prompts replaced by noise 12 and 16 dB down for 300 records: both folds go silent
+        within SILENT_MIN_REC records and start a right arc when the signal returns. Read as
+        amplitude the plain prompt's level would need twice the dB drop (review, 12-13)."""
+        for db in (12.0, 16.0):
+            for full in (True, False):
+                random.seed(5)
+                sky = Sky(n_inst=12)
+                hops = [HOP0 + k * HPR for k in range(700)]
+                st = fa.SatAdr()
+                for k, hop in enumerate(hops):
+                    bad = 200 <= k < 500
+                    scale = 10 ** (-db / 20) if bad else 1.0
+                    rec = self._plain_rec(sky, hop, scale=scale, noise=bad)
+                    if not full:
+                        rec = {i: (v[0], v[1], v[2] * v[2]) for i, v in rec.items()}
+                    fa.fold_record(st, hop, rec, HPR, full_cycle=full)
+                # the plain fold may also end the arc on the noise's first records (a fleet
+                # step past a quarter cycle, before the silence verdict lands): honest, and no
+                # noise is folded
+                self.assertEqual(st.hop0, hops[500], (db, full))
+                self.assertLessEqual(st.arc, 4 if full else 2, (db, full))
+                self.assertGreaterEqual(st.last_break["silent_rec"], 300 - 10, (db, full))
+                self.assertLess(abs(st.adr - dop_only(sky, hops[-1], hops[500])), 1e-3)
+
+    def test_a_fleet_wide_sign_change_ends_a_plain_arc(self):
+        """Every instance's prompt changes sign at record 400 at full power. The squared fold
+        never sees it; the plain fold cannot tell +0.5 from -0.5 (each instance's side is set by
+        noise), so it ends the arc there and counts it, rather than fold half a cycle."""
+        for full in (True, False):
+            random.seed(7)
+            sky = Sky(n_inst=12, noise_rad=0.02)
+            hops = [HOP0 + k * HPR for k in range(700)]
+            st = fa.SatAdr()
+            for k, hop in enumerate(hops):
+                rec = self._plain_rec(sky, hop, sign=-1.0 if k >= 400 else 1.0)
+                if not full:
+                    rec = {i: (v[0], v[1], v[2] * v[2]) for i, v in rec.items()}
+                fa.fold_record(st, hop, rec, HPR, full_cycle=full)
+            if full:
+                self.assertEqual((st.arc, st.hop0, st.n_flip), (2, hops[400], 1))
+                self.assertTrue(st.last_break.get("flip"))
+                want = dop_only(sky, hops[-1], hops[400])
+            else:
+                self.assertEqual((st.arc, st.n_flip), (1, 0))
+                want = dop_only(sky, hops[-1], hops[0])
+            self.assertLess(abs(st.adr - want), 0.01, (full, st.adr, want))
 
     def test_fleet_abs_is_the_received_fraction(self):
         """Instances with arbitrary phi0 (NCO origin plus gauge) and a common replica anchor
@@ -957,7 +1016,8 @@ class FullCycleAndAbsolute(unittest.TestCase):
                         ang0 = 2 * math.pi * cmd_frac(hop) + repin
                         phi0 = repin + sky.phi0[i] + gauge(hop)
                         # the export: continuous, the instance's constant in, the gauge's -g in
-                        A = sky.amp[i] * cmath.exp(1j * (-2 * math.pi * sky.phi_res(hop) - sky.phi0[i] - gauge(hop)))
+                        ph = -2 * math.pi * sky.phi_res(hop) - sky.phi0[i] - gauge(hop)
+                        A = sky.amp[i] * cmath.exp(1j * ph)
                         rows[(r, 0, telem.REC_P_RE)] = 2.0 * A.real
                         rows[(r, 0, telem.REC_P_IM)] = 2.0 * A.imag
                         rows[(r, 0, telem.REC_DOPPLER)] = sky.dop_cmd
@@ -965,8 +1025,12 @@ class FullCycleAndAbsolute(unittest.TestCase):
                         rows[(r, 0, telem.REC_PROJ_COST)] = -1.0
                         rows[(r, 0, telem.REC_ANG0)] = (ang0 + math.pi) % (2 * math.pi) - math.pi
                         rows[(r, 0, telem.REC_PHI0)] = (phi0 + math.pi) % (2 * math.pi) - math.pi
-                    raw = test_telem._make_frame(inst=inst, win=win, n_rec=n_rec, n_prn=1, hops_per_record=HPR, rows=rows)
-                    frames.setdefault(win, {})[inst] = telem.TelemFrame(telem._HDR.unpack_from(raw, 0), raw, 0.0)
+                    raw = test_telem._make_frame(
+                        inst=inst, win=win, n_rec=n_rec, n_prn=1, hops_per_record=HPR, rows=rows
+                    )
+                    frames.setdefault(win, {})[inst] = telem.TelemFrame(
+                        telem._HDR.unpack_from(raw, 0), raw, 0.0
+                    )
             return frames
 
         for full in (True, False):
@@ -979,7 +1043,8 @@ class FullCycleAndAbsolute(unittest.TestCase):
             for got, hop in ((pub["abs"], st.hop), (pub["abs0"], st.hop0)):
                 want = (cmd_frac(hop) + sky.phi_res(hop)) % mod
                 # float32 slots: ~1e-6 rad on the angles, ~1e-7 on the prompt
-                self.assertLess(abs((got[0] - want + mod / 2) % mod - mod / 2), 1e-4, (full, got, want))
+                err = (got[0] - want + mod / 2) % mod - mod / 2
+                self.assertLess(abs(err), 1e-4, (full, got, want))
                 self.assertEqual(got[2], 3)
                 self.assertLess(got[1], 1e-4)
             # the fold's own phase since hop0 plus abs0 lands on abs, up to the gauge's change
