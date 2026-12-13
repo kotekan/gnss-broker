@@ -92,8 +92,14 @@ class IrigModel(object):
             return (t - a) - tau * (1.0 - math.exp(-(t - a) / tau))
         return (b - a) - tau * (1.0 - math.exp(-(b - a) / tau)) * math.exp(-(t - b) / tau)
 
-    def line_mean(self, u, v):
-        """mean over [u, v) of the low-passed line (0..1); only the elements that can reach [u, v) are read"""
+    def line_mean(self, u, v, base=0):
+        """mean over [u, v) of the low-passed line (0..1); only the elements that can reach [u, v) are read.
+        u, v are seconds after the integer UTC second `base` (absolute times when base is 0). Pass a base for
+        short segments: an absolute double at today's epoch resolves only ~0.24 us, so a segment of a few ns
+        collapses to zero length (12-13 18:35Z: 'division by zero' failed the fold of every squared chain whose
+        records straddle a boundary near their start)."""
+        if not v > u:
+            return self.line_mean(u, u + 1e-9, base) if v == u else 0.0
         acc = 0.0
         tail = 10.0 * self.tau
         lo = u - 0.0081 - tail - self.d  # the earliest pulse start whose pulse or tail reaches u
@@ -101,7 +107,7 @@ class IrigModel(object):
         e_hi = int(math.floor((v - self.d) * 100.0))
         for ge in range(e_lo, e_hi + 1):
             sec, e = divmod(ge, 100)
-            a, b = self.pulses(sec)[e]
+            a, b = self.pulses(base + sec)[e]
             a += sec
             b += sec
             if a >= v or b + tail < u:
@@ -109,15 +115,16 @@ class IrigModel(object):
             acc += self._I(v, a, b) - self._I(u, a, b)
         return acc / (v - u)
 
-    def phasor(self, u, v, fc):
-        """the unit phasor a segment [u, v) at carrier fc (Hz) reads for the code: (1 - m) + m e^{i theta}, normalised"""
-        m = self.line_mean(u, v)
+    def phasor(self, u, v, fc, base=0):
+        """the unit phasor a segment [u, v) (after the UTC second `base`) at carrier fc (Hz) reads for the code:
+        (1 - m) + m e^{i theta}, normalised"""
+        m = min(1.0, max(0.0, self.line_mean(u, v, base)))
         z = (1.0 - m) + m * cmath.exp(2j * math.pi * fc * self.delay_s)
         return z / abs(z)
 
-    def excursion(self, t, dur, fc):
+    def excursion(self, t, dur, fc, base=0):
         """cycles the record [t, t + dur) at carrier fc (Hz) reads high: the phase of its mean phasor"""
-        return cmath.phase(self.phasor(t, t + dur, fc)) / (2.0 * math.pi)
+        return cmath.phase(self.phasor(t, t + dur, fc, base)) / (2.0 * math.pi)
 
 
 def from_spec(spec):

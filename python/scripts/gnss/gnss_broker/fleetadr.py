@@ -759,6 +759,8 @@ class FleetAdr(object):
         self._g = {"t0": None, "ss": {}, "n": 0, "cand": None, "streak": 0, "periods": 0}
         self._g_inc = {}  # prn -> (hop, {model: fleet increment}) of its last scored record
         self._exc_prev, self._exc_hop = None, None  # the last hop's excursions per model
+        self._irig_err = 0  # hops a model fault left uncorrected (FADR IRIG ERROR)
+        self._t0_i, self._t0_f = 0, 0.0
         self._t0_ms = 0.0
         self.log = log
         self.sats = {}
@@ -785,6 +787,22 @@ class FleetAdr(object):
         if t0 and t0 != self.t0 and self.skip is not None:
             self._t0_ms = (t0 % (self.skip[2] * 1e-3)) * 1e3
         self.t0 = t0 or None
+        if t0:
+            # frame 0 as a whole UTC second and the rest: record times are kept relative to a whole second
+            # so that short segments keep their length (irigcode.line_mean)
+            self._t0_i = int(math.floor(t0))
+            self._t0_f = t0 - self._t0_i
+
+    def _rec_time(self, hop):
+        """(whole UTC second, seconds after it) of the record starting at `hop`, at full precision"""
+        q = Fraction(hop) / self.hps
+        qi = math.floor(q)
+        off = self._t0_f + float(q - qi)
+        base = self._t0_i + int(qi)
+        if off >= 1.0:
+            base += 1
+            off -= 1.0
+        return base, off
 
     def _irig_rot(self, hop):
         """the phasor that takes the code's excursion out of the whole record starting at `hop` under
@@ -792,9 +810,9 @@ class FleetAdr(object):
         m = self.irig_models.get(self.irig_active) if self.irig_active else None
         if m is None or self.t0 is None or not self.fc:
             return None
-        t = self.t0 + float(Fraction(hop) / self.hps)
+        base, t = self._rec_time(hop)
         dur = float(Fraction(self.hpr) / self.hps)
-        return m.phasor(t, t + dur, self.fc).conjugate()
+        return m.phasor(t, t + dur, self.fc, base).conjugate()
 
     def _irig_correct(self, hop, recs):
         """recs {prn: {inst: record tuple}} of one hop with the model in force taken out: A rotated, S
@@ -802,11 +820,20 @@ class FleetAdr(object):
         the guard, {model: whole-record excursion in cycles} (None when the correction is not set up)."""
         if not self.irig_models or self.t0 is None or not self.fc:
             return recs, None
-        t = self.t0 + float(Fraction(hop) / self.hps)
+        try:
+            return self._irig_correct_hop(hop, recs)
+        except Exception as e:  # a model fault must never cost the fold: pass the records through
+            self._irig_err += 1
+            if self.log is not None and (self._irig_err in (1, 10, 100, 1000) or self._irig_err % 10000 == 0):
+                self.log("FADR IRIG ERROR (%d so far): %s; this hop folded uncorrected" % (self._irig_err, e))
+            return recs, None
+
+    def _irig_correct_hop(self, hop, recs):
+        base, t = self._rec_time(hop)
         dur = float(Fraction(self.hpr) / self.hps)
         exc = {}
         for name, m in self.irig_models.items():
-            exc[name] = 0.0 if m is None else cmath.phase(m.phasor(t, t + dur, self.fc)) / TWO_PI
+            exc[name] = 0.0 if m is None else cmath.phase(m.phasor(t, t + dur, self.fc, base)) / TWO_PI
         m = self.irig_models.get(self.irig_active)
         if m is None:
             return recs, exc
@@ -819,8 +846,8 @@ class FleetAdr(object):
                 rH = rT = r_all
             else:
                 u = t + hf * dur
-                rH = m.phasor(t, u, self.fc).conjugate()
-                rT = m.phasor(u, t + dur, self.fc).conjugate()
+                rH = m.phasor(t, u, self.fc, base).conjugate()
+                rT = m.phasor(u, t + dur, self.fc, base).conjugate()
             q = {}
             for i, v in per_inst.items():
                 A, H = v[6], v[9]

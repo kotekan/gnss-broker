@@ -1343,13 +1343,13 @@ class TimeCodeSegmentsAndGuard(unittest.TestCase):
         hf = 0.3
 
         def split(h):
-            t = self.T0 + h / hps
-            return abs(cmath.phase(model.phasor(t, t + hf * dur, FC) / model.phasor(t + hf * dur, t + dur, FC)))
+            base, t = fl._rec_time(h)  # record times after a whole second, as the fold keeps them
+            return abs(cmath.phase(model.phasor(t, t + hf * dur, FC, base) / model.phasor(t + hf * dur, t + dur, FC, base)))
 
         hop = max((HOP0 + k * HPR for k in range(200)), key=split)
-        t = self.T0 + hop / hps
-        pH = model.phasor(t, t + hf * dur, FC)
-        pT = model.phasor(t + hf * dur, t + dur, FC)
+        base, t = fl._rec_time(hop)
+        pH = model.phasor(t, t + hf * dur, FC, base)
+        pT = model.phasor(t + hf * dur, t + dur, FC, base)
         self.assertGreater(abs(cmath.phase(pH / pT)) / (2 * math.pi), 0.1, "the segments read different excursions")
         Ht, Tt = 0.3 * cmath.exp(0.7j), -0.7 * cmath.exp(0.7j)  # the overlay flips at the boundary
         H, T = Ht * pH, Tt * pT  # as measured (unit-normalised phasors: phase only)
@@ -1359,7 +1359,7 @@ class TimeCodeSegmentsAndGuard(unittest.TestCase):
         S2 = out[1][0][2]
         clean = Ht * Ht + Tt * Tt
         self.assertLess(abs(cmath.phase(S2 / clean)) / (4 * math.pi), 1e-9)
-        rot = model.phasor(t, t + dur, FC).conjugate()
+        rot = model.phasor(t, t + dur, FC, base).conjugate()
         whole = (H * H + T * T) * rot * rot
         self.assertGreater(abs(cmath.phase(whole / clean)) / (4 * math.pi), 0.02, "the whole-record rotation is off")
         self.assertEqual(set(exc), {"model", "off", "date0"})
@@ -1413,3 +1413,57 @@ class TimeCodeSegmentsAndGuard(unittest.TestCase):
 
         lines, act = self._run(irigcode.IrigModel(date_shift_days=0), periods=7)
         self.assertEqual(act, "date0")
+
+
+class TimeCodePrecision(unittest.TestCase):
+    """12-13 18:35Z: a squared record whose code-period boundary sits ns from its start made a head segment shorter
+    than an absolute double resolves (~0.24 us at today's epoch): line_mean divided by zero and the whole fold of
+    gw_1202, gps_l1ca, glo_l1of/l2of and bds_b1i failed. Record times are now relative to a whole second, and a
+    model fault passes the hop through uncorrected."""
+
+    T0 = 1797022951.0 + 3.89e-6
+
+    def fl(self, **kw):
+        from gnss_broker import irigcode
+
+        f = fa.FleetAdr(hpr=HPR, irig=irigcode.IrigModel(), carrier_hz=1202.025e6, **kw)
+        f.set_t0(self.T0)
+        return f
+
+    def test_record_times_keep_their_precision(self):
+        f = self.fl()
+        for k in (0, 1, 12345, 10**7 + 3):
+            hop = HOP0 + k * HPR
+            base, off = f._rec_time(hop)
+            self.assertTrue(0.0 <= off < 1.0)
+            self.assertLess(abs((base + off) - (self.T0 + hop / float(fa.HPS))), 1e-6)
+
+    def test_a_boundary_ns_from_the_record_start_does_not_fail(self):
+        f = self.fl()
+        for hf in (1.000001e-6, 1e-5, 0.5, 1 - 1e-5, 1 - 1.000001e-6):
+            for k in range(300):
+                rec = {i: (0.0, 0.0, 1 + 0j, -1.0, 0, 0, 1 + 0j, 0.0, 0.0, 0.4 + 0.1j, hf) for i in range(4)}
+                out, exc = f._irig_correct(HOP0 + k * HPR, {1: rec})
+                for v in out[1].values():
+                    self.assertTrue(math.isfinite(v[2].real) and math.isfinite(v[6].imag))
+        self.assertEqual(f._irig_err, 0)
+
+    def test_a_model_fault_folds_the_hop_uncorrected(self):
+        lines = []
+        f = self.fl(log=lines.append)
+
+        def boom(*a, **k):
+            raise ZeroDivisionError("test")
+
+        f.irig.phasor = boom
+        rec = {i: (0.0, 0.0, 1 + 0j, -1.0, 0, 0, 1 + 0j, 0.0, 0.0, 1 + 0j, 1.0) for i in range(4)}
+        out, exc = f._irig_correct(HOP0, {1: rec})
+        self.assertIs(out[1], rec)
+        self.assertIsNone(exc)
+        self.assertTrue(lines and lines[0].startswith("FADR IRIG ERROR (1 so far)"), lines)
+        # and through fold_windows: the chain still folds
+        sky = Sky(n_inst=2)
+        frames = TestFrames._frames(sky, range(4000, 4012))
+        n = f.fold_windows(FakeClient(frames), "gps_l5", {1}, now=1000.0)
+        self.assertEqual(n, 12)
+        self.assertEqual(f.sats[1].arc, 1)
