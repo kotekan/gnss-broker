@@ -49,6 +49,10 @@ K = os.path.normpath(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..")
 )
 GEN = "config/generated/chord_gnss_%s_multi.yaml"
+# Records held for the capture writer. It writes to NFS, which can stall for minutes;
+# the receive thread never waits for it, and a record past this many is dropped and
+# counted.
+CAPTURE_QUEUE_MAX = 200000
 PORT = 12048
 MAGIC = 0x4D59534E
 HEAD = struct.Struct("<IHIBBHIHHqddd")
@@ -250,8 +254,15 @@ def targets(root, nodes=None):
 
 
 class Target(threading.Thread):
-    """One endpoint's POSTs, in order, from a bounded queue over one kept-alive connection: a
-    slow node drops its own batches and nobody else's."""
+    """One endpoint's POSTs, in order, from a bounded queue over one kept-alive connection:
+    a slow node drops its own batches and nobody else's. After a second failure in a row (a
+    node that is down or restarting) it waits, doubling from BACKOFF_MIN_S to
+    BACKOFF_MAX_S, and drops what queued meanwhile: retried at the batch rate, 144 targets'
+    failing connects held the GIL from the receive thread, which then fell behind on every
+    signal."""
+
+    BACKOFF_MIN_S = 0.5
+    BACKOFF_MAX_S = 5.0
 
     def __init__(self, url, timeout):
         super().__init__(daemon=True)
@@ -284,16 +295,29 @@ class Target(threading.Thread):
             raise http.client.HTTPException("HTTP %d" % r.status)
 
     def run(self):
+        fails, wait = 0, 0.0
         while True:
             data = self.q.get()
             try:
                 self.post(data)
                 self.sent += 1
+                fails, wait = 0, 0.0
             except Exception:
                 self.failed += 1
                 if self.conn is not None:
                     self.conn.close()
                 self.conn = None
+                fails += 1
+                if fails < 2:
+                    continue
+                wait = min(max(2.0 * wait, self.BACKOFF_MIN_S), self.BACKOFF_MAX_S)
+                time.sleep(wait)
+                while True:  # stale by now
+                    try:
+                        self.q.get_nowait()
+                    except queue.Empty:
+                        break
+                    self.dropped += 1
 
 
 class Relay:
@@ -316,10 +340,36 @@ class Relay:
                 t.start()
         self.cap = None
         self.cap_hour = None
+        self.cap_q = queue.Queue(maxsize=CAPTURE_QUEUE_MAX)
+        self.cap_dropped = 0
+        if a.capture:
+            threading.Thread(target=self.capture_writer, daemon=True).start()
 
     def capture(self, t_arr, body):
+        """Queue a record for the capture writer; the receiver never waits on disk."""
         if not self.a.capture:
             return
+        try:
+            self.cap_q.put_nowait((t_arr, body))
+        except queue.Full:
+            self.cap_dropped += 1
+
+    def capture_writer(self):
+        while True:
+            t_arr, body = self.cap_q.get()
+            try:
+                self.write_capture(t_arr, body)
+            except OSError as e:
+                log("capture write failed: %s" % e)
+            self.cap_q.task_done()
+
+    def drain_capture(self, timeout):
+        """Wait up to timeout s for the capture writer to empty its queue."""
+        t_end = time.time() + timeout
+        while self.cap_q.unfinished_tasks and time.time() < t_end:
+            time.sleep(0.01)
+
+    def write_capture(self, t_arr, body):
         hour = time.strftime("%Y%m%dT%H", time.gmtime(t_arr))
         if hour != self.cap_hour:
             if self.cap:
@@ -334,7 +384,8 @@ class Relay:
                 if os.path.getmtime(f) < cut:
                     os.remove(f)
         self.cap.write(struct.pack("<dI", t_arr, len(body)) + body)
-        self.cap.flush()
+        if self.cap_q.empty():
+            self.cap.flush()
 
     def take(self, rec, t_arr):
         name = SIG_NAME.get(rec["sig"], str(rec["sig"]))
@@ -414,6 +465,9 @@ class Relay:
                 t.logged = (t.dropped, t.failed)
                 if d or f:
                     slow.append("%s %d/%d" % (t.name, d, f))
+            if self.cap_dropped:
+                log("capture: %d records dropped (writer behind)" % self.cap_dropped)
+                self.cap_dropped = 0
             log(
                 "NAVSYM 60s: %s | seq gaps %d | posts %d dropped %d failed %d over %d targets"
                 " (totals) | dropped/failed this minute: %s"
@@ -436,13 +490,15 @@ class Relay:
             if not chunk:
                 return
             buf += chunk
-            while len(buf) >= 4:
-                (ln,) = struct.unpack_from("<I", buf)
+            off = 0
+            while len(buf) - off >= 4:
+                (ln,) = struct.unpack_from("<I", buf, off)
                 if ln < HEAD.size or ln > 1 << 20:
                     raise ValueError("record length %d" % ln)
-                if len(buf) < 4 + ln:
+                if len(buf) - off < 4 + ln:
                     break
-                body, buf = buf[4 : 4 + ln], buf[4 + ln :]
+                body = buf[off + 4 : off + 4 + ln]
+                off += 4 + ln
                 t_arr = time.time()
                 rec = parse(body)
                 self.capture(t_arr, body)
@@ -451,6 +507,7 @@ class Relay:
                 last = rec["seq"]
                 if rec["n"]:
                     self.take(rec, t_arr)
+            buf = buf[off:]
 
     def run(self):
         host, port = self.a.listen.rsplit(":", 1)

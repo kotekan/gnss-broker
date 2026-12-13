@@ -2,6 +2,7 @@
 """nav_symbol_relay: the record format, the age of a symbol, target discovery, and one record
 from the sender's socket to a node endpoint."""
 
+import http.client
 import http.server
 import json
 import os
@@ -200,6 +201,102 @@ class KeepAlive(unittest.TestCase):
         self.assertEqual(t.name, "127.0.0.1/gnss0_bds_b2b")
 
 
+class CaptureOffTheReceiveThread(unittest.TestCase):
+    def test_a_stalled_capture_does_not_hold_up_the_records(self):
+        """The capture writes to NFS, which can stall; the receiver keeps reading."""
+        with tempfile.TemporaryDirectory() as cap:
+            a = types.SimpleNamespace(
+                listen="127.0.0.1:0",
+                batch_ms=10.0,
+                timeout=1.0,
+                nodes=None,
+                capture=cap,
+                keep_hours=1.0,
+                accept_unresolved=False,
+                root=".",
+            )
+            orig = R.targets
+            R.targets = lambda root, nodes=None: {}
+            try:
+                relay = R.Relay(a)
+            finally:
+                R.targets = orig
+            stall = threading.Event()
+            written = []
+
+            def slow_write(t_arr, body):
+                stall.wait(5.0)
+                written.append(body)
+
+            relay.write_capture = slow_write
+            taken = []
+            relay.take = lambda rec, t_arr: taken.append(rec["seq"])
+            a_sock, b_sock = socket.socketpair()
+            th = threading.Thread(target=relay.serve, args=(b_sock,), daemon=True)
+            th.start()
+            n = 200
+            recs = [R.pack(i + 1, "C", 2, 25, 4, True, 1000 + i, [1]) for i in range(n)]
+            a_sock.sendall(b"".join(recs))
+            a_sock.close()
+            th.join(2.0)
+            self.assertFalse(th.is_alive())
+            self.assertEqual(taken, list(range(1, n + 1)))
+            self.assertLessEqual(len(written), 1)  # the writer is stuck on its first
+            stall.set()
+            relay.drain_capture(5.0)
+            self.assertEqual(len(written), n)
+
+
+class TargetBackoff(unittest.TestCase):
+    def test_a_down_node_is_not_retried_at_the_batch_rate(self):
+        """A node that refuses connections (down or restarting) costs a few attempts, not
+        one per batch: retried every batch, the failing connects starved the receiver."""
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()  # nothing listens there now
+        t = R.Target("http://127.0.0.1:%d/gnss0_x_inject/set_nav_symbols" % port, 0.5)
+        t.start()
+        t_end = time.time() + 2.0
+        while time.time() < t_end:
+            t.offer(b"[]")
+            time.sleep(0.02)
+        # 2 at once, then waits of 0.5 and 1 s: 3 or 4 attempts against ~100 batches
+        self.assertLessEqual(t.failed, 5)
+        self.assertGreater(t.dropped, 50)
+
+    def test_one_failure_retries_at_once(self):
+        got = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                got.append(self.rfile.read(int(self.headers["Content-Length"])))
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            url = "http://127.0.0.1:%d/gnss0_x_inject/set_nav_symbols" % srv.server_port
+            t = R.Target(url, 0.5)
+            # the first POST fails
+            t.conn = http.client.HTTPConnection("127.0.0.1", 1, timeout=0.5)
+            t.start()
+            t.offer(b"[1]")
+            t.offer(b"[2]")
+            t_end = time.time() + 2.0
+            while len(got) < 1 and time.time() < t_end:
+                time.sleep(0.01)
+        finally:
+            srv.shutdown()
+        self.assertEqual(t.failed, 1)
+        self.assertEqual(got, [b"[2]"])
+
+
 class EndToEnd(unittest.TestCase):
     def test_resolved_symbols_reach_the_node(self):
         got = []
@@ -284,6 +381,7 @@ class EndToEnd(unittest.TestCase):
                 )
                 a_sock.close()
                 th.join(2.0)
+                relay.drain_capture(2.0)
                 t0 = time.time()
                 while len(got) < 5 and time.time() - t0 < 2.0:
                     time.sleep(0.01)
