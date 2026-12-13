@@ -204,6 +204,13 @@ common:
   # has detections, so fit-gap-s, fit-min-snr and bias-min-snr act only there.
     fit-min-snr: 30
     bias-min-snr: 60
+  # The fleet ADR unwraps each instance's increment about the one the standing residual rate
+  # predicts (fleetadr module note). The export is relative to the model Doppler, so a model
+  # several Hz off spends the fold's quarter-cycle margin: GuoWang before closest approach,
+  # 12-13, model 8-12 Hz off, half the 2-s rows slipped, every slip one way. The rate is read from
+  # the raw increments and is in force only while they agree, so on noise the unwrap is the plain
+  # one. Every chain: at rates under ~1 Hz (the MEO chains) the two unwraps are the same.
+    fadr-rate-aid: 1
 
 chains:
 
