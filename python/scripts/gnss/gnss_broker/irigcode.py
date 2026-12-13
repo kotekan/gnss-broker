@@ -4,6 +4,8 @@ At DRAO the timing system's IRIG-B (DC level) line couples into the F-engine's s
 input is delayed by ~185 ps, so the prompt of every tracked signal is advanced by f_c x 185 ps (0.21-0.24 cycle across
 1176-1279 MHz) and returns when the line drops. It is common to all boards (so the N^2 covariance is blind to it) and
 the root fix is at the F-engine/timing end; until then the fleet ADR takes it out of each record.
+The delay read 181-187 ps per chain under the linear record phase and ~170 ps on E5a, E6, B3I and GuoWang alike under
+the exact one (below), the form in use.
 
 The line, per UTC second (the generator's time of day is UTC; its date is GPS-week-rolled 1024 weeks back): 100 elements
 of 10 ms, each high from its start for 2 ms ('0'), 5 ms ('1') or 8 ms (a position marker: elements 0, 9, 19, ..., 99);
@@ -12,9 +14,12 @@ BCD seconds (1-4, 6-8), minutes (10-13, 15-17), hours (20-23, 25-26), day of yea
 0-8 at 80-88 and 9-16 at 90-97. Fitted on 12-13 get_records (six chains, two GPUs): delay 181-187 ps on every chain,
 line response a 0.2 ms delay and a first-order low-pass of 0.2 ms; record-to-record phase scatter 0.054 -> 0.008 cycle.
 
-A record [u, v) reads the mean of the excursion over it: f_c x delay x (1/(v-u)) integral of the filtered line, done in
-closed form per pulse (a first-order low-pass of a rectangle integrates exactly).
+A record [u, v) reads the mean PHASOR over it, (1 - m) + m exp(i theta) with theta = 2 pi f_c x delay and m the
+low-passed line's mean over the record (closed form per pulse: a first-order low-pass of a rectangle integrates
+exactly). The two-level form is exact while the line is at 0 or 1 and off only over its 0.2-0.4 ms edges; the linear
+m x theta it replaces was off by up to +-0.007 cycle at m = 0.2 / 0.8 (thinking's review).
 """
+import cmath
 import calendar
 import math
 import time
@@ -58,7 +63,7 @@ def frame(sec, date_shift_days=7168):
 class IrigModel(object):
     """Predicted phase excursion (cycles) of a record [t, t + dur) at carrier fc."""
 
-    def __init__(self, delay_ps=184.5, resp_delay_ms=0.2, tau_ms=0.2, date_shift_days=7168):
+    def __init__(self, delay_ps=170.0, resp_delay_ms=0.2, tau_ms=0.2, date_shift_days=7168):
         self.delay_s = float(delay_ps) * 1e-12
         self.d = float(resp_delay_ms) * 1e-3
         self.tau = float(tau_ms) * 1e-3
@@ -88,21 +93,31 @@ class IrigModel(object):
         return (b - a) - tau * (1.0 - math.exp(-(b - a) / tau)) * math.exp(-(t - b) / tau)
 
     def line_mean(self, u, v):
-        """mean over [u, v) of the low-passed line (0..1)"""
+        """mean over [u, v) of the low-passed line (0..1); only the elements that can reach [u, v) are read"""
         acc = 0.0
         tail = 10.0 * self.tau
-        for sec in range(int(math.floor(u - 0.0081 - tail - self.d)), int(math.floor(v)) + 1):
-            for a, b in self.pulses(sec):
-                a += sec
-                b += sec
-                if a >= v or b + tail < u:
-                    continue
-                acc += self._I(v, a, b) - self._I(u, a, b)
+        lo = u - 0.0081 - tail - self.d  # the earliest pulse start whose pulse or tail reaches u
+        e_lo = int(math.floor(lo * 100.0))
+        e_hi = int(math.floor((v - self.d) * 100.0))
+        for ge in range(e_lo, e_hi + 1):
+            sec, e = divmod(ge, 100)
+            a, b = self.pulses(sec)[e]
+            a += sec
+            b += sec
+            if a >= v or b + tail < u:
+                continue
+            acc += self._I(v, a, b) - self._I(u, a, b)
         return acc / (v - u)
 
+    def phasor(self, u, v, fc):
+        """the unit phasor a segment [u, v) at carrier fc (Hz) reads for the code: (1 - m) + m e^{i theta}, normalised"""
+        m = self.line_mean(u, v)
+        z = (1.0 - m) + m * cmath.exp(2j * math.pi * fc * self.delay_s)
+        return z / abs(z)
+
     def excursion(self, t, dur, fc):
-        """cycles the record [t, t + dur) at carrier fc (Hz) reads high"""
-        return fc * self.delay_s * self.line_mean(t, t + dur)
+        """cycles the record [t, t + dur) at carrier fc (Hz) reads high: the phase of its mean phasor"""
+        return cmath.phase(self.phasor(t, t + dur, fc)) / (2.0 * math.pi)
 
 
 def from_spec(spec):

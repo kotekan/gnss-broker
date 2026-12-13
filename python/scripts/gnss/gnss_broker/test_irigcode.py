@@ -69,8 +69,30 @@ class RecordMean(unittest.TestCase):
         t = calendar.timegm((2026, 12, 13, 16, 36, 25)) + 0.0905  # all inside marker 9 (90-98 ms)
         x = m.line_mean(t, t + 0.0050)
         self.assertGreater(x, 0.9)
-        self.assertAlmostEqual(m.excursion(t, 0.005, 1176.45e6) / m.excursion(t, 0.005, 1278.75e6), 1176.45 / 1278.75)
-        self.assertAlmostEqual(m.excursion(t, 0.005, 1176.45e6), 1176.45e6 * 184.5e-12 * x)
+        th = 2 * math.pi * 1176.45e6 * 184.5e-12
+        want = math.atan2(x * math.sin(th), 1 - x + x * math.cos(th)) / (2 * math.pi)
+        self.assertAlmostEqual(m.excursion(t, 0.005, 1176.45e6), want)
+        # fully high reads the whole delay; half high reads half the angle of the chord
+        u = calendar.timegm((2026, 12, 13, 16, 36, 25)) + 0.0920
+        self.assertAlmostEqual(m.excursion(u, 0.004, 1176.45e6), 1176.45e6 * 184.5e-12, places=3)
+
+    def test_only_the_reaching_elements_are_read(self):
+        """the indexed scan equals a scan of every pulse of the seconds around the record"""
+        m = ic.IrigModel()
+        t = calendar.timegm((2026, 12, 13, 16, 36, 25))
+
+        def full(u, v):
+            acc, tail = 0.0, 10 * m.tau
+            for sec in range(int(math.floor(u)) - 1, int(math.floor(v)) + 1):
+                for a, b in m.pulses(sec):
+                    if sec + a < v and sec + b + tail > u:
+                        acc += m._I(v, sec + a, sec + b) - m._I(u, sec + a, sec + b)
+            return acc / (v - u)
+
+        for k in range(400):
+            u = t + 0.0024 * k - 0.004
+            # equal but for a pulse whose 10-tau tail ends exactly at u (e^-10 of it: ~1e-6)
+            self.assertAlmostEqual(m.line_mean(u, u + 0.010486), full(u, u + 0.010486), places=5)
 
     def test_spec(self):
         self.assertIsNone(ic.from_spec(""))

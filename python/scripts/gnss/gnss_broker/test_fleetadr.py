@@ -636,6 +636,7 @@ class TestFrames(unittest.TestCase):
                 rows[(r, p, telem.REC_PROJ_SRC)] = float(r)
             rows[(r, 1, telem.REC_PH_RE)] = 0.2  # PRN 2 is segmented: a head, so a tail
             rows[(r, 1, telem.REC_PH_IM)] = 0.1 * r
+            rows[(r, 1, telem.REC_PH_ENERGY)] = 0.25  # its head's share of the replica energy
         rows[(3, 0, telem.REC_P_ENERGY)] = 0.0
         raw = test_telem._make_frame(n_rec=4, n_prn=3, present=0b1101, rows=rows)
         f = telem.TelemFrame(telem._HDR.unpack_from(raw, 0), raw, 0.0)
@@ -661,11 +662,13 @@ class TestFrames(unittest.TestCase):
                     A,
                     a[telem.REC_ANG0],
                     a[telem.REC_PHI0],
+                    H,
+                    (a[telem.REC_PH_ENERGY] / e) if prn == 2 else 1.0,
                 )
                 self.assertEqual(v, want, (prn, r))
                 self.assertEqual(
                     [type(x) for x in v],
-                    [float, float, complex, float, int, int, complex, float, float],
+                    [float, float, complex, float, int, int, complex, float, float, complex, float],
                 )
         # full_cycle: S is the prompt itself, head or no head
         for prn, recs in fa.records_of_frame(f, {1, 2}, full_cycle=True).items():
@@ -1319,3 +1322,94 @@ class TimeCode(unittest.TestCase):
         # and the rotation is the identity without a frame-0 time
         fl = fa.FleetAdr(hpr=HPR, irig=model, carrier_hz=FC)
         self.assertIsNone(fl._irig_rot(hops[0]))
+
+
+class TimeCodeSegmentsAndGuard(unittest.TestCase):
+    """The squared fold's per-segment correction, and the guard that follows the site's changes (module note)."""
+
+    T0 = 1797022951.0 + 3.89e-6
+
+    def test_a_straddling_squared_record_is_corrected_per_segment(self):
+        """A record whose head (30%) holds a marker and whose tail carries the opposite sign: S rebuilt from
+        segments rotated by their own means reads the clean phase; the whole-record rotation squared does not."""
+        from gnss_broker import irigcode
+
+        model = irigcode.IrigModel()
+        hps = float(fa.HPS)
+        dur = HPR / hps
+        fl = fa.FleetAdr(hpr=HPR, irig=model, carrier_hz=FC)
+        fl.set_t0(self.T0)
+        # of ~2 s of records, the one whose head (30%) and tail read the most different excursions
+        hf = 0.3
+
+        def split(h):
+            t = self.T0 + h / hps
+            return abs(cmath.phase(model.phasor(t, t + hf * dur, FC) / model.phasor(t + hf * dur, t + dur, FC)))
+
+        hop = max((HOP0 + k * HPR for k in range(200)), key=split)
+        t = self.T0 + hop / hps
+        pH = model.phasor(t, t + hf * dur, FC)
+        pT = model.phasor(t + hf * dur, t + dur, FC)
+        self.assertGreater(abs(cmath.phase(pH / pT)) / (2 * math.pi), 0.1, "the segments read different excursions")
+        Ht, Tt = 0.3 * cmath.exp(0.7j), -0.7 * cmath.exp(0.7j)  # the overlay flips at the boundary
+        H, T = Ht * pH, Tt * pT  # as measured (unit-normalised phasors: phase only)
+        A = H + T
+        rec = {0: (0.0, 0.0, H * H + T * T, -1.0, 0, 0, A, 0.0, 0.0, H, hf)}
+        out, exc = fl._irig_correct(hop, {1: rec})
+        S2 = out[1][0][2]
+        clean = Ht * Ht + Tt * Tt
+        self.assertLess(abs(cmath.phase(S2 / clean)) / (4 * math.pi), 1e-9)
+        rot = model.phasor(t, t + dur, FC).conjugate()
+        whole = (H * H + T * T) * rot * rot
+        self.assertGreater(abs(cmath.phase(whole / clean)) / (4 * math.pi), 0.02, "the whole-record rotation is off")
+        self.assertEqual(set(exc), {"model", "off", "date0"})
+
+    def _run(self, truth, periods=5, dates=7168):
+        """fold frames whose records carry `truth`'s excursion (an IrigModel or None) through a FleetAdr whose
+        configured model has date shift `dates`; returns the log lines and the model in force at the end"""
+        from gnss_broker import irigcode
+
+        hps = float(fa.HPS)
+
+        class CodeSky(Sky):
+            def phi_res(s, hop):
+                if truth is None:
+                    return Sky.phi_res(s, hop)
+                t = self.T0 + hop / hps
+                return Sky.phi_res(s, hop) - cmath.phase(truth.phasor(t, t + HPR / hps, FC)) / (2 * math.pi)
+
+        lines = []
+        fl = fa.FleetAdr(hpr=HPR, irig=irigcode.IrigModel(date_shift_days=dates), carrier_hz=FC, log=lines.append)
+        fl.set_t0(self.T0)
+        sky = CodeSky(n_inst=2, noise_rad=0.02, seed=7)
+        w0, per = 4000, 120  # 120 windows (480 records, ~5 s of records) per guard period
+        for p in range(periods + 1):
+            frames = TestFrames._frames(sky, range(w0 + p * per, w0 + (p + 1) * per))
+            fl.fold_windows(FakeClient(frames), "gps_l5", {1}, now=1000.0 + 61.0 * p)
+        return lines, fl.irig_active
+
+    def setUp(self):
+        self._n = fa.GUARD_MIN_N
+        fa.GUARD_MIN_N = 300
+
+    def tearDown(self):
+        fa.GUARD_MIN_N = self._n
+
+    def test_the_guard_keeps_a_model_that_fits(self):
+        from gnss_broker import irigcode
+
+        lines, act = self._run(irigcode.IrigModel())
+        self.assertEqual(act, "model")
+        self.assertFalse([x for x in lines if "SWITCH" in x or "WARN" in x], lines)
+        self.assertTrue([x for x in lines if x.startswith("FADR IRIG gps_l5: in force 'model'")], lines)
+
+    def test_the_guard_turns_the_correction_off_when_the_code_goes_away(self):
+        lines, act = self._run(None)
+        self.assertEqual(act, "off")
+        self.assertTrue([x for x in lines if "FADR IRIG SWITCH" in x and "'off'" in x], lines)
+
+    def test_the_guard_follows_a_corrected_date(self):
+        from gnss_broker import irigcode
+
+        lines, act = self._run(irigcode.IrigModel(date_shift_days=0), periods=7)
+        self.assertEqual(act, "date0")

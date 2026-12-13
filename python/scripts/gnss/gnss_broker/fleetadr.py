@@ -129,6 +129,11 @@ week-rolled date, parity, straight binary seconds). irigcode predicts each recor
 time and the chain's carrier, and each instance's prompt (A, and S as squared or not) is rotated back by it before the
 fold and the absolute fraction see it. It is the 10-14 mm per-row jitter common to all satellites, and the push that
 tips a fold whose model Doppler is several Hz off into slips. A mitigation until the coupling is fixed at its source.
+A record that straddles a code-period boundary (head share hf < 1) is corrected per segment on a squared fold: S = H^2 + T^2
+with each segment rotated by its own mean, since a whole-record rotation squared is wrong where the two carry different
+excursions (thinking's review). The model goes stale the moment the site changes the code (its date fixed, the coupling
+fixed, the line disconnected for a test), so a guard scores the models against the data every minute and switches to the
+one that fits (FADR IRIG lines in the log).
 
 The commanded increment must cover our step. The advance over (prev -> hop) needs the Doppler
 the replica ran at from prev, so only instances that were present at prev can vouch for it;
@@ -150,6 +155,7 @@ from gnss_broker.telem import (
     REC_P_ENERGY,
     REC_PH_RE,
     REC_PH_IM,
+    REC_PH_ENERGY,
     REC_TRIM_INC,
     REC_ANG0,
     REC_PHI0,
@@ -178,6 +184,15 @@ RATE_SURE = 8
 RATE_R_MIN = 0.6
 RATE_R_EARLY = 0.9
 RATE_KEEP_REC = 100
+# The time-code correction's guard (FleetAdr._guard_tick): every GUARD_S of broker time it scores
+# the record-to-record scatter of the fleet increments under the model in force, under no
+# correction and under the generator's date unshifted, and switches to another after GUARD_MIN
+# such periods in a row in which it scatters GUARD_GAIN or less of the one in force, on at least
+# GUARD_MIN_N second differences.
+GUARD_S = 60.0
+GUARD_MIN = 3
+GUARD_GAIN = 0.9
+GUARD_MIN_N = 1000
 FOUR_PI = 4.0 * math.pi
 TWO_PI = 2.0 * math.pi
 # The record slots the fold reads and a struct that unpacks just those from a row, skipping the
@@ -189,6 +204,7 @@ _ROW_SLOTS = (
     REC_P_ENERGY,
     REC_PH_RE,
     REC_PH_IM,
+    REC_PH_ENERGY,
     REC_TRIM_INC,
     REC_ANG0,
     REC_PHI0,
@@ -621,11 +637,13 @@ def fold_record(
 
 
 def records_of_frame(f, want, full_cycle=False):
-    """{prn: {r: (dop_hz, trim_inc, S_i, proj_cost, proj_k, proj_src, A, ang0, phi0)}} for one
+    """{prn: {r: (dop_hz, trim_inc, S_i, proj_cost, proj_k, proj_src, A, ang0, phi0, H, hf)}} for one
     sender's frame, decoded in one pass. Slots 3-5 are the projection slots (gnssRecord.hpp),
-    carried for the published row only; the fold reads the first three; the last three are the
+    carried for the published row only; the fold reads the first three; slots 6-8 are the
     absolute fraction's inputs (module note: the prompt as exported, REC_ANG0 and REC_PHI0 in
-    radians, the two angles NaN where the producer had none).
+    radians, the two angles NaN where the producer had none); slots 9-10 the head segment H and
+    its share of the record hf (REC_PH_ENERGY / REC_P_ENERGY, 1 without a boundary), for the
+    time-code correction.
 
     S_i = H^2 + T^2 with H the head amplitude and T = A - H, as exported (no phi0 rotation; see
     the module note); with full_cycle, S_i = A. A record with no prompt energy (P_energy <= 0) or
@@ -644,7 +662,7 @@ def records_of_frame(f, want, full_cycle=False):
             continue
         base_r = _HDR_BYTES + r * f.n_prn * row_bytes
         for prn, off in rows:
-            dop, p_re, p_im, e, h_re, h_im, trim, ang0, phi0, cost, k, src = unpack(
+            dop, p_re, p_im, e, h_re, h_im, h_e, trim, ang0, phi0, cost, k, src = unpack(
                 buf, base_r + off
             )
             if e <= 0.0:
@@ -660,12 +678,16 @@ def records_of_frame(f, want, full_cycle=False):
             if x - x != 0.0:
                 cost, k, src = 0.0, 0.0, 0.0
             A = complex(p_re / e, p_im / e)
+            H = complex(h_re / e, h_im / e)
+            # the head's share of the record (its replica energy over the record's): 1 = no
+            # code-period boundary inside the record (head == prompt, tail 0)
+            hf = h_e / e if 0.0 < h_e < e and h_e - h_e == 0.0 else 1.0
+            if H == 0:
+                H = A  # an unsegmented tracker: head == A, tail 0
+                hf = 1.0
             if full_cycle:
                 S = A
             else:
-                H = complex(h_re / e, h_im / e)
-                if H == 0:
-                    H = A  # an unsegmented tracker: head == A, tail 0
                 T = A - H
                 S = H * H + T * T
             out.setdefault(prn, {})[r] = (
@@ -678,6 +700,8 @@ def records_of_frame(f, want, full_cycle=False):
                 A,
                 ang0,
                 phi0,
+                H,
+                hf,
             )
     return out
 
@@ -718,6 +742,20 @@ class FleetAdr(object):
         # the time-code correction (module note): an irigcode.IrigModel and the chain's carrier (Hz)
         self.irig = irig
         self.fc = float(carrier_hz)
+        # the guard's candidates (module note): the configured model, the same with the generator's
+        # date unshifted, and no correction; the one in force is irig_active
+        self.irig_models = {}
+        self.irig_active = None
+        if irig is not None:
+            self.irig_models = {"model": irig, "off": None}
+            if irig.shift:
+                self.irig_models["date0"] = irigcode.IrigModel(
+                    irig.delay_s * 1e12, irig.d * 1e3, irig.tau * 1e3, 0
+                )
+            self.irig_active = "model"
+        self._g = {"t0": None, "ss": {}, "n": 0, "cand": None, "streak": 0, "periods": 0}
+        self._g_inc = {}  # prn -> (hop, {model: fleet increment}) of its last scored record
+        self._exc_prev, self._exc_hop = None, None  # the last hop's excursions per model
         self._t0_ms = 0.0
         self.log = log
         self.sats = {}
@@ -746,12 +784,118 @@ class FleetAdr(object):
         self.t0 = t0 or None
 
     def _irig_rot(self, hop):
-        """the phasor that takes the time code's excursion out of the record starting at `hop` (1 when off)"""
-        if self.irig is None or self.t0 is None or not self.fc:
+        """the phasor that takes the code's excursion out of the whole record starting at `hop` under
+        the model in force (None when off or without a frame-0 time)"""
+        m = self.irig_models.get(self.irig_active) if self.irig_active else None
+        if m is None or self.t0 is None or not self.fc:
             return None
         t = self.t0 + float(Fraction(hop) / self.hps)
         dur = float(Fraction(self.hpr) / self.hps)
-        return cmath.exp(-2j * math.pi * self.irig.excursion(t, dur, self.fc))
+        return m.phasor(t, t + dur, self.fc).conjugate()
+
+    def _irig_correct(self, hop, recs):
+        """recs {prn: {inst: record tuple}} of one hop with the model in force taken out: A rotated, S
+        rebuilt (squared folds per segment when the record straddles a boundary). Returns recs and, for
+        the guard, {model: whole-record excursion in cycles} (None when the correction is not set up)."""
+        if not self.irig_models or self.t0 is None or not self.fc:
+            return recs, None
+        t = self.t0 + float(Fraction(hop) / self.hps)
+        dur = float(Fraction(self.hpr) / self.hps)
+        exc = {}
+        for name, m in self.irig_models.items():
+            exc[name] = 0.0 if m is None else cmath.phase(m.phasor(t, t + dur, self.fc)) / TWO_PI
+        m = self.irig_models.get(self.irig_active)
+        if m is None:
+            return recs, exc
+        r_all = cmath.exp(-2j * math.pi * exc[self.irig_active])
+        out = {}
+        for prn, per_inst in recs.items():
+            hfs = sorted(v[10] for v in per_inst.values())
+            hf = hfs[len(hfs) // 2]
+            if self.full_cycle or not 1e-6 < hf < 1.0 - 1e-6:
+                rH = rT = r_all
+            else:
+                u = t + hf * dur
+                rH = m.phasor(t, u, self.fc).conjugate()
+                rT = m.phasor(u, t + dur, self.fc).conjugate()
+            q = {}
+            for i, v in per_inst.items():
+                A, H = v[6], v[9]
+                if rH is rT:
+                    A2, H2 = A * r_all, H * r_all
+                else:
+                    H2 = H * rH
+                    A2 = H2 + (A - H) * rT
+                T2 = A2 - H2
+                S2 = A2 if self.full_cycle else H2 * H2 + T2 * T2
+                q[i] = (v[0], v[1], S2, v[3], v[4], v[5], A2, v[7], v[8], H2, v[10])
+            out[prn] = q
+        return out, exc
+
+    def _guard_score(self, prn, st, hop, res0, exc, exc_prev):
+        """one record of the guard: the fleet increment under every model, second-differenced"""
+        if exc is None or exc_prev is None or st.silent or st.n < 50:
+            self._g_inc.pop(prn, None)
+            return
+        dres = st.res - res0
+        act = self.irig_active
+        inc = {
+            k: dres + (exc[act] - exc_prev[act]) - (exc[k] - exc_prev[k]) for k in exc
+        }
+        last = self._g_inc.get(prn)
+        self._g_inc[prn] = (hop, inc)
+        if last is None or last[0] != hop - self.hpr:
+            return
+        d2 = {k: inc[k] - last[1][k] for k in inc}
+        if min(abs(x) for x in d2.values()) > 0.06:
+            return  # noise, a slip or a re-pin: no model explains it
+        g = self._g
+        for k, x in d2.items():
+            g["ss"][k] = g["ss"].get(k, 0.0) + x * x
+        g["n"] += 1
+
+    def _guard_tick(self, chain, now):
+        """every GUARD_S: score the models, switch after GUARD_MIN periods in a row (module note)"""
+        g = self._g
+        if not self.irig_models:
+            return
+        if g["t0"] is None:
+            g["t0"] = now
+            return
+        if now - g["t0"] < GUARD_S:
+            return
+        n = g["n"]
+        if n >= GUARD_MIN_N:
+            rms = {k: math.sqrt(v / n) for k, v in g["ss"].items()}
+            act = self.irig_active
+            best = min(rms, key=rms.get)
+            switched = False
+            if best != act and rms[best] <= GUARD_GAIN * rms[act]:
+                g["streak"] = g["streak"] + 1 if g["cand"] == best else 1
+                g["cand"] = best
+            else:
+                g["streak"], g["cand"] = 0, None
+            line = " ".join("%s %.4f" % (k, rms[k]) for k in sorted(rms))
+            if g["streak"] >= GUARD_MIN:
+                if self.log is not None:
+                    self.log(
+                        "FADR IRIG SWITCH %s: the time-code correction now uses '%s' (was '%s'): "
+                        "record-to-record scatter, cycles, over the last %d periods of %.0f s: %s (n %d) "
+                        "-- the site changed the code, its date or the coupling"
+                        % (chain, best, act, GUARD_MIN, GUARD_S, line, n)
+                    )
+                self.irig_active = best
+                g["streak"], g["cand"] = 0, None
+                switched = True
+            elif best != act and self.log is not None and rms[act] >= rms.get("off", 9.0):
+                self.log(
+                    "FADR IRIG WARN %s: the correction in force ('%s') scatters no less than none: %s "
+                    "(n %d)" % (chain, act, line, n)
+                )
+            if not switched and g["periods"] % 10 == 0 and self.log is not None:
+                self.log("FADR IRIG %s: in force '%s'; scatter %s (n %d)" % (chain, act, line, n))
+            g["periods"] += 1
+        g["ss"], g["n"], g["t0"] = {}, 0, now
 
     def _clean(self, hop):
         """False for a record [hop, hop + hpr) that overlaps the skip window."""
@@ -824,14 +968,9 @@ class FleetAdr(object):
                         by_hop[hops[r]].setdefault(prn, {})[inst] = v
             for hop in sorted(by_hop):
                 clean = self._clean(hop)
-                rot = self._irig_rot(hop)
-                if rot is not None:
-                    rs = rot if self.full_cycle else rot * rot
-                    for prn, per_inst in by_hop[hop].items():
-                        by_hop[hop][prn] = {
-                            i: (v[0], v[1], v[2] * rs) + tuple(v[3:6]) + (v[6] * rot,) + tuple(v[7:])
-                            for i, v in per_inst.items()
-                        }
+                by_hop[hop], exc = self._irig_correct(hop, by_hop[hop])
+                exc_prev = self._exc_prev if self._exc_hop == hop - self.hpr else None
+                self._exc_prev, self._exc_hop = exc, hop
                 # Telemetry for this hop arrived without a record of the satellite carrying
                 # prompt energy: its rows had none, or GnssTelemPack shipped no row for it (a
                 # PRN not despread at the window's first record). The break line counts these
@@ -851,7 +990,8 @@ class FleetAdr(object):
                         if v[4] > proj[2]:
                             proj[2] = v[4]
                         proj[3] |= v[5]
-                    fold_record(
+                    res0 = st.res
+                    ok = fold_record(
                         st,
                         hop,
                         per_inst,
@@ -864,11 +1004,14 @@ class FleetAdr(object):
                         rate_aid=self.rate_aid,
                         clean=clean,
                     )
+                    if ok and exc is not None:
+                        self._guard_score(prn, st, hop, res0, exc, exc_prev)
                     st.t = now
             self.last_win = w
             if absent:
                 self._short[w] = set(frames)
         self._log_late(chain, now)
+        self._guard_tick(chain, now)
         # satellites that stopped arriving: forget them after 30 s so a return is a new arc
         for prn in [p for p, s in self.sats.items() if now - s.t > 30.0]:
             del self.sats[prn]
