@@ -1915,9 +1915,9 @@ def build_parser(description):
         type=int,
         default=0,
         help="fleet ADR: unwrap each instance's increment about the one the standing residual "
-        "rate predicts (the median of the last fleet increments), so a model Doppler that is "
-        "several Hz off no longer spends the fold's quarter-cycle margin (fleetadr module note). "
-        "Default 0.",
+        "rate predicts (the circular mean of the last fleet increments modulo the fold's period, "
+        "in force only while they agree), so a model Doppler that is several Hz off no longer "
+        "spends the fold's quarter-cycle margin (fleetadr module note). Default 0.",
     )
     ap.add_argument(
         "--fadr-skip-ms",

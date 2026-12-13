@@ -118,7 +118,8 @@ cycle. The excursion returns, so the telescoping sum keeps every record, but a r
 snapshot taken ON such a record carries it (the 10-14 mm per-row jitter common to all
 satellites). With skip_ms = (start, end, period) in ms the published row is the state at the
 last record that does not overlap the window, grid snapshots are not taken on records that do
-(the same hops on every chain), and those records' increments stay out of the rate estimate.
+(the same hops on every chain while the chains share a record length, as CHORD's do), and those
+records' increments stay out of the rate estimate.
 It is a mask on a known excursion, off by default, to be removed when the source is.
 
 The commanded increment must cover our step. The advance over (prev -> hop) needs the Doppler
