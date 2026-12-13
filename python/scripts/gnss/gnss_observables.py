@@ -721,6 +721,12 @@ def main():
                     "fadr_n_silent": r.get("fadr_n_silent"),
                     "fadr_trim_cycles": r.get("fadr_trim_cycles"),
                     "fadr_res_cycles": r.get("fadr_res_cycles"),
+                    # the fold's period and the absolute fraction (fleetadr module note):
+                    # [frac, spread, n_inst] at fadr_hop and at the arc's first record
+                    "fadr_full_cycle": r.get("fadr_full_cycle"),
+                    "fadr_abs_mod": r.get("fadr_abs_mod"),
+                    "fadr_abs": r.get("fadr_abs"),
+                    "fadr_abs0": r.get("fadr_abs0"),
                     # the same ADR at the fleet-wide grid hop, equal across every chain, and
                     # the recent grid hops (fadr_g_hist) so bands pair whatever the poll phase
                     "fadr_g_hop": r.get("fadr_g_hop"),

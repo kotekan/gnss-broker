@@ -1900,6 +1900,17 @@ def build_parser(description):
         "instrument, whose fleet is its one combiner. Default 2.",
     )
     ap.add_argument(
+        "--fadr-full-cycle",
+        type=int,
+        default=0,
+        help="fleet ADR: fold each instance's plain prompt (increments unambiguous to +-0.5 "
+        "cycles, slips repaired by whole cycles) instead of its square (+-0.25, half cycles). "
+        "Only for a chain whose replica carries every sign change the signal makes (its overlay "
+        "tiled in, the chain table's adr-full-cycle): elsewhere a sign flip between records "
+        "would read as half a cycle. The rows say which (fadr_full_cycle) and give the absolute "
+        "fraction's period (fadr_abs_mod, 1 here, 0.5 otherwise). Default 0.",
+    )
+    ap.add_argument(
         "--coh-min-instances",
         type=int,
         default=3,

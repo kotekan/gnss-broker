@@ -542,6 +542,16 @@ class FleetPublisher:
                     "proj_src": (_fadr.get(prn) or {}).get("proj_src"),
                     "fadr_trim_cycles": (_fadr.get(prn) or {}).get("trim_cycles"),
                     "fadr_res_cycles": (_fadr.get(prn) or {}).get("res_cycles"),
+                    # The fold's period (fleetadr full_cycle) and the absolute fraction: the
+                    # received phase's fraction against the replica's origin (absolute sample 0)
+                    # in the pol-0 convention, [frac, spread, n_inst] in cycles on the period
+                    # fadr_abs_mod, at fadr_hop (fadr_abs) and at the arc's first record
+                    # (fadr_abs0). fadr_abs0 + fadr_cycles - fadr_abs moves with the inter-pol
+                    # gauge the fold carries (fleetadr module note).
+                    "fadr_full_cycle": (_fadr.get(prn) or {}).get("full_cycle"),
+                    "fadr_abs_mod": (_fadr.get(prn) or {}).get("abs_mod"),
+                    "fadr_abs": (_fadr.get(prn) or {}).get("abs"),
+                    "fadr_abs0": (_fadr.get(prn) or {}).get("abs0"),
                     # the ADR at the newest fleet-wide grid hop (fleetadr.GRID_HOPS): the sample
                     # at which every chain's rows carry the same hop, so bands pair exactly
                     "fadr_g_hop": (_fadr.get(prn) or {}).get("g_hop"),

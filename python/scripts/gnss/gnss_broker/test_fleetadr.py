@@ -658,11 +658,19 @@ class TestFrames(unittest.TestCase):
                     a[telem.REC_PROJ_COST],
                     prn - 1,
                     r,
+                    A,
+                    a[telem.REC_ANG0],
+                    a[telem.REC_PHI0],
                 )
                 self.assertEqual(v, want, (prn, r))
                 self.assertEqual(
-                    [type(x) for x in v], [float, float, complex, float, int, int]
+                    [type(x) for x in v],
+                    [float, float, complex, float, int, int, complex, float, float],
                 )
+        # full_cycle: S is the prompt itself, head or no head
+        for prn, recs in fa.records_of_frame(f, {1, 2}, full_cycle=True).items():
+            for r, v in recs.items():
+                self.assertEqual(v[2], v[6], (prn, r))
         self.assertEqual(fa.records_of_frame(f, {9}), {})
 
     def test_a_sender_with_a_hole_skips_one_step(self):
@@ -812,7 +820,7 @@ class TestFrames(unittest.TestCase):
             sorted(fa.records_of_frame(frames[111]["cx19.0"], {1})[1]), [0, 1, 3]
         )
         self.assertEqual(
-            fa.records_of_frame(frames[112]["cx19.0"], {1})[1][0][3:], (0.0, 0, 0)
+            fa.records_of_frame(frames[112]["cx19.0"], {1})[1][0][3:6], (0.0, 0, 0)
         )
         lines = []
         fl = fa.FleetAdr(hpr=HPR, log=lines.append)
@@ -822,6 +830,163 @@ class TestFrames(unittest.TestCase):
         # One missing record is bridged (max_gap_rec), so the arc is the one begun at window 100.
         self.assertEqual(lines, [])
    
+
+class FullCycleAndAbsolute(unittest.TestCase):
+    """The plain-prompt fold (full_cycle) and the absolute fraction (abs, abs0)."""
+
+    @staticmethod
+    def _plain(rec):
+        """A squared record (Sky.record, no straddle) back to its plain prompt: S = a^2 with
+        a = amp exp(i ang), so a = sqrt(S) up to the sign, which is the chip's; Sky keeps chip 1
+        unless told to flip."""
+        return {i: (v[0], v[1], cmath.sqrt(v[2])) for i, v in rec.items()}
+
+    def test_the_plain_fold_recovers_the_received_phase(self):
+        sky = Sky()
+        hops = [HOP0 + k * HPR for k in range(400)]
+        st = fa.SatAdr()
+        for hop in hops:
+            # cmath.sqrt picks the root with a non-negative real part, so build the plain prompt
+            # from the sky directly rather than from S
+            ang = -2 * math.pi * sky.phi_res(hop)
+            rec = {
+                i: (sky.dop_cmd, 0.0, sky.amp[i] * cmath.exp(1j * (ang - sky.phi0[i])))
+                for i in range(len(sky.phi0))
+            }
+            fa.fold_record(st, hop, rec, HPR, full_cycle=True)
+        self.assertEqual((st.arc, st.n), (1, 400))
+        self.assertLess(abs(st.adr - dop_only(sky, hops[-1], hops[0])), 1e-3)
+
+    def test_a_whole_cycle_slip_on_one_instance_is_repaired(self):
+        """One instance's prompt steps +0.6 cycles in one record and stays there: its plain
+        increment wraps to -0.4, so it sits one cycle below the fleet. The repair takes the
+        whole cycle off before the median, and the arc does not move."""
+        sky = Sky()
+        hops = [HOP0 + k * HPR for k in range(200)]
+        st = fa.SatAdr()
+        for k, hop in enumerate(hops):
+            ang = -2 * math.pi * sky.phi_res(hop)
+            rec = {}
+            for i in range(len(sky.phi0)):
+                extra = 2 * math.pi * 0.6 if (i == 3 and k >= 100) else 0.0
+                rec[i] = (sky.dop_cmd, 0.0, sky.amp[i] * cmath.exp(1j * (ang - sky.phi0[i] + extra)))
+            fa.fold_record(st, hop, rec, HPR, full_cycle=True)
+        self.assertEqual(st.arc, 1)
+        self.assertLess(abs(st.adr - dop_only(sky, hops[-1], hops[0])), 1e-3)
+
+    def test_the_plain_fold_keeps_a_sign_the_squared_fold_cannot_see(self):
+        """Every instance's prompt turns by half a cycle over 20 records (a null's sign change,
+        slowly). The plain fold follows it as +0.5 cycles; the squared fold too, as long as each
+        record's step stays under a quarter cycle: both agree here, which is the point of the
+        module note (the folds differ only in what they repair)."""
+        sky = Sky(resid_hz=0.0)
+        hops = [HOP0 + k * HPR for k in range(100)]
+        sts = {True: fa.SatAdr(), False: fa.SatAdr()}
+        for k, hop in enumerate(hops):
+            turn = math.pi * min(max(k - 40, 0), 20) / 20.0
+            ang = -2 * math.pi * sky.phi_res(hop) - turn
+            for full, st in sts.items():
+                rec = {}
+                for i in range(len(sky.phi0)):
+                    a = sky.amp[i] * cmath.exp(1j * (ang - sky.phi0[i]))
+                    rec[i] = (sky.dop_cmd, 0.0, a if full else a * a)
+                fa.fold_record(st, hop, rec, HPR, full_cycle=full)
+        want = dop_only(sky, hops[-1], hops[0]) + 0.5
+        for full, st in sts.items():
+            self.assertLess(abs(st.adr - want), 1e-3, (full, st.adr, want))
+
+    def test_fleet_abs_is_the_received_fraction(self):
+        """Instances with arbitrary phi0 (NCO origin plus gauge) and a common replica anchor
+        ang0: ((ang0 - phi0) - arg A)/2pi is the received phase's fraction on every instance, and
+        the squared period folds a sign flip away."""
+        random.seed(3)
+        for truth in (0.07, 0.43, 0.81):
+            ang0 = random.uniform(0, 2 * math.pi)
+            insts = []
+            for i in range(12):
+                phi0 = random.uniform(-math.pi, math.pi)
+                # Phi_rx = Phi_cmd - arg(A)/2pi in the replica's reference (exp(+i phi0) A)
+                A = random.uniform(0.5, 1.5) * cmath.exp(
+                    1j * (ang0 - 2 * math.pi * truth - phi0 + random.gauss(0, 0.01))
+                )
+                insts.append((A, ang0, phi0))
+            frac, spread, n = fa.fleet_abs(insts, 1.0)
+            self.assertEqual(n, 12)
+            self.assertLess(abs((frac - truth + 0.5) % 1.0 - 0.5), 0.003, (frac, truth))
+            self.assertLess(spread, 0.005)
+            flipped = [(-A if k % 3 == 0 else A, a0, p0) for k, (A, a0, p0) in enumerate(insts)]
+            frac2, _s, _n = fa.fleet_abs(flipped, 0.5)
+            self.assertLess(abs((frac2 - truth % 0.5 + 0.25) % 0.5 - 0.25), 0.003)
+        # NaN anchors and empty prompts are left out
+        self.assertIsNone(fa.fleet_abs([(1j, float("nan"), 0.0), (0j, 1.0, 0.0)]))
+
+    def test_frames_publish_the_absolute_fraction(self):
+        """Through TelemFrames carrying REC_ANG0 and REC_PHI0: abs at the publish hop and abs0 at
+        the arc's first record are the received phase's fraction (commanded plus residual). The
+        producer keeps the export continuous: the kernel's anchor jumps at re-pins and phi0
+        jumps with it, and an inter-pol gauge g turns phi0 by +g and the export by -g. The fold
+        follows the export, so abs0 + cycles - abs is the gauge's change, nothing else."""
+        import sys
+        import os
+
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        import test_telem
+        from gnss_broker import telem
+
+        sky = Sky(n_inst=3)
+        n_rec = 4
+        insts = ("cx19.0", "cx20.0", "cx21.0")
+
+        def cmd_frac(hop):
+            # the commanded phase's fraction at the record: nominal f_c t plus the commanded
+            # Doppler's advance, from absolute sample 0 (exact in rationals)
+            t = Fraction(hop) / fa.HPS
+            return float((t * int(FC) + t * Fraction(sky.dop_cmd)) % 1)
+
+        def gauge(hop):
+            return 0.8 * math.sin(2 * math.pi * (hop - HOP0) / (40.0 * HPR))  # radians
+
+        def build(full):
+            frames = {}
+            for win in range(100, 120):
+                for i, inst in enumerate(insts):
+                    rows = {}
+                    for r in range(n_rec):
+                        hop = (win * n_rec + r) * HPR
+                        repin = 0.37 * ((hop - HOP0) // (3 * HPR))  # the anchor's steps
+                        ang0 = 2 * math.pi * cmd_frac(hop) + repin
+                        phi0 = repin + sky.phi0[i] + gauge(hop)
+                        # the export: continuous, the instance's constant in, the gauge's -g in
+                        A = sky.amp[i] * cmath.exp(1j * (-2 * math.pi * sky.phi_res(hop) - sky.phi0[i] - gauge(hop)))
+                        rows[(r, 0, telem.REC_P_RE)] = 2.0 * A.real
+                        rows[(r, 0, telem.REC_P_IM)] = 2.0 * A.imag
+                        rows[(r, 0, telem.REC_DOPPLER)] = sky.dop_cmd
+                        rows[(r, 0, telem.REC_TRIM_INC)] = 0.0
+                        rows[(r, 0, telem.REC_PROJ_COST)] = -1.0
+                        rows[(r, 0, telem.REC_ANG0)] = (ang0 + math.pi) % (2 * math.pi) - math.pi
+                        rows[(r, 0, telem.REC_PHI0)] = (phi0 + math.pi) % (2 * math.pi) - math.pi
+                    raw = test_telem._make_frame(inst=inst, win=win, n_rec=n_rec, n_prn=1, hops_per_record=HPR, rows=rows)
+                    frames.setdefault(win, {})[inst] = telem.TelemFrame(telem._HDR.unpack_from(raw, 0), raw, 0.0)
+            return frames
+
+        for full in (True, False):
+            fl = fa.FleetAdr(hpr=HPR, full_cycle=full)
+            fl.fold_windows(FakeClient(build(full)), "gps_l5", {1}, now=1000.0)
+            pub = fl.publish(FC, 1000.0)[1]
+            mod = 1.0 if full else 0.5
+            self.assertEqual((pub["full_cycle"], pub["abs_mod"]), (full, mod))
+            st = fl.sats[1]
+            for got, hop in ((pub["abs"], st.hop), (pub["abs0"], st.hop0)):
+                want = (cmd_frac(hop) + sky.phi_res(hop)) % mod
+                # float32 slots: ~1e-6 rad on the angles, ~1e-7 on the prompt
+                self.assertLess(abs((got[0] - want + mod / 2) % mod - mod / 2), 1e-4, (full, got, want))
+                self.assertEqual(got[2], 3)
+                self.assertLess(got[1], 1e-4)
+            # the fold's own phase since hop0 plus abs0 lands on abs, up to the gauge's change
+            dg = (gauge(st.hop) - gauge(st.hop0)) / (2 * math.pi)
+            drift = (pub["abs0"][0] + pub["cycles"] - dg - pub["abs"][0]) % mod
+            self.assertLess(min(drift, mod - drift), 2e-3, (full, drift, dg))
+
 
 class OneInstance(unittest.TestCase):
     """A one-receiver instrument (min_inst 1, the bladeRF): its own hop rate and record length,
