@@ -1911,6 +1911,23 @@ def build_parser(description):
         "fraction's period (fadr_abs_mod, 1 here, 0.5 otherwise). Default 0.",
     )
     ap.add_argument(
+        "--fadr-rate-aid",
+        type=int,
+        default=0,
+        help="fleet ADR: unwrap each instance's increment about the one the standing residual "
+        "rate predicts (the median of the last fleet increments), so a model Doppler that is "
+        "several Hz off no longer spends the fold's quarter-cycle margin (fleetadr module note). "
+        "Default 0.",
+    )
+    ap.add_argument(
+        "--fadr-skip-ms",
+        default="",
+        help="fleet ADR: START,END,PERIOD in ms of absolute time (needs --time0-endpoint). Records "
+        "overlapping [START, END) of every PERIOD are folded but not published from: the row is "
+        "the state at the last record outside the window and no grid snapshot is taken on one "
+        "inside it (fleetadr module note: a mask on a known phase excursion). Default off.",
+    )
+    ap.add_argument(
         "--coh-min-instances",
         type=int,
         default=3,

@@ -1110,3 +1110,168 @@ class OneInstance(unittest.TestCase):
         self.assertFalse(st.silent, "a steady carrier leaves silence")
         self.assertGreater(st.arc, arc, "and starts a new arc")
         self.assertGreater(st.n, 400)
+
+
+class PulseSky(Sky):
+    """Sky with what CHORD shows (12-13): a model Doppler off by `resid_hz`, and a phase excursion
+    common to every instance, +step cycles over [a, b) ms of every 100 ms of absolute time."""
+
+    T0 = 1797022951.0 + 3.815e-6  # frame 0, UTC s
+    A_MS, B_MS, STEP = 93.2, 98.8, 0.2
+
+    def start_ms(self, hop):
+        return ((self.T0 % 0.1) * 1e3 + float(Fraction(hop * 1000) / fa.HPS % 100)) % 100.0
+
+    def excursion(self, hop):
+        """What a record starting at `hop` reads: arg of the record's mean phasor, cycles."""
+        s = self.start_ms(hop)
+        rec = HPR * 1e3 / HPS
+        ov = 0.0
+        for sh in (-100.0, 0.0, 100.0):
+            ov += max(0.0, min(s + rec, self.B_MS + sh) - max(s, self.A_MS + sh))
+        return cmath.phase((rec - ov) + ov * cmath.exp(2j * math.pi * self.STEP)) / (2 * math.pi)
+
+    def phi_res(self, hop):
+        return Sky.phi_res(self, hop) + self.excursion(hop)
+
+    def smooth(self, hop, hop0):
+        """the received Doppler-only phase without the excursion: what a consumer wants"""
+        return (
+            self.dop_cmd * (self.t(hop) - self.t(hop0))
+            + Sky.phi_res(self, hop)
+            - Sky.phi_res(self, hop0)
+        )
+
+
+class RateAidAndSkip(unittest.TestCase):
+    """The rate-aided unwrap and the skip window (fleetadr module note)."""
+
+    def fold(self, sky, hops, **kw):
+        st = fa.SatAdr()
+        prev = None
+        for hop in hops:
+            fa.fold_record(st, hop, sky.record(hop, prev), HPR, **kw)
+            prev = hop
+        return st
+
+    def clean_hops(self, sky, n):
+        """n consecutive hops, starting on the first record after an excursion (so the records the
+        rate is first read from are clean) and ending outside one"""
+        h0 = HOP0
+        while not (abs(sky.excursion(h0 - HPR)) > 1e-9 and abs(sky.excursion(h0)) < 1e-9):
+            h0 += HPR
+        hops = [h0 + k * HPR for k in range(n)]
+        while abs(sky.excursion(hops[-1])) > 1e-9:
+            hops.append(hops[-1] + HPR)
+        return hops
+
+    def test_a_standing_rate_with_a_common_excursion_slips_the_plain_unwrap(self):
+        """Model 16 Hz off (0.168 cycle a record) and the common excursion on top (+-0.10): the
+        squared fold's quarter cycle is crossed on every instance at once, and always the same way.
+        Unwrapped about the standing rate, nothing slips. Either sign of the residual. (On
+        GuoWang's half-zeroed replica the excursion reaches 0.15 and 8-10 Hz is enough.)"""
+        for hz in (16.0, -16.0):
+            sky = PulseSky(n_inst=16, resid_hz=hz)
+            hops = self.clean_hops(sky, 2000)
+            want = sky.smooth(hops[-1], hops[0])
+            plain = self.fold(sky, hops)
+            self.assertEqual(plain.arc, 1)
+            err = plain.adr - want
+            self.assertGreater(abs(err), 2.0, "the plain unwrap slips many half cycles: %r" % err)
+            self.assertLess(abs(err - 0.5 * round(err / 0.5)), 1e-2, "by half cycles")
+            self.assertLess(err * hz, 0.0, "every slip the same way, against the residual rate")
+            sky = PulseSky(n_inst=16, resid_hz=hz)
+            aided = self.fold(sky, hops, rate_aid=True)
+            self.assertEqual(aided.arc, 1)
+            self.assertLess(abs(aided.adr - want), 2e-3, (aided.adr, want))
+            self.assertLess(abs(abs(aided.rate) - 16.0 * HPR / HPS), 0.01, aided.rate)
+
+    def test_the_aided_fold_is_the_plain_fold_at_a_small_rate(self):
+        hops = [HOP0 + k * HPR for k in range(600)]
+        a = self.fold(Sky(), hops)
+        b = self.fold(Sky(), hops, rate_aid=True)
+        self.assertEqual(a.adr, b.adr)
+        self.assertEqual((a.arc, a.n), (b.arc, b.n))
+
+    def test_the_aided_fold_starts_inside_a_standing_rate(self):
+        """An arc that starts with the model already 15 Hz off (0.157 a record) has no estimate for
+        its first records: they unwrap plainly, which holds below a quarter cycle, and the rate is
+        in force within RATE_MIN records of clean increments."""
+        sky = Sky(n_inst=16, resid_hz=15.0)
+        hops = [HOP0 + k * HPR for k in range(300)]
+        st = self.fold(sky, hops, rate_aid=True)
+        self.assertEqual(st.arc, 1)
+        self.assertLess(abs(st.adr - dop_only(sky, hops[-1], hops[0])), 1e-3)
+        self.assertLess(abs(abs(st.rate) - 15.0 * HPR / HPS), 0.005)
+
+    def test_noise_still_ends_the_arc_under_rate_aid(self):
+        """The brownout of TestFold, aided: silence is judged as before, and the estimate made
+        from noise is dropped with the arc when the gap is long."""
+        sky = Sky(n_inst=12)
+        hops = [HOP0 + k * HPR for k in range(700)]
+        st = fa.SatAdr()
+        prev = None
+        for k, hop in enumerate(hops):
+            rec = sky.record(hop, prev)
+            if 200 <= k < 500:
+                rec = TestFold._fade(rec, range(12), 0.01, True)
+            fa.fold_record(st, hop, rec, HPR, rate_aid=True)
+            prev = hop
+        self.assertEqual(st.arc, 2)
+        self.assertEqual(st.hop0, hops[500])
+        self.assertLess(abs(st.adr - dop_only(sky, hops[-1], hops[500])), 1e-3)
+
+    def test_the_window_is_absolute_time(self):
+        f = fa.FleetAdr(skip_ms=(93.0, 99.0, 100.0))
+        self.assertTrue(f._clean(HOP0), "no frame-0 time yet: nothing is skipped")
+        f.set_t0(PulseSky.T0)
+        sky = PulseSky()
+        hops = [HOP0 + k * HPR for k in range(20000)]
+        dirty = [h for h in hops if not f._clean(h)]
+        rec = HPR * 1e3 / HPS
+        self.assertLess(abs(len(dirty) / 20000.0 - (6.0 + rec) / 100.0), 0.01)
+        for h in hops[:3000]:
+            s = sky.start_ms(h)
+            inside = (93.0 - rec) < s < 99.0
+            self.assertEqual(f._clean(h), not inside, s)
+            if f._clean(h):
+                self.assertLess(abs(sky.excursion(h)), 1e-9, "the mask covers the excursion")
+        with self.assertRaises(ValueError):
+            fa.FleetAdr(skip_ms=(99.0, 93.0, 100.0))
+
+    def test_rows_and_grid_come_from_records_outside_the_window(self):
+        """The live state at a record on the excursion is ~0.1 cycle off; the published row is the
+        last record before it, exact, and no grid snapshot sits on a masked record."""
+        sky = PulseSky(n_inst=16, resid_hz=0.3)
+        f = fa.FleetAdr(skip_ms=(93.0, 99.0, 100.0), rate_aid=True)
+        f.set_t0(PulseSky.T0)
+        hops = [HOP0 + k * HPR for k in range(3000)]
+        # end on the record with the largest excursion
+        last = max(range(2900, 3000), key=lambda k: abs(sky.excursion(hops[k])))
+        hops = hops[: last + 1]
+        st = f.sats[7] = fa.SatAdr()
+        prev = None
+        for hop in hops:
+            fa.fold_record(
+                st, hop, sky.record(hop, prev), HPR, rate_aid=True, clean=f._clean(hop), grid_hops=4 * HPR
+            )
+            prev = hop
+            st.t = 1.0
+        self.assertGreater(abs(sky.excursion(hops[-1])), 0.09)
+        self.assertGreater(abs(st.adr - sky.smooth(hops[-1], hops[0])), 0.09, "the live state is on it")
+        row = f.publish(FC, 1.0)[7]
+        self.assertLess(row["hop"], hops[-1])
+        self.assertGreaterEqual(row["hop"], hops[-1] - 2 * HPR)
+        self.assertTrue(f._clean(row["hop"]))
+        self.assertLess(abs(row["dop_cycles"] - sky.smooth(row["hop"], hops[0])), 2e-3)
+        self.assertEqual(row["n_rec"], (row["hop"] - hops[0]) // HPR + 1)
+        nominal = float(Fraction(row["hop"] - hops[0]) / fa.HPS * Fraction(int(FC)))
+        self.assertLess(abs(row["cycles"] - nominal - row["dop_cycles"]), 0.02)
+        for gh in (g[0] for g in st.grid):
+            self.assertTrue(f._clean(gh))
+        for g in row["g_hist"]:
+            self.assertLess(abs(g[1] - sky.smooth(g[0], hops[0])), 2e-3)
+        # without the window the row is the live record
+        f2 = fa.FleetAdr(rate_aid=True)
+        f2.sats[7] = st
+        self.assertEqual(f2.publish(FC, 1.0)[7]["hop"], hops[-1])

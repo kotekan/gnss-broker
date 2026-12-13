@@ -94,6 +94,33 @@ published at the arc's first record (abs0) and at each publish hop (abs: the ins
 mean and spread), so a consumer can set an arc's fraction, check the fold against it, and see the
 inter-pol gauge the fold carries (abs - frac(cycles) moves with it; abs does not).
 
+The rate-aided unwrap (FleetAdr rate_aid). The export is measured against the model Doppler alone,
+so a model that is off by f leaves f*T of residual in every record's increment, and the fold's
+margin is what remains of the quarter cycle (squared) after it: 10 Hz over a 10.5 ms record is
+0.105 of the 0.25. Anything common to the instances on top (they share the seed, the signal and
+the F-engine) then crosses the margin on all of them at once, where the median cannot repair it:
+12-13, GuoWang before closest approach, model 8-12 Hz off, half the 2-s rows slipped and every
+slip had the sign opposite to the residual rate. With rate_aid each instance's increment is
+unwrapped about the increment the standing residual rate predicts. The rate is the circular
+mean of the last RATE_WIN fleet increments per record, each taken modulo the fold's period, so
+it is read from what a plain unwrap sees and never from its own prediction (an estimate fed by
+the increments it unwrapped confirms itself and runs away on noise: replay of 12-13 records).
+It is in force only while those increments agree (mean resultant >= RATE_R_MIN, or RATE_R_EARLY
+while fewer than RATE_SURE are held, over at least RATE_MIN of them): on noise, and for the first
+RATE_MIN records of an arc, the unwrap is the plain one.
+The margin is then spent on the change of the rate, not the rate; the rate itself stays
+ambiguous by one period per record, as it always was.
+
+The skip window (FleetAdr skip_ms, with the F-engine's frame-0 time). 12-13: for ~5.5 ms in
+every 100 ms of absolute time (about 93-99 ms after each 0.1-s tick) the phase of every signal
+on every instance is advanced ~0.2 cycle and returns; a record over it reads up to +0.10-0.12
+cycle. The excursion returns, so the telescoping sum keeps every record, but a row or a grid
+snapshot taken ON such a record carries it (the 10-14 mm per-row jitter common to all
+satellites). With skip_ms = (start, end, period) in ms the published row is the state at the
+last record that does not overlap the window, grid snapshots are not taken on records that do
+(the same hops on every chain), and those records' increments stay out of the rate estimate.
+It is a mask on a known excursion, off by default, to be removed when the source is.
+
 The commanded increment must cover our step. The advance over (prev -> hop) needs the Doppler
 the replica ran at from prev, so only instances that were present at prev can vouch for it;
 if fewer than min_inst can, the arc ends: an increment we cannot account for is a break, not
@@ -128,6 +155,18 @@ EPOCH_MARGIN_WIN = 64  # windows: TelemClient's epoch_margin (see FleetAdr.fold_
 # against a sender spread of up to ~27 windows in steady running (12-10). See FleetAdr.fold_windows.
 WAIT_WIN = 48
 LATE_LOG_S = 60.0  # one FADR LATE line per chain at most this often
+# The rate-aided unwrap (module note): the residual's standing rate in cycles per record is the
+# circular mean of the last RATE_WIN fleet increments (mod the period), in force while at least
+# RATE_MIN are held and their mean resultant is RATE_R_MIN or more (signal with one record in six
+# on the excursion ~0.8; 25 noise increments 0.2, 8 of them past 0.6 one time in ~20), RATE_R_EARLY
+# while fewer than RATE_SURE are held (three noise increments pass 0.9 one time in ~50). An arc
+# break shorter than RATE_KEEP_REC records keeps the rate until the new arc has its own.
+RATE_WIN = 25
+RATE_MIN = 3
+RATE_SURE = 8
+RATE_R_MIN = 0.6
+RATE_R_EARLY = 0.9
+RATE_KEEP_REC = 100
 FOUR_PI = 4.0 * math.pi
 TWO_PI = 2.0 * math.pi
 # The record slots the fold reads and a struct that unpacks just those from a row, skipping the
@@ -184,6 +223,11 @@ class SatAdr(object):
         "abs0",
         "abs_last",
         "n_flip",
+        "rq",
+        "rz",
+        "rate",
+        "pclean",
+        "pub",
     )
 
     def __init__(self):
@@ -239,6 +283,16 @@ class SatAdr(object):
         self.abs0 = None
         self.abs_last = ({}, ())
         self.n_flip = 0  # full_cycle: arcs this satellite ended on a fleet-wide sign change
+        # rate_aid: the unit phasors of the last fleet increments per record (mod the period),
+        # their sum, and the standing residual rate each increment is unwrapped about (cycles
+        # per record; 0 while the increments do not agree: module note)
+        self.rq = []
+        self.rz = 0j
+        self.rate = 0.0
+        self.pclean = False  # the last folded record did not overlap the skip window
+        # the state at the last record outside the skip window, what a publish reads under
+        # skip_ms: (hop, adr, trim, res, n, n_inst, n_silent, abs_last, arc)
+        self.pub = None
 
 
 DARK_DB = 10.0  # the instances' prompt power this far below their level is down
@@ -300,8 +354,14 @@ def fold_record(
     dark_db=DARK_DB,
     lvl_decay_db_h=LVL_DECAY_DB_H,
     full_cycle=False,
+    rate_aid=False,
+    clean=True,
 ):
     """Fold one record hop into `st`.
+
+    rate_aid: unwrap each instance's increment about the one the standing residual rate predicts
+    (module note). clean: False for a record that overlaps the skip window; it is folded like any
+    other but is not the record a publish reads, takes no grid snapshot and stays out of the rate.
 
     per_inst: {inst: (dop_hz, trim_inc, S_i, ...)} for the instances that despread this PRN at
     `hop`, S_i the instance's squared prompt as exported (its plain prompt with full_cycle, see the
@@ -337,6 +397,9 @@ def fold_record(
     contiguous = prev is not None and 0 < hop - prev <= max_gap_rec * hpr
     dt = (hop - prev) / float(hps) if contiguous else 0.0
     x0 = st.res
+    # the residual increment the standing rate predicts over this step (rate_aid)
+    n_step = (hop - prev) / float(hpr) if contiguous else 0.0
+    pred = st.rate * n_step if rate_aid else 0.0
     z = 0j
     n_r = 0
     drops = []
@@ -369,7 +432,10 @@ def fold_record(
                 vouch.append(i)
                 v_dcmd.append(pv[1] * dt)
                 v_trim.append(v[1])
-                xs.append(inst_x.get(i, x0) + cmath.phase(d) / div)
+                inc = cmath.phase(d) / div
+                if pred:
+                    inc += per * round((pred - inc) / per)
+                xs.append(inst_x.get(i, x0) + inc)
         p_db = db_k * math.log10(abs(s))  # power in dB: |S| is power, |A| (full_cycle) amplitude
         h = lvl.get(i)  # [level dB, records learned]
         if h is None:
@@ -457,7 +523,7 @@ def fold_record(
         # sign at once (a deep null, or a replica-side flip the squared fold was immune to).
         # Each instance's +-0.5 is set by noise and the median picks a side, so the step is not
         # accounted for: the arc ends there (the absolute fraction ties the next one on).
-        flip = full_cycle and abs(res - st.res) > 0.25
+        flip = full_cycle and abs(res - st.res - pred) > 0.25
     if n_vouch >= min_inst and not flip:
         inst_x.update(zip(vouch, xs))
         if n_vouch != n_usable:
@@ -472,6 +538,18 @@ def fold_record(
         st.res += dres
         st.trim += trim
         st.n += 1
+        if rate_aid and n_step == 1.0:
+            if clean and st.pclean:
+                # modulo the period: the increment as a plain unwrap sees it, whatever pred was
+                u = cmath.exp(2j * math.pi * dres / per)
+                st.rq.append(u)
+                st.rz += u
+                if len(st.rq) > RATE_WIN:
+                    st.rz -= st.rq.pop(0)
+            nq = len(st.rq)
+            if nq >= RATE_MIN:
+                r_min = RATE_R_MIN if nq >= RATE_SURE else RATE_R_EARLY
+                st.rate = per * cmath.phase(st.rz) / TWO_PI if abs(st.rz) >= r_min * nq else 0.0
         ok = True
     else:
         if st.hop is not None:
@@ -507,10 +585,17 @@ def fold_record(
         st.inst_x = {i: 0.0 for i in live}
         st.n = 1
         st.abs0 = fleet_abs(_abs_of(per_inst, live), per)
+        st.rq = []
+        st.rz = 0j
+        if prev is None or hop - prev > RATE_KEEP_REC * hpr:
+            st.rate = 0.0
         ok = False
     st.hop = hop
     st.n_inst = n_usable
     st.abs_last = (per_inst, live)
+    st.pclean = clean
+    if clean:
+        st.pub = (hop, st.adr, st.trim, st.res, st.n, n_usable, st.n_silent, st.abs_last, st.arc)
     for i, v in per_inst.items():
         inst_prev[i] = (hop, v[0], v[2])
     # every usable instance has a phase by now, so only a larger inst_x holds one that left
@@ -518,7 +603,7 @@ def fold_record(
         here = set(live)
         for i in [i for i in st.inst_x if i not in here]:
             del st.inst_x[i]  # gone: it rejoins at the fleet's phase
-    if hop % grid_hops == 0:
+    if hop % grid_hops == 0 and clean:
         st.grid.append((hop, st.adr, st.arc, st.n))
         del st.grid[:-GRID_KEEP]
     return ok
@@ -599,13 +684,25 @@ class FleetAdr(object):
         grid_s=None,
         wait_win=WAIT_WIN,
         full_cycle=False,
+        rate_aid=False,
+        skip_ms=None,
     ):
         """hps: the hop rate (exact). grid_s: None keeps GRID_HOPS, CHORD's; else the grid is the
         whole number of records nearest grid_s seconds, recomputed when the frames' record
         length (which overrides hpr) changes. wait_win: the most windows a window waits for a
         live sender (fold_windows). full_cycle: fold the plain prompt (module note), only for a
-        chain whose replica carries every sign change the signal makes."""
+        chain whose replica carries every sign change the signal makes. rate_aid: the rate-aided
+        unwrap. skip_ms: (start, end, period) in ms of absolute time, the window whose records are
+        not published from (module note); it needs set_t0."""
         self.full_cycle = bool(full_cycle)
+        self.rate_aid = bool(rate_aid)
+        self.skip = tuple(float(x) for x in skip_ms) if skip_ms else None
+        if self.skip is not None and not (
+            len(self.skip) == 3 and 0.0 <= self.skip[0] < self.skip[1] <= self.skip[2]
+        ):
+            raise ValueError("skip_ms is (start, end, period) in ms with 0 <= start < end <= period")
+        self.t0 = None  # UTC of the F-engine's frame 0 (s), set_t0
+        self._t0_ms = 0.0
         self.log = log
         self.sats = {}
         self.last_win = None
@@ -625,6 +722,22 @@ class FleetAdr(object):
         self.grid_s = grid_s
         self.grid_hops = GRID_HOPS
         self._set_hpr(self.hpr)
+
+    def set_t0(self, t0):
+        """The absolute time of hop 0 (UTC seconds; None or 0 while unknown: nothing is skipped)."""
+        if t0 and t0 != self.t0 and self.skip is not None:
+            self._t0_ms = (t0 % (self.skip[2] * 1e-3)) * 1e3
+        self.t0 = t0 or None
+
+    def _clean(self, hop):
+        """False for a record [hop, hop + hpr) that overlaps the skip window."""
+        if self.skip is None or self.t0 is None:
+            return True
+        a, b, per = self.skip
+        pf = Fraction(per).limit_denominator(10**6)
+        s = (self._t0_ms + float((Fraction(hop * 1000) / self.hps) % pf)) % per
+        rec = float(Fraction(self.hpr * 1000) / self.hps)
+        return not (((s - a) % per) < (b - a) or ((a - s) % per) < rec)
 
     def _set_hpr(self, hpr):
         self.hpr = int(hpr)
@@ -686,6 +799,7 @@ class FleetAdr(object):
                     for r, v in recs.items():
                         by_hop[hops[r]].setdefault(prn, {})[inst] = v
             for hop in sorted(by_hop):
+                clean = self._clean(hop)
                 # Telemetry for this hop arrived without a record of the satellite carrying
                 # prompt energy: its rows had none, or GnssTelemPack shipped no row for it (a
                 # PRN not despread at the window's first record). The break line counts these
@@ -715,6 +829,8 @@ class FleetAdr(object):
                         min_inst=self.min_inst,
                         grid_hops=self.grid_hops,
                         full_cycle=self.full_cycle,
+                        rate_aid=self.rate_aid,
+                        clean=clean,
                     )
                     st.t = now
             self.last_win = w
@@ -839,32 +955,40 @@ class FleetAdr(object):
         for prn, s in self.sats.items():
             if s.hop is None or s.n < 2:
                 continue
-            nominal = Fraction(s.hop - s.hop0) / self.hps * fc
+            # under skip_ms the row is the state at the last record outside the window, when
+            # this arc has one with a step behind it; else the live state
+            p = s.pub
+            if self.skip is not None and p is not None and p[8] == s.arc and p[4] >= 2:
+                hop, adr, trim, res, n, n_inst, n_silent, abs_last = p[:8]
+            else:
+                hop, adr, trim, res, n = s.hop, s.adr, s.trim, s.res, s.n
+                n_inst, n_silent, abs_last = s.n_inst, s.n_silent, s.abs_last
+            nominal = Fraction(hop - s.hop0) / self.hps * fc
             out[prn] = {
-                "dop_cycles": s.adr,
-                "hop": s.hop,
+                "dop_cycles": adr,
+                "hop": hop,
                 "hop0": s.hop0,
                 "arc": s.arc,
-                "n_rec": s.n,
-                "n_inst": s.n_inst,
-                "n_silent": s.n_silent,
+                "n_rec": n,
+                "n_inst": n_inst,
+                "n_silent": n_silent,
                 # the bright-satellite projection over this cycle's records: b the mean cost
                 # on this satellite where a basis was in force (-1 none), k the largest rank,
                 # src the OR of the sources (1 own row, 2 sibling chain, 4 probe stack)
                 "proj_b": s.proj[0] / s.proj[1] if s.proj[1] else -1.0,
                 "proj_k": s.proj[2],
                 "proj_src": s.proj[3],
-                "trim_cycles": s.trim,
-                "res_cycles": s.res,
+                "trim_cycles": trim,
+                "res_cycles": res,
                 # the full received phase, the exact nominal added back to the
                 # Doppler-only accumulator (a double holds ~3e13 cycles to 4e-3)
-                "cycles": float(Fraction(s.adr) + nominal),
+                "cycles": float(Fraction(adr) + nominal),
                 "age_s": round(now - s.t, 2),
                 # the fold's period, and the absolute fraction (module note) at this hop and at
                 # the arc's first record: [frac, spread, n], cycles on the period abs_mod
                 "full_cycle": self.full_cycle,
                 "abs_mod": mod,
-                "abs": list(fleet_abs(_abs_of(*s.abs_last), mod) or ()) or None,
+                "abs": list(fleet_abs(_abs_of(*abs_last), mod) or ()) or None,
                 "abs0": list(s.abs0) if s.abs0 else None,
                 "n_flip": s.n_flip,
             }
@@ -913,7 +1037,18 @@ def stage_fleet_adr(ctx):
             grid_s=None if hps == HPS else 1.0,
             min_inst=min(2, int(ctx.args.dll_min_instances)),
             full_cycle=bool(getattr(ctx.args, "fadr_full_cycle", 0)),
+            rate_aid=bool(getattr(ctx.args, "fadr_rate_aid", 0)),
+            skip_ms=[float(x) for x in str(getattr(ctx.args, "fadr_skip_ms", "") or "").split(",") if x]
+            or None,
         )
+    _t0 = getattr(ctx, "utc0_sample0", 0.0)
+    if fa.skip is not None and _t0 and _t0 != fa.t0 and fa.log is not None:
+        fa.log(
+            "FADR SKIP %s: rows and grid snapshots are not taken on records overlapping "
+            "%.1f-%.1f ms of every %.0f ms of absolute time (frame0 %.6f)"
+            % ((ctx.chain_id,) + fa.skip + (_t0,))
+        )
+    fa.set_t0(_t0)
     now = ctx.drp.now_w or 0.0
     fa.fold_windows(
         ctx.telem_client,
