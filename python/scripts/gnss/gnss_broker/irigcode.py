@@ -1,7 +1,7 @@
 """The IRIG-B time code's imprint on CHORD's sampling phase, predicted per record (12-13, dtv, thinking).
 
 At DRAO the timing system's IRIG-B (DC level) line couples into the F-engine's sample clock: while the line is high every
-input is delayed by ~185 ps, so the prompt of every tracked signal is advanced by f_c x 185 ps (0.21-0.24 cycle across
+input is delayed by ~170 ps, so the prompt of every tracked signal is advanced by f_c x 170 ps (0.20-0.22 cycle across
 1176-1279 MHz) and returns when the line drops. It is common to all boards (so the N^2 covariance is blind to it) and
 the root fix is at the F-engine/timing end; until then the fleet ADR takes it out of each record.
 The delay read 181-187 ps per chain under the linear record phase and ~170 ps on E5a, E6, B3I and GuoWang alike under

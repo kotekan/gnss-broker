@@ -123,8 +123,8 @@ records' increments stay out of the rate estimate.
 It is a mask on a known excursion, off by default, to be removed when the source is.
 
 The time-code correction (FleetAdr irig, gnss_broker/irigcode.py). The timing system's IRIG-B line couples into
-the F-engine's sample clock: while it is high every input is delayed ~185 ps and every tracked prompt is advanced by
-f_c x 185 ps (0.21-0.24 cycle), common to all boards, on a pattern fixed by UTC (markers, BCD time, the generator's
+the F-engine's sample clock: while it is high every input is delayed ~170 ps and every tracked prompt is advanced by
+f_c x 170 ps (0.20-0.22 cycle), common to all boards, on a pattern fixed by UTC (markers, BCD time, the generator's
 week-rolled date, parity, straight binary seconds). irigcode predicts each record's excursion from its absolute start
 time and the chain's carrier, and each instance's prompt (A, and S as squared or not) is rotated back by it before the
 fold and the absolute fraction see it. It is the 10-14 mm per-row jitter common to all satellites, and the push that
@@ -133,7 +133,10 @@ A record that straddles a code-period boundary (head share hf < 1) is corrected 
 with each segment rotated by its own mean, since a whole-record rotation squared is wrong where the two carry different
 excursions (thinking's review). The model goes stale the moment the site changes the code (its date fixed, the coupling
 fixed, the line disconnected for a test), so a guard scores the models against the data every minute and switches to the
-one that fits (FADR IRIG lines in the log).
+one that fits (FADR IRIG lines in the log). The guard scores every model with whole-record excursions while the one in
+force is applied per segment, so on straddling squared records the alternatives are scored slightly approximately; for a
+relative switch at GUARD_GAIN that does not matter. A change at the site shows in the rows for ~GUARD_MIN minutes before
+the switch (an IRIG on/off test: ~3 min each way).
 
 The commanded increment must cover our step. The advance over (prev -> hop) needs the Doppler
 the replica ran at from prev, so only instances that were present at prev can vouch for it;
