@@ -210,9 +210,11 @@ gnss_component() {
         # it dies the chains simply stop wiping. The sender connects directly from cx40 to the
         # VM's site address. GNSS_NAVRELAY_NODES (NODE,NODE; a drop-in on gnss-navrelay) limits
         # the targets to those nodes: a node lent out fails every post, and a relay posting to
-        # it falls behind on all the others.
+        # it falls behind on all the others. GNSS_NAVRELAY_LISTEN (a drop-in) moves the relay to
+        # another host: the sender's server_ip must follow.
         GNSS_EXEC=(/usr/bin/python3 -u "$GNSS_K/scripts/gnss/site/nav_symbol_relay.py" run
-                   --listen 10.222.0.56:12080 --capture "$GNSS_OBS_OUT/nav_symbols"
+                   --listen "${GNSS_NAVRELAY_LISTEN:-10.222.0.56:12080}"
+                   --capture "$GNSS_OBS_OUT/nav_symbols"
                    ${GNSS_NAVRELAY_NODES:+--nodes "$GNSS_NAVRELAY_NODES"})
         ;;
 
@@ -221,10 +223,13 @@ gnss_component() {
         # MPHS phase models; the site sender on 12090/12091, the nodes' GnssMirrorRecv on
         # 12092/12093, ~20 MB/s per node) and the semi-codeless W dumps (WBIT; the site's
         # GnssPwDespread on 12094, the nodes' GnssPwRecv on 12095, ~0.5 MB/s per satellite per
-        # node). Standalone; no capture unless asked for.
+        # node). Standalone; no capture unless asked for. GNSS_MIRROR_LISTEN (the senders' side)
+        # and GNSS_MIRROR_SERVE (the nodes' side; their generated pw-relay) move it to another
+        # host (drop-ins).
+        local ml=${GNSS_MIRROR_LISTEN:-10.222.0.56}
         GNSS_EXEC=(/usr/bin/python3 -u "$GNSS_K/scripts/gnss/site/mirror_relay.py" run
-                   --listen-mirr 10.222.0.56:12090 --listen-mphs 10.222.0.56:12091
-                   --listen-wbit 10.222.0.56:12094 --serve 10.222.0.56)
+                   --listen-mirr "$ml:12090" --listen-mphs "$ml:12091"
+                   --listen-wbit "$ml:12094" --serve "${GNSS_MIRROR_SERVE:-10.222.0.56}")
         ;;
 
     fengine)
