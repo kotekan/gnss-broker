@@ -1920,6 +1920,14 @@ def build_parser(description):
         "spends the fold's quarter-cycle margin (fleetadr module note). Default 0.",
     )
     ap.add_argument(
+        "--fadr-irig",
+        default="",
+        help="fleet ADR: DELAY_PS,RESP_DELAY_MS,TAU_MS,DATE_SHIFT_DAYS of the IRIG-B time code's imprint on the "
+        "sampling phase (gnss_broker/irigcode.py; needs --time0-endpoint). Each record's predicted excursion "
+        "(the chain's carrier x DELAY_PS while the line is high) is taken out of every instance's prompt before "
+        "the fold. A mitigation until the coupling is fixed at the source. Default off.",
+    )
+    ap.add_argument(
         "--fadr-skip-ms",
         default="",
         help="fleet ADR: START,END,PERIOD in ms of absolute time (needs --time0-endpoint). Records "

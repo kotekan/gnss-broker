@@ -1275,3 +1275,47 @@ class RateAidAndSkip(unittest.TestCase):
         f2 = fa.FleetAdr(rate_aid=True)
         f2.sats[7] = st
         self.assertEqual(f2.publish(FC, 1.0)[7]["hop"], hops[-1])
+
+
+class TimeCode(unittest.TestCase):
+    """The IRIG-B time code on the sampling phase, taken out per record (fleetadr module note, irigcode)."""
+
+    T0 = 1797022951.0 + 3.89e-6
+
+    def test_frames_fold_and_publish_without_the_time_code(self):
+        from gnss_broker import irigcode
+
+        model = irigcode.IrigModel()
+        hps = float(fa.HPS)
+
+        class CodeSky(Sky):
+            def phi_res(s, hop):
+                t = TimeCode.T0 + hop / hps
+                # what the record reads: the code's excursion (the received phase advanced)
+                return Sky.phi_res(s, hop) - model.excursion(t, HPR / hps, FC)
+
+        wins = range(4000, 4058)  # ~2.4 s of records, every marker and many bits; the last record on a marker
+        for on in (False, True):
+            sky = CodeSky(n_inst=2)
+            frames = TestFrames._frames(sky, wins)
+            fl = fa.FleetAdr(hpr=HPR, irig=model if on else None, carrier_hz=FC)
+            fl.set_t0(self.T0)
+            fl.fold_windows(FakeClient(frames), "gps_l5", {1}, now=1000.0)
+            st = fl.sats[1]
+            self.assertEqual(st.arc, 1)
+            err = []
+            hops = [(w * 4 + r) * HPR for w in wins for r in range(4)]
+            # the accumulator at the end, against the phase without the code (the record ends where the code is
+            # low or high; the worst record over the window tells which)
+            smooth = sky.dop_cmd * (hops[-1] - hops[0]) / hps + Sky.phi_res(sky, hops[-1]) - Sky.phi_res(sky, hops[0])
+            exc_end = model.excursion(self.T0 + hops[-1] / hps, HPR / hps, FC)
+            exc_0 = model.excursion(self.T0 + hops[0] / hps, HPR / hps, FC)
+            self.assertGreater(abs(exc_end - exc_0), 0.05, "the test must end on a different level of the code")
+            if on:
+                self.assertLess(abs(st.adr - smooth), 2e-3, (st.adr, smooth))
+            else:
+                # without the correction the fold carries the code's excursion at both ends
+                self.assertLess(abs(st.adr - (smooth - (exc_end - exc_0))), 2e-3)
+        # and the rotation is the identity without a frame-0 time
+        fl = fa.FleetAdr(hpr=HPR, irig=model, carrier_hz=FC)
+        self.assertIsNone(fl._irig_rot(hops[0]))

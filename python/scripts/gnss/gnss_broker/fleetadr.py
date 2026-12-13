@@ -122,6 +122,14 @@ last record that does not overlap the window, grid snapshots are not taken on re
 records' increments stay out of the rate estimate.
 It is a mask on a known excursion, off by default, to be removed when the source is.
 
+The time-code correction (FleetAdr irig, gnss_broker/irigcode.py). The timing system's IRIG-B line couples into
+the F-engine's sample clock: while it is high every input is delayed ~185 ps and every tracked prompt is advanced by
+f_c x 185 ps (0.21-0.24 cycle), common to all boards, on a pattern fixed by UTC (markers, BCD time, the generator's
+week-rolled date, parity, straight binary seconds). irigcode predicts each record's excursion from its absolute start
+time and the chain's carrier, and each instance's prompt (A, and S as squared or not) is rotated back by it before the
+fold and the absolute fraction see it. It is the 10-14 mm per-row jitter common to all satellites, and the push that
+tips a fold whose model Doppler is several Hz off into slips. A mitigation until the coupling is fixed at its source.
+
 The commanded increment must cover our step. The advance over (prev -> hop) needs the Doppler
 the replica ran at from prev, so only instances that were present at prev can vouch for it;
 if fewer than min_inst can, the arc ends: an increment we cannot account for is a break, not
@@ -131,6 +139,8 @@ import cmath
 import math
 import struct
 from fractions import Fraction
+
+from gnss_broker import irigcode
 
 from gnss_broker.telem import (
     _HDR_BYTES,
@@ -687,6 +697,8 @@ class FleetAdr(object):
         full_cycle=False,
         rate_aid=False,
         skip_ms=None,
+        irig=None,
+        carrier_hz=0.0,
     ):
         """hps: the hop rate (exact). grid_s: None keeps GRID_HOPS, CHORD's; else the grid is the
         whole number of records nearest grid_s seconds, recomputed when the frames' record
@@ -703,6 +715,9 @@ class FleetAdr(object):
         ):
             raise ValueError("skip_ms is (start, end, period) in ms with 0 <= start < end <= period")
         self.t0 = None  # UTC of the F-engine's frame 0 (s), set_t0
+        # the time-code correction (module note): an irigcode.IrigModel and the chain's carrier (Hz)
+        self.irig = irig
+        self.fc = float(carrier_hz)
         self._t0_ms = 0.0
         self.log = log
         self.sats = {}
@@ -729,6 +744,14 @@ class FleetAdr(object):
         if t0 and t0 != self.t0 and self.skip is not None:
             self._t0_ms = (t0 % (self.skip[2] * 1e-3)) * 1e3
         self.t0 = t0 or None
+
+    def _irig_rot(self, hop):
+        """the phasor that takes the time code's excursion out of the record starting at `hop` (1 when off)"""
+        if self.irig is None or self.t0 is None or not self.fc:
+            return None
+        t = self.t0 + float(Fraction(hop) / self.hps)
+        dur = float(Fraction(self.hpr) / self.hps)
+        return cmath.exp(-2j * math.pi * self.irig.excursion(t, dur, self.fc))
 
     def _clean(self, hop):
         """False for a record [hop, hop + hpr) that overlaps the skip window."""
@@ -801,6 +824,14 @@ class FleetAdr(object):
                         by_hop[hops[r]].setdefault(prn, {})[inst] = v
             for hop in sorted(by_hop):
                 clean = self._clean(hop)
+                rot = self._irig_rot(hop)
+                if rot is not None:
+                    rs = rot if self.full_cycle else rot * rot
+                    for prn, per_inst in by_hop[hop].items():
+                        by_hop[hop][prn] = {
+                            i: (v[0], v[1], v[2] * rs) + tuple(v[3:6]) + (v[6] * rot,) + tuple(v[7:])
+                            for i, v in per_inst.items()
+                        }
                 # Telemetry for this hop arrived without a record of the satellite carrying
                 # prompt energy: its rows had none, or GnssTelemPack shipped no row for it (a
                 # PRN not despread at the window's first record). The break line counts these
@@ -1041,7 +1072,23 @@ def stage_fleet_adr(ctx):
             rate_aid=bool(getattr(ctx.args, "fadr_rate_aid", 0)),
             skip_ms=[float(x) for x in str(getattr(ctx.args, "fadr_skip_ms", "") or "").split(",") if x]
             or None,
+            irig=irigcode.from_spec(getattr(ctx.args, "fadr_irig", "") or ""),
+            carrier_hz=float(ctx.args.carrier_hz),
         )
+        if fa.irig is not None:
+            _log(
+                "FADR IRIG %s: each record's time-code excursion (delay %.1f ps, response %.2f ms + %.2f ms "
+                "low-pass, generator date shifted %d days) is taken out at %.3f MHz (%.3f cycle while high)"
+                % (
+                    ctx.chain_id,
+                    fa.irig.delay_s * 1e12,
+                    fa.irig.d * 1e3,
+                    fa.irig.tau * 1e3,
+                    fa.irig.shift,
+                    fa.fc / 1e6,
+                    fa.fc * fa.irig.delay_s,
+                )
+            )
     _t0 = getattr(ctx, "utc0_sample0", 0.0)
     if fa.skip is not None and _t0 and _t0 != fa.t0 and fa.log is not None:
         fa.log(
