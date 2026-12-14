@@ -150,9 +150,10 @@ that composite by the tail's excursion: up to 0.27 cycle wrong where a short tai
 which slips half cycles on the 10-ms-code chains (B1C, L1C), where head and tail are comparable
 (12-14 capture: 28 / 21 slips in 300 s as deployed, 0 / 0 rescaled). With head_scale the decoder
 divides the head by sqrt(hf); a record driven past HEAD_DRIVE_MAX, or one whose frame lost the
-record the scale was latched on, is passed on unsplit (hf 1, S as exported), and a hop with any
-unsplit instance is corrected by one rotation for the record. Remove it once the nodes pack the
-head on the prompt's scale.
+record the scale was latched on, is passed on unsplit (hf 1, S as exported) and that instance is
+corrected by one rotation for the record (its S, the composite, is then off in amplitude only);
+the split instances keep the per-segment rotation. Remove it once the nodes pack the head on the
+prompt's scale.
 
 The commanded increment must cover our step. The advance over (prev -> hop) needs the Doppler
 the replica ran at from prev, so only instances that were present at prev can vouch for it;
@@ -673,8 +674,10 @@ def records_of_frame(f, want, full_cycle=False, head_scale=False, counts=None):
 
     head_scale: the sender exports the path-B head (module note): H is divided by sqrt(hf) before
     T and S are formed, and a record whose head lane was driven past HEAD_DRIVE_MAX, or whose
-    frame lost an earlier record slot (the scale may have been latched there), is passed on
-    unsplit: hf 1, H = A, S as exported. counts, a dict, gets 'scaled' and 'unsplit' added up.
+    frame lost an earlier record slot or skipped an earlier record of the PRN (the scale may have
+    been latched there), is passed on unsplit: hf 1, H = A, S as exported. A frame whose first
+    record has no boundary (hf 1) latched the full record's scale, so every later head in it is
+    driven below 1 and rescaled. counts, a dict, gets 'scaled' and 'unsplit' added up.
     """
     idx = f._index()
     row_bytes = f.row_total * 4
@@ -698,12 +701,16 @@ def records_of_frame(f, want, full_cycle=False, head_scale=False, counts=None):
                 buf, base_r + off
             )
             if e <= 0.0:
+                if head_scale and prn not in first:
+                    first[prn] = None  # it may still have run, and the pack latched there
                 continue
             # A non-finite input would make the arc's phase NaN, and one NaN arc fails the
             # publish of every satellite on the chain; this sender has no record here instead.
             # x - x is 0.0 only for a finite x.
             x = dop + p_re + p_im + e + h_re + h_im + trim
             if x - x != 0.0:
+                if head_scale and prn not in first:
+                    first[prn] = None
                 continue
             # The projection slots only ride along to the published row.
             x = cost + k + src
@@ -903,9 +910,7 @@ class FleetAdr(object):
         for prn, per_inst in recs.items():
             hfs = sorted(v[10] for v in per_inst.values())
             hf = hfs[len(hfs) // 2]
-            # one rotation for the record when any instance has no split to trust (an unsplit
-            # path-B record, an unsegmented tracker): the segments are rotated alike or not at all
-            if self.full_cycle or not 1e-6 < hfs[0] or not hfs[-1] < 1.0 - 1e-6:
+            if self.full_cycle or not 1e-6 < hf < 1.0 - 1e-6:
                 rH = rT = r_all
             else:
                 u = t + hf * dur
@@ -914,7 +919,9 @@ class FleetAdr(object):
             q = {}
             for i, v in per_inst.items():
                 A, H = v[6], v[9]
-                if rH is rT:
+                # an instance with no split to trust (an unsplit path-B record, an unsegmented
+                # tracker) is rotated as one record, whatever the others' split
+                if rH is rT or not 1e-6 < v[10] < 1.0 - 1e-6:
                     A2, H2 = A * r_all, H * r_all
                 else:
                     H2 = H * rH
