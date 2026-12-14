@@ -1481,6 +1481,19 @@ def n2_project_on_gpu(out, gpu, stage, corr, n_live, proj_mean):
     )
 
 
+def lane_chain_keys(keys, args, chain):
+    """keys as given, or with the chain's lanes kept out of the projection when --lane-chain-off names
+    it: the assembler publishes no lane direction (elem_dir_publish off, its hold and response keys
+    dropped) and transfers none (lane_transfer_*). The chain still tracks; only the N2 projection
+    loses its lanes, on this node."""
+    if chain not in (getattr(args, "lane_chain_off", None) or []):
+        return keys
+    out = {k: v for k, v in keys.items() if not k.startswith(("elem_dir_", "lane_transfer"))}
+    if "elem_dir_publish" in keys:
+        out["elem_dir_publish"] = "off"
+    return out
+
+
 def lane_transfer_keys(cfg, node, gpu, chain, freq_ids, args):
     """--lane-transfer CHAIN:LO-HI (MHz, repeatable): the chain CHAIN (its broker key, gal_e6,
     gps_l2c, ...) also publishes its lane directions on this GPU's channels centred in [LO, HI]
@@ -2432,10 +2445,10 @@ def build_n2dual_branch(cfg, node, gpu, chan_idx, freq_ids, args, spds, chain=No
                 n_live,
                 bad_input_set(cfg, args),
             ),
-            **elem_proj_keys(args),
-            **elem_dir_response_keys(args, row.key),
+            **lane_chain_keys(elem_proj_keys(args), args, V["chain"]),
+            **lane_chain_keys(elem_dir_response_keys(args, row.key), args, V["chain"]),
             "elem_proj_sys": row.proj_sys,
-            **lane_transfer_keys(cfg, node, gpu, V["chain"], freq_ids, args),
+            **lane_chain_keys(lane_transfer_keys(cfg, node, gpu, V["chain"], freq_ids, args), args, V["chain"]),
             # --lane-inst-phase: the transfers are carried by GnssN2Project's table instead.
             **({"lane_transfer_inst_apply": False} if args.lane_inst_phase else {}),
             **cube_assembler_keys(args, cfg, gpu, pre),
@@ -5646,6 +5659,20 @@ def main():
         "--lane-inst-phase",
     )
     ap.add_argument(
+        "--n2-project-lane-model-off",
+        action="store_true",
+        help="this node's GnssN2Project takes none of the relay's model sources even under "
+        "--n2-project-lane-model (a node's own flags only add to common's): with --lane-chain-off "
+        "gw_1202, the node projects no GuoWang at all, for a with/without comparison (KV 12-14)",
+    )
+    ap.add_argument(
+        "--lane-chain-off",
+        action="append",
+        help="CHAIN (broker key, repeatable): the chain keeps tracking on this node but its lanes "
+        "stay out of the N2 projection: its assembler publishes no lane direction and transfers "
+        "none (lane_chain_keys). Default none",
+    )
+    ap.add_argument(
         "--n2-project-lane-model-measure-every",
         type=int,
         default=0,
@@ -6862,7 +6889,7 @@ def main():
                             "with set_lanes)"
                         )
                     _stage["lane_protect"] = True
-                if args.n2_project_lane_model:
+                if args.n2_project_lane_model and not args.n2_project_lane_model_off:
                     if not (args.fleet_lanes and args.lane_inst_phase):
                         raise SystemExit(
                             "--n2-project-lane-model needs --fleet-lanes and --lane-inst-phase "
@@ -6870,7 +6897,7 @@ def main():
                             "instrumental phase table)"
                         )
                     _stage["lane_model"] = True
-                if args.n2_project_lane_model_measure_every:
+                if args.n2_project_lane_model_measure_every and not args.n2_project_lane_model_off:
                     if args.n2_project_lane_model_measure_every < 0 or not (
                         args.n2_project_lane_model and args.n2_project_lane_inchannel
                     ):

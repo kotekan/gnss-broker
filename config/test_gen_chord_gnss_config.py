@@ -2858,6 +2858,38 @@ def test_chain_names_and_lane_transfer():
         )
 
 
+def test_lane_chain_off():
+    """--lane-chain-off CHAIN keeps the chain's lanes out of the projection on this node: its
+    assembler publishes none (elem_dir_publish off, its hold and response keys gone) and
+    transfers none, while the other chains keep theirs; a chain not named is untouched."""
+    keys = {"elem_dir_publish": "all", "elem_dir_hold_s": 1500.0, "elem_proj_mode": "live",
+            "lane_transfer_freq_ids": [1, 2], "lane_transfer_prns": [14]}
+    off = g.lane_chain_keys(keys, argparse.Namespace(lane_chain_off=["gw_1202"]), "gw_1202")
+    check(
+        off == {"elem_dir_publish": "off", "elem_proj_mode": "live"},
+        "lane_chain_keys: gw_1202 off -> publish off, no transfers, other keys kept (%s)" % off,
+    )
+    same = g.lane_chain_keys(keys, argparse.Namespace(lane_chain_off=["gw_1202"]), "gps_l5")
+    check(same == keys, "lane_chain_keys: an unnamed chain is untouched")
+    none = g.lane_chain_keys(keys, argparse.Namespace(), "gw_1202")
+    check(none == keys, "lane_chain_keys: without the flag nothing changes")
+    if kotekan_src.SRC is None:
+        print("  [SKIP] node config: no kotekan tree to render the base from")
+        return
+    exc, cfg = _lane_transfer_node("gps_l5:1160.0-1166.2", flags=["--lane-chain-off", "gps_l5"])
+    check(exc is None, "the node config generates (%s)" % exc)
+    if exc is not None:
+        return
+    for g_ in (0, 1):
+        gps = cfg["gnss%d_gps_l5_n2assemble" % g_]
+        sbas = cfg["gnss%d_sbas_l5_n2assemble" % g_]
+        check(
+            gps.get("elem_dir_publish") == "off" and "lane_transfer_freq_ids" not in gps,
+            "gpu%d: gps_l5 off publishes and transfers no lane" % g_,
+        )
+        check(sbas.get("elem_dir_publish", "all") == "all", "gpu%d: sbas_l5 still publishes" % g_)
+
+
 def test_lane_inst_phase():
     """--lane-inst-phase: GnssN2Project carries the transfers by the instrumental phase table
     and every assembler leaves its delays off its transfers; without it neither key is set, and
