@@ -222,6 +222,13 @@ common:
   # DELAY_PS,RESP_DELAY_MS,TAU_MS,DATE_SHIFT_DAYS (the generator's date is 1024 weeks behind).
   # Needs time0-endpoint (above).
     fadr-irig: "170,0.2,0.2,7168"
+  # The record head on CHORD's N^2 path is exported x sqrt(hf), and clipped where the pack's latched
+  # scale overdrives it (fleetadr module note), so the time-code correction's head/tail split was
+  # wrong: half-cycle slips on bds_b1c / gps_l1c from 12-13 18:35Z (12-14 capture replay: 28 / 21 in
+  # 300 s -> 0 / 0, gps_l1ca 14 -> 0). The broker rescales the head. REMOVE THIS LINE in the same
+  # cycle as the node fix (kotekan: the head lane packed on the prompt's scale), or the head is
+  # rescaled twice; a partial rollout lists the unfixed nodes: "path-b:cx19,cx27".
+    fadr-head-scale: path-b
 
 chains:
 
