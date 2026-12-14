@@ -1592,8 +1592,9 @@ class PathBHead(unittest.TestCase):
             else:
                 self.assertGreater(err, 0.01)
 
-    def test_a_hop_with_an_unsplit_instance_is_rotated_as_one(self):
-        """one instance unsplit (hf 1) and one split: both get the whole-record rotation, S2 = S r^2"""
+    def test_an_unsplit_instance_is_rotated_as_one_and_the_split_ones_per_segment(self):
+        """one instance unsplit (hf 1) among split ones: it gets the whole-record rotation, S2 = S r^2; the split
+        instances keep the per-segment rotation of the hop's median split"""
         from gnss_broker import irigcode
 
         model = irigcode.IrigModel()
@@ -1603,8 +1604,29 @@ class PathBHead(unittest.TestCase):
         A = 0.6 + 0.8j
         H = 0.3 * A
         T = A - H
-        recs = {1: {0: (0.0, 0.0, A * A, -1.0, 0, 0, A, 0.0, 0.0, A, 1.0), 1: (0.0, 0.0, H * H + T * T, -1.0, 0, 0, A, 0.0, 0.0, H, 0.3)}}
+        split = (0.0, 0.0, H * H + T * T, -1.0, 0, 0, A, 0.0, 0.0, H, 0.3)
+        recs = {1: {0: (0.0, 0.0, A * A, -1.0, 0, 0, A, 0.0, 0.0, A, 1.0), 1: split, 2: split}}
         out, exc = fl._irig_correct(hop, recs)
         r = cmath.exp(-2j * math.pi * exc["model"])
         self.assertLess(abs(out[1][0][2] - A * A * r * r), 1e-12)
-        self.assertLess(abs(out[1][1][2] - (H * H + T * T) * r * r), 1e-12)
+        base, t = fl._rec_time(hop)
+        dur = HPR / float(fa.HPS)
+        rH = model.phasor(t, t + 0.3 * dur, FC, base).conjugate()
+        rT = model.phasor(t + 0.3 * dur, t + dur, FC, base).conjugate()
+        want = (H * rH) ** 2 + (T * rT) ** 2
+        for i in (1, 2):
+            self.assertLess(abs(out[1][i][2] - want), 1e-12, i)
+
+    def test_a_record_skipped_before_the_first_decoded_one_leaves_the_frame_unsplit(self):
+        """record 0 of PRN 1 has no prompt energy in the telemetry but may have run on the node, where the pack
+        latched its scale: the frame's later records are passed on unsplit"""
+        from gnss_broker import telem
+
+        f, _ = self._frame([0.30, 0.33, 0.36, 0.39])
+        off = telem._HDR_BYTES + telem.REC_P_ENERGY * 4  # record 0, PRN row 0
+        buf = bytearray(f._buf)
+        buf[off:off + 4] = bytes(4)
+        f2 = telem.TelemFrame(telem._HDR.unpack_from(bytes(buf), 0), bytes(buf), 0.0)
+        got = fa.records_of_frame(f2, {1}, head_scale=True)[1]
+        self.assertEqual(sorted(got), [1, 2, 3])
+        self.assertTrue(all(v[10] == 1.0 and v[9] == v[6] for v in got.values()))
