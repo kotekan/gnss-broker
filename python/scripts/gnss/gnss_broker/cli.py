@@ -1928,6 +1928,15 @@ def build_parser(description):
         "the fold. A mitigation until the coupling is fixed at the source. Default off.",
     )
     ap.add_argument(
+        "--fadr-head-scale",
+        default="",
+        help="fleet ADR: the senders export the record head as CHORD's N^2 path does today (the head "
+        "x sqrt(hf), and clipped where the pack's latched scale overdrives it): 'path-b' for every sender, "
+        "'path-b:NODE[,NODE...]' for those nodes'. The head is rescaled before the time-code correction's "
+        "segments are formed; a clipped record is corrected as one (fleetadr module note). Remove it once "
+        "the nodes pack the head on the prompt's scale. Default off.",
+    )
+    ap.add_argument(
         "--fadr-skip-ms",
         default="",
         help="fleet ADR: START,END,PERIOD in ms of absolute time (needs --time0-endpoint). Records "

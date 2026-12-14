@@ -1467,3 +1467,144 @@ class TimeCodePrecision(unittest.TestCase):
         n = f.fold_windows(FakeClient(frames), "gps_l5", {1}, now=1000.0)
         self.assertEqual(n, 12)
         self.assertEqual(f.sats[1].arc, 1)
+
+
+class PathBHead(unittest.TestCase):
+    """CHORD's N^2 path exports the record head x sqrt(hf), clipped where the pack's latched scale overdrives it
+    (fleetadr module note). head_scale rescales it before the segments are formed; a clipped record, or one whose
+    frame lost the record the scale was latched on, is passed on unsplit and corrected as one."""
+
+    T0 = 1797022951.0 + 3.89e-6
+
+    @staticmethod
+    def _frame(hfs, a=0.8 + 0.6j, flip=-1.0, export="path-b", present=None, inst="cx19.0", win=100):
+        """one frame of PRN 1 records: true head hf x a, tail (1 - hf) x a x flip (an overlay that changes sign at
+        the boundary), the head exported as path B does (x sqrt(hf)) or exactly ('true'). Returns the frame and
+        {r: (true H, true T)}."""
+        import sys
+        import os
+
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        import test_telem
+        from gnss_broker import telem
+
+        rows, truth = {}, {}
+        for r, hf in enumerate(hfs):
+            Ht, Tt = hf * a, (1.0 - hf) * a * flip
+            A = Ht + Tt
+            He = Ht * (math.sqrt(hf) if export == "path-b" else 1.0)
+            rows[(r, 0, telem.REC_P_ENERGY)] = 1.0
+            rows[(r, 0, telem.REC_P_RE)] = A.real
+            rows[(r, 0, telem.REC_P_IM)] = A.imag
+            rows[(r, 0, telem.REC_PH_RE)] = He.real
+            rows[(r, 0, telem.REC_PH_IM)] = He.imag
+            rows[(r, 0, telem.REC_PH_ENERGY)] = hf
+            truth[r] = (Ht, Tt)
+        raw = test_telem._make_frame(n_rec=len(hfs), n_prn=1, present=present, rows=rows, inst=inst, win=win)
+        return telem.TelemFrame(telem._HDR.unpack_from(raw, 0), raw, 0.0), truth
+
+    def test_the_head_is_rescaled_and_s_is_the_two_segment_sum(self):
+        f, truth = self._frame([0.30, 0.33, 0.36, 0.39])  # drives up to sqrt(0.39 / 0.30) = 1.14
+        counts = {}
+        got = fa.records_of_frame(f, {1}, head_scale=True, counts=counts)[1]
+        for r, (Ht, Tt) in truth.items():
+            v = got[r]
+            self.assertLess(abs(v[9] - Ht), 1e-6, r)
+            self.assertLess(abs(v[2] - (Ht * Ht + Tt * Tt)), 1e-6, r)
+            self.assertAlmostEqual(v[10], [0.30, 0.33, 0.36, 0.39][r], places=6)
+        self.assertEqual(counts, {"scaled": 4})
+        # without head_scale the same frame decodes to the composite: S is not the segments' sum
+        raw = fa.records_of_frame(f, {1})[1]
+        Ht, Tt = truth[0]
+        self.assertGreater(abs(raw[0][2] - (Ht * Ht + Tt * Tt)), 0.05)
+
+    def test_a_head_the_pack_overdrove_is_passed_on_unsplit(self):
+        """record 0 latched the scale at hf 0.10; record 1's head is driven sqrt(0.9 / 0.1) = 3x and clipped"""
+        f, truth = self._frame([0.10, 0.90, 0.11, 0.12])
+        counts = {}
+        got = fa.records_of_frame(f, {1}, head_scale=True, counts=counts)[1]
+        plain = fa.records_of_frame(f, {1})[1]
+        v = got[1]
+        self.assertEqual(v[10], 1.0)
+        self.assertEqual(v[9], v[6])  # H = A
+        self.assertEqual(v[2], plain[1][2])  # S as exported
+        for r in (0, 2, 3):
+            self.assertLess(abs(got[r][9] - truth[r][0]), 1e-6, r)
+        self.assertEqual(counts, {"scaled": 3, "unsplit": 1})
+
+    def test_a_frame_that_lost_the_latch_record_is_passed_on_unsplit(self):
+        f, _ = self._frame([0.30, 0.33, 0.36, 0.39], present=0b1110)
+        got = fa.records_of_frame(f, {1}, head_scale=True)[1]
+        self.assertEqual(sorted(got), [1, 2, 3])
+        self.assertTrue(all(v[10] == 1.0 and v[9] == v[6] for v in got.values()))
+
+    def test_the_option_names_every_sender_or_some_nodes(self):
+        self.assertIsNone(fa.FleetAdr(hpr=HPR).head_scale)
+        self.assertIs(fa.FleetAdr(hpr=HPR, head_scale="path-b").head_scale, True)
+        self.assertEqual(fa.FleetAdr(hpr=HPR, head_scale="path-b:cx19, cx27").head_scale, frozenset({"cx19", "cx27"}))
+        with self.assertRaises(ValueError):
+            fa.FleetAdr(hpr=HPR, head_scale="sqrt")
+        # through the fold: only cx19's records are rescaled
+        frames = {}
+        for w in range(100, 103):
+            for inst in ("cx19.0", "cx20.0"):
+                frames.setdefault(w, {})[inst] = self._frame([0.30, 0.33, 0.36, 0.39], inst=inst, win=w)[0]
+        fl = fa.FleetAdr(hpr=HPR, head_scale="path-b:cx19")
+        fl.fold_windows(FakeClient(frames), "gps_l5", {1}, now=1000.0)
+        self.assertEqual(fl.head_counts, {"scaled": 3 * 4})
+
+    def test_the_corrected_phase_is_clean_only_with_the_head_rescaled(self):
+        """the per-segment test's record (head 30% in a marker, the overlay flipping at the boundary), exported as
+        path B does: rescaled, the correction reads the clean phase; as exported it does not."""
+        from gnss_broker import irigcode
+
+        model = irigcode.IrigModel()
+        hps = float(fa.HPS)
+        dur = HPR / hps
+        fl = fa.FleetAdr(hpr=HPR, irig=model, carrier_hz=FC, head_scale="path-b")
+        fl.set_t0(self.T0)
+        hf = 0.3
+
+        def split(h):
+            base, t = fl._rec_time(h)
+            return abs(cmath.phase(model.phasor(t, t + hf * dur, FC, base) / model.phasor(t + hf * dur, t + dur, FC, base)))
+
+        hop = max((HOP0 + k * HPR for k in range(200)), key=split)
+        base, t = fl._rec_time(hop)
+        pH = model.phasor(t, t + hf * dur, FC, base)
+        pT = model.phasor(t + hf * dur, t + dur, FC, base)
+        Ht, Tt = 0.3 * cmath.exp(0.7j), -0.7 * cmath.exp(0.7j)
+        H, T = Ht * pH, Tt * pT  # as received
+        A = H + T
+        clean = Ht * Ht + Tt * Tt
+        for scale, want_clean in ((True, True), (False, False)):
+            He = H * math.sqrt(hf)  # as path B exports it
+            if scale:
+                Hd = He / math.sqrt(hf)  # what records_of_frame makes of it
+            else:
+                Hd = He
+            Td = A - Hd
+            rec = {0: (0.0, 0.0, Hd * Hd + Td * Td, -1.0, 0, 0, A, 0.0, 0.0, Hd, hf)}
+            out, _ = fl._irig_correct(hop, {1: rec})
+            err = abs(cmath.phase(out[1][0][2] / clean)) / (4 * math.pi)
+            if want_clean:
+                self.assertLess(err, 1e-9)
+            else:
+                self.assertGreater(err, 0.01)
+
+    def test_a_hop_with_an_unsplit_instance_is_rotated_as_one(self):
+        """one instance unsplit (hf 1) and one split: both get the whole-record rotation, S2 = S r^2"""
+        from gnss_broker import irigcode
+
+        model = irigcode.IrigModel()
+        fl = fa.FleetAdr(hpr=HPR, irig=model, carrier_hz=FC)
+        fl.set_t0(self.T0)
+        hop = HOP0 + 37 * HPR
+        A = 0.6 + 0.8j
+        H = 0.3 * A
+        T = A - H
+        recs = {1: {0: (0.0, 0.0, A * A, -1.0, 0, 0, A, 0.0, 0.0, A, 1.0), 1: (0.0, 0.0, H * H + T * T, -1.0, 0, 0, A, 0.0, 0.0, H, 0.3)}}
+        out, exc = fl._irig_correct(hop, recs)
+        r = cmath.exp(-2j * math.pi * exc["model"])
+        self.assertLess(abs(out[1][0][2] - A * A * r * r), 1e-12)
+        self.assertLess(abs(out[1][1][2] - (H * H + T * T) * r * r), 1e-12)

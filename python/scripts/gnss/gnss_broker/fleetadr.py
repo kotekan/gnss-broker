@@ -138,6 +138,22 @@ force is applied per segment, so on straddling squared records the alternatives 
 relative switch at GUARD_GAIN that does not matter. A change at the site shows in the rows for ~GUARD_MIN minutes before
 the switch (an IRIG on/off test: ~3 min each way).
 
+The head on CHORD's N^2 path (FleetAdr head_scale, --fadr-head-scale path-b). There the record
+assembler (gnssEplAssemble) divides every replica lane by the full-record scale, but the pack
+(cudaGnssChordDespread's launch_pack44) scaled the head lane over its own m_head hops, so the
+exported head is the true head x sqrt(hf). The pack also latches each slot's scale on the frame's
+first running record and keeps it for the frame while taking each record's own m_head, so a record
+whose head is longer than that first one's drives the head lane by sqrt(hf / hf_first) and clips
+it once the drive passes ~1 (the 4-bit lanes hold 3 sigma). Unrescaled, T = A - H is the tail plus
+part of the head, so S = H^2 + T^2 is not the two-segment sum, and the time-code correction turns
+that composite by the tail's excursion: up to 0.27 cycle wrong where a short tail sits in a pulse,
+which slips half cycles on the 10-ms-code chains (B1C, L1C), where head and tail are comparable
+(12-14 capture: 28 / 21 slips in 300 s as deployed, 0 / 0 rescaled). With head_scale the decoder
+divides the head by sqrt(hf); a record driven past HEAD_DRIVE_MAX, or one whose frame lost the
+record the scale was latched on, is passed on unsplit (hf 1, S as exported), and a hop with any
+unsplit instance is corrected by one rotation for the record. Remove it once the nodes pack the
+head on the prompt's scale.
+
 The commanded increment must cover our step. The advance over (prev -> hop) needs the Doppler
 the replica ran at from prev, so only instances that were present at prev can vouch for it;
 if fewer than min_inst can, the arc ends: an increment we cannot account for is a break, not
@@ -196,6 +212,9 @@ GUARD_S = 60.0
 GUARD_MIN = 3
 GUARD_GAIN = 0.9
 GUARD_MIN_N = 1000
+# The path-B head (module note): a record whose head lane the pack drove past this, sqrt(hf / hf of the
+# frame's first running record), clipped and is passed on unsplit. 12-14 replay: 1.2 and 2.0 alike.
+HEAD_DRIVE_MAX = 1.2
 FOUR_PI = 4.0 * math.pi
 TWO_PI = 2.0 * math.pi
 # The record slots the fold reads and a struct that unpacks just those from a row, skipping the
@@ -639,7 +658,7 @@ def fold_record(
     return ok
 
 
-def records_of_frame(f, want, full_cycle=False):
+def records_of_frame(f, want, full_cycle=False, head_scale=False, counts=None):
     """{prn: {r: (dop_hz, trim_inc, S_i, proj_cost, proj_k, proj_src, A, ang0, phi0, H, hf)}} for one
     sender's frame, decoded in one pass. Slots 3-5 are the projection slots (gnssRecord.hpp),
     carried for the published row only; the fold reads the first three; slots 6-8 are the
@@ -651,6 +670,11 @@ def records_of_frame(f, want, full_cycle=False):
     S_i = H^2 + T^2 with H the head amplitude and T = A - H, as exported (no phi0 rotation; see
     the module note); with full_cycle, S_i = A. A record with no prompt energy (P_energy <= 0) or
     with a non-finite fold input is left out; non-finite projection slots are published as zeros.
+
+    head_scale: the sender exports the path-B head (module note): H is divided by sqrt(hf) before
+    T and S are formed, and a record whose head lane was driven past HEAD_DRIVE_MAX, or whose
+    frame lost an earlier record slot (the scale may have been latched there), is passed on
+    unsplit: hf 1, H = A, S as exported. counts, a dict, gets 'scaled' and 'unsplit' added up.
     """
     idx = f._index()
     row_bytes = f.row_total * 4
@@ -660,8 +684,13 @@ def records_of_frame(f, want, full_cycle=False):
     buf = f._buf
     unpack = _ROW.unpack_from
     out = {}
+    # head_scale: per PRN, the head share of the frame's first running record (the pack latched the
+    # head lane's scale there), or None once a record slot before it did not arrive
+    first = {}
+    lost = False
     for r in range(f.n_rec):
         if not f.has_record(r):
+            lost = True
             continue
         base_r = _HDR_BYTES + r * f.n_prn * row_bytes
         for prn, off in rows:
@@ -688,11 +717,29 @@ def records_of_frame(f, want, full_cycle=False):
             if H == 0:
                 H = A  # an unsegmented tracker: head == A, tail 0
                 hf = 1.0
-            if full_cycle:
-                S = A
-            else:
-                T = A - H
-                S = H * H + T * T
+            S = None
+            if head_scale:
+                if prn not in first:
+                    first[prn] = None if lost else hf
+                h0 = first[prn]
+                if hf < 1.0:
+                    if h0 is None or hf > h0 * HEAD_DRIVE_MAX * HEAD_DRIVE_MAX:
+                        # the head lane clipped, or its scale is unknown: unsplit, S as exported
+                        T = A - H
+                        S = A if full_cycle else H * H + T * T
+                        H, hf = A, 1.0
+                        if counts is not None:
+                            counts["unsplit"] = counts.get("unsplit", 0) + 1
+                    else:
+                        H = H / math.sqrt(hf)
+                        if counts is not None:
+                            counts["scaled"] = counts.get("scaled", 0) + 1
+            if S is None:
+                if full_cycle:
+                    S = A
+                else:
+                    T = A - H
+                    S = H * H + T * T
             out.setdefault(prn, {})[r] = (
                 dop,
                 trim,
@@ -726,6 +773,7 @@ class FleetAdr(object):
         skip_ms=None,
         irig=None,
         carrier_hz=0.0,
+        head_scale="",
     ):
         """hps: the hop rate (exact). grid_s: None keeps GRID_HOPS, CHORD's; else the grid is the
         whole number of records nearest grid_s seconds, recomputed when the frames' record
@@ -733,7 +781,9 @@ class FleetAdr(object):
         live sender (fold_windows). full_cycle: fold the plain prompt (module note), only for a
         chain whose replica carries every sign change the signal makes. rate_aid: the rate-aided
         unwrap. skip_ms: (start, end, period) in ms of absolute time, the window whose records are
-        not published from (module note); it needs set_t0."""
+        not published from (module note); it needs set_t0. head_scale: "" (off), "path-b" (every
+        sender) or "path-b:cx19,cx27" (those nodes' senders): the senders export the path-B head
+        (module note, records_of_frame)."""
         self.full_cycle = bool(full_cycle)
         self.rate_aid = bool(rate_aid)
         self.skip = tuple(float(x) for x in skip_ms) if skip_ms else None
@@ -742,6 +792,17 @@ class FleetAdr(object):
         ):
             raise ValueError("skip_ms is (start, end, period) in ms with 0 <= start < end <= period")
         self.t0 = None  # UTC of the F-engine's frame 0 (s), set_t0
+        # the path-B head (module note): None (off), True (every sender) or the node names it applies to
+        hs = str(head_scale or "").strip()
+        if not hs:
+            self.head_scale = None
+        elif hs == "path-b":
+            self.head_scale = True
+        elif hs.startswith("path-b:") and hs[7:].strip():
+            self.head_scale = frozenset(x.strip() for x in hs[7:].split(",") if x.strip())
+        else:
+            raise ValueError('head_scale is "", "path-b" or "path-b:NODE[,NODE...]"')
+        self.head_counts = {}  # 'scaled' / 'unsplit' records since the last summary line
         # the time-code correction (module note): an irigcode.IrigModel and the chain's carrier (Hz)
         self.irig = irig
         self.fc = float(carrier_hz)
@@ -842,7 +903,9 @@ class FleetAdr(object):
         for prn, per_inst in recs.items():
             hfs = sorted(v[10] for v in per_inst.values())
             hf = hfs[len(hfs) // 2]
-            if self.full_cycle or not 1e-6 < hf < 1.0 - 1e-6:
+            # one rotation for the record when any instance has no split to trust (an unsplit
+            # path-B record, an unsegmented tracker): the segments are rotated alike or not at all
+            if self.full_cycle or not 1e-6 < hfs[0] or not hfs[-1] < 1.0 - 1e-6:
                 rH = rT = r_all
             else:
                 u = t + hf * dur
@@ -923,7 +986,12 @@ class FleetAdr(object):
                     "(n %d)" % (chain, act, line, n)
                 )
             if not switched and g["periods"] % 10 == 0 and self.log is not None:
-                self.log("FADR IRIG %s: in force '%s'; scatter %s (n %d)" % (chain, act, line, n))
+                head = ""
+                if self.head_scale is not None:
+                    hc = self.head_counts
+                    head = "; path-b head: %d records rescaled, %d unsplit" % (hc.get("scaled", 0), hc.get("unsplit", 0))
+                    self.head_counts = {}
+                self.log("FADR IRIG %s: in force '%s'; scatter %s (n %d)%s" % (chain, act, line, n, head))
             g["periods"] += 1
         g["ss"], g["n"], g["t0"] = {}, 0, now
 
@@ -993,7 +1061,12 @@ class FleetAdr(object):
                     if f.has_record(r):
                         hops[r] = f.hop(r)
                         by_hop.setdefault(hops[r], {})
-                for prn, recs in records_of_frame(f, want, self.full_cycle).items():
+                hs = self.head_scale is True or (
+                    self.head_scale is not None and inst.split(".", 1)[0] in self.head_scale
+                )
+                for prn, recs in records_of_frame(
+                    f, want, self.full_cycle, head_scale=hs, counts=self.head_counts
+                ).items():
                     for r, v in recs.items():
                         by_hop[hops[r]].setdefault(prn, {})[inst] = v
             for hop in sorted(by_hop):
@@ -1247,7 +1320,18 @@ def stage_fleet_adr(ctx):
             or None,
             irig=irigcode.from_spec(getattr(ctx.args, "fadr_irig", "") or ""),
             carrier_hz=float(ctx.args.carrier_hz),
+            head_scale=getattr(ctx.args, "fadr_head_scale", "") or "",
         )
+        if fa.head_scale is not None:
+            _log(
+                "FADR HEAD %s: the exported head is read as path-B's (x sqrt(hf), clipped past a drive of %.1f) "
+                "on %s; rescaled before the segments are formed, clipped records unsplit"
+                % (
+                    ctx.chain_id,
+                    HEAD_DRIVE_MAX,
+                    "every sender" if fa.head_scale is True else "the senders of " + ",".join(sorted(fa.head_scale)),
+                )
+            )
         if fa.irig is not None:
             _log(
                 "FADR IRIG %s: each record's time-code excursion (delay %.1f ps, response %.2f ms + %.2f ms "
