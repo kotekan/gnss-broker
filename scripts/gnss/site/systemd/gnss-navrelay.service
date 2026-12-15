@@ -2,13 +2,16 @@
 Description=CHORD GNSS nav-symbol relay (the gx10's data symbols to the chains that wipe them)
 Documentation=file:///home/kvand/gnss/gnss-broker/scripts/gnss/site/nav_symbol_relay.py
 # This host only: the user copies sit in the NFS-shared home (see gnss-stack.target).
-ConditionHost=|gnss
-ConditionHost=|gnss.site.chord-observatory.ca
+ConditionHost=|cx40
+ConditionHost=|cx40.*
 RequiresMountsFor=/home/kvand
 PartOf=gnss-stack.target
 
 [Service]
 Type=simple
+# Its CPUAffinity (48-51, node 1) and listen address (127.0.0.1:12080, the site sender beside it)
+# are in the installed drop-in gnss-navrelay.service.d/cx40.conf. None here: CPUAffinity= lines
+# merge, so a set here would widen the drop-in's.
 # Through run_component.sh like every stack unit: argv and environment from one definition.
 ExecStart=/home/kvand/gnss/gnss-broker/scripts/gnss/site/run_component.sh navrelay
 Restart=on-failure

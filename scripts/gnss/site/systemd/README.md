@@ -1,11 +1,15 @@
-# systemd units for the GNSS infrastructure on `gnss.site.chord-observatory.ca`
+# systemd units for the GNSS infrastructure on `cx40.site.chord-observatory.ca`
 
-**Installed on gnss as systemd user units** by `install_user_units.sh`, which copies the files
+The stack ran on the `gnss` VM until 12-15; it runs on cx40's NUMA node 1 (CPUs 16-19, 24-27,
+48-51, 56-59 for the processes, the isolated 20-23 and 52-55 for the kotekan stages pinned one
+to a cpu, GPU 1), beside the site standalone on node 0.
+
+**Installed on cx40 as systemd user units** by `install_user_units.sh`, which copies the files
 here into `~/.config/systemd/user` and reloads. The copies differ only in the checkout they
 name: the installer's own in place of `/home/kvand/gnss/kotekan`. Edit them here, never the
 installed copies.
 
-**They carry `ConditionHost=` (gnss only), and must.** The user copies live in the NFS-shared
+**They carry `ConditionHost=` (cx40 only), and must.** The user copies live in the NFS-shared
 home, so cf06, all eight cx nodes, recv1 and choco see them too. Without the condition, any login
 on any of those hosts starts the whole stack there, crash-looping until the session closes; on
 cf06, a backgrounded cube archiver holds its session open, so the strays loop for as long as the
@@ -23,7 +27,7 @@ sh install_user_units.sh
 systemctl --user restart gnss-<unit>.service   # to pick up a changed unit
 ```
 
-The service logs go to `/var/tmp/gnss-logs/` and are rotated by `../logrotate.conf` from the gnss
+The service logs go to `/var/tmp/gnss-logs/` and are rotated by `../logrotate.conf` from cx40's
 crontab.
 
 `gnss-obs@.service` is templated on the chain name; `gnss-stack.target` pulls in one instance
@@ -48,10 +52,10 @@ systemctl --user daemon-reload && systemctl --user enable --now gnss-cube.target
 Their logs stay where the launchers put them, `/tmp/gnss_cubearch.log` and
 `/tmp/gnss_cubecompact.log` on cf06.
 
-## The VM cube leg: `gnss-cubevm.target`
+## The cx40 cube leg: `gnss-cubevm.target`
 
-`gnss-cubevm-arch.service`, the archiver on the gnss VM, hangs off `gnss-cubevm.target`, which is
-enabled. `gnss-cubevm-compact.service` hangs off nothing: the staging loop runs on corrcal, the one
+`gnss-cubevm-arch.service`, the archiver on cx40 (the gnss VM before 12-15; the name stayed), hangs
+off `gnss-cubevm.target`, which is enabled. `gnss-cubevm-compact.service` hangs off nothing: the staging loop runs on corrcal, the one
 writer of the L0 tree.
 
 ## Beside them, not of them

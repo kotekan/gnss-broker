@@ -2,8 +2,8 @@
 Description=CHORD GNSS unified multi-chain broker
 Documentation=file:///home/kvand/gnss/kotekan/docs/CHORD_GNSS_RUNBOOK.md
 # This host only: the user copies sit in the NFS-shared home (see gnss-stack.target).
-ConditionHost=|gnss
-ConditionHost=|gnss.site.chord-observatory.ca
+ConditionHost=|cx40
+ConditionHost=|cx40.*
 # The code, the venv and the chain manifest are all on NFS. Starting before the mount is up
 # fails in a way that reads as a code fault, not a missing filesystem.
 RequiresMountsFor=/home/kvand
@@ -20,6 +20,9 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
+# cx40's node 1 without its isolated cpus (20-23,52-55: only threads kotekan pins itself run
+# there) and without 28-31,60-63 (lent to the site standalone, which has node 0).
+CPUAffinity=16-19 24-27 48-51 56-59
 # No Environment= here on purpose: the broker's free-threaded python (GNSS_PY) and one-thread
 # BLAS cap live beside its argv in stack_components.sh.
 
@@ -32,7 +35,7 @@ ExecStart=/home/kvand/gnss/kotekan/scripts/gnss/site/run_component.sh broker
 Restart=on-failure
 RestartSec=5
 # No swap on this box, so a leak must hit a cgroup limit and restart one unit rather than let
-# the kernel pick a victim. 8G of the VM's 64G is well above the broker's working size.
+# the kernel pick a victim. 8G is well above the broker's working size (~5G).
 MemoryAccounting=yes
 MemoryMax=8G
 LimitNOFILE=65536

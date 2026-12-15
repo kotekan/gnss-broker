@@ -8,8 +8,8 @@ Documentation=file:///home/kvand/gnss/gnss-broker/docs/CHORD_GNSS_RUNBOOK.md
 # unit, not just this target: a target whose condition fails is skipped, but the start jobs its
 # Wants= queued run anyway. Two triggering (|) forms so a short hostname also matches;
 # gethostname() returns the FQDN here.
-ConditionHost=|gnss
-ConditionHost=|gnss.site.chord-observatory.ca
+ConditionHost=|cx40
+ConditionHost=|cx40.*
 # Ordering within the target comes from the units' own After=; this only groups them so the
 # whole stack starts on boot (given user lingering) and stops together, so an unattended reboot
 # needs no operator.

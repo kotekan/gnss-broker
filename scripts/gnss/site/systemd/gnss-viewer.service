@@ -2,8 +2,8 @@
 Description=CHORD GNSS live fleet viewer (HTTP 8080, WebSocket 8539)
 Documentation=file:///home/kvand/gnss/kotekan/docs/CHORD_GNSS_RUNBOOK.md
 # This host only: the user copies sit in the NFS-shared home (see gnss-stack.target).
-ConditionHost=|gnss
-ConditionHost=|gnss.site.chord-observatory.ca
+ConditionHost=|cx40
+ConditionHost=|cx40.*
 RequiresMountsFor=/home/kvand
 After=gnss-broker.service
 # PartOf both: the viewer reads the broker's chain inventory once at startup and never re-reads
@@ -15,6 +15,9 @@ PartOf=gnss-stack.target gnss-broker.service
 
 [Service]
 Type=simple
+# cx40's node 1 without its isolated cpus (20-23,52-55: only threads kotekan pins itself run
+# there) and without 28-31,60-63 (lent to the site standalone, which has node 0).
+CPUAffinity=16-19 24-27 48-51 56-59
 # Must exceed the ExecStartPre deadline (GNSS_CHAINS_TIMEOUT_S, default 300 s), or systemd
 # kills the wait.
 TimeoutStartSec=360

@@ -2,8 +2,8 @@
 Description=CHORD GNSS aggregator (channelised search, GPU)
 Documentation=file:///home/kvand/gnss/kotekan/docs/CHORD_GNSS_RUNBOOK.md
 # This host only: the user copies sit in the NFS-shared home (see gnss-stack.target).
-ConditionHost=|gnss
-ConditionHost=|gnss.site.chord-observatory.ca
+ConditionHost=|cx40
+ConditionHost=|cx40.*
 RequiresMountsFor=/home/kvand
 After=network-online.target remote-fs.target
 Wants=network-online.target
@@ -14,6 +14,14 @@ StartLimitBurst=3
 
 [Service]
 Type=simple
+# cx40's node 1 without its isolated cpus and without 28-31,60-63 (lent to the site standalone,
+# which has node 0): the main thread and anything unpinned. The stages' own cpu_affinity in the
+# generated config overrides it per thread; the one-cpu stages there are on the isolated
+# 20-23,52-55.
+CPUAffinity=16-19 24-27 48-51 56-59
+# GPU 1 (E1:00.0, node 1). In CUDA's default order device 0 is the site standalone's A40, and
+# nothing in the config picks a device.
+Environment=CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1
 # Needs a CUDA build, not a -DUSE_CUDA=OFF tree: the search runs on the GPU
 # (use_cuda_acquire: true); the CPU acquire path exists but is the expensive stage.
 

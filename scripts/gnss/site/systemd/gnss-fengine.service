@@ -2,13 +2,16 @@
 Description=CHORD GNSS F-engine gain requests, transit forecast and metrics for choco and grafana (:12070)
 Documentation=file:///home/kvand/gnss/kotekan/scripts/gnss/site/fengine_gains.py
 # This host only: the user copies sit in the NFS-shared home (see gnss-stack.target).
-ConditionHost=|gnss
-ConditionHost=|gnss.site.chord-observatory.ca
+ConditionHost=|cx40
+ConditionHost=|cx40.*
 RequiresMountsFor=/home/kvand
 PartOf=gnss-stack.target
 
 [Service]
 Type=simple
+# cx40's node 1 without its isolated cpus (20-23,52-55: only threads kotekan pins itself run
+# there) and without 28-31,60-63 (lent to the site standalone, which has node 0).
+CPUAffinity=16-19 24-27 48-51 56-59
 # Through run_component.sh like every stack unit: argv and environment from one definition.
 ExecStart=/home/kvand/gnss/kotekan/scripts/gnss/site/run_component.sh fengine
 Restart=on-failure

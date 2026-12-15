@@ -1,15 +1,18 @@
 [Unit]
-Description=CHORD GNSS beam-cube staging loop on the gnss VM (raw_v1 -> L0 + raw_zst, then the raw backlog)
+Description=CHORD GNSS beam-cube staging loop on cx40 (raw_v1 -> L0 + raw_zst, then the raw backlog)
 Documentation=file:///home/kvand/gnss/kotekan/scripts/gnss/site/cube_staging_loop.sh
 # This host only (see gnss-cubevm.target).
-ConditionHost=|gnss
-ConditionHost=|gnss.site.chord-observatory.ca
+ConditionHost=|cx40
+ConditionHost=|cx40.*
 RequiresMountsFor=/home/kvand /mnt/cs00/data
 After=gnss-cubevm-arch.service
 PartOf=gnss-cubevm.target
 
 [Service]
 Type=simple
+# cx40's node 1 without its isolated cpus (20-23,52-55: only threads kotekan pins itself run
+# there) and without 28-31,60-63 (lent to the site standalone, which has node 0).
+CPUAffinity=16-19 24-27 48-51 56-59
 # The archiver's directory (gnss-cubevm-arch.service). Two loops on one L0 tree corrupt it: the
 # loop runs on corrcal, so start this only once that one is stopped. No target pulls it in.
 Environment=CUBE_STAGE=/mnt/cs00/data/kvand/gnss_cube/raw_v1

@@ -2,8 +2,8 @@
 Description=CHORD GNSS observables writer for chain %i
 Documentation=file:///home/kvand/gnss/kotekan/docs/CHORD_GNSS_RUNBOOK.md
 # This host only: the user copies sit in the NFS-shared home (see gnss-stack.target).
-ConditionHost=|gnss
-ConditionHost=|gnss.site.chord-observatory.ca
+ConditionHost=|cx40
+ConditionHost=|cx40.*
 # Writes to /home/kvand/gnss/fixtures/obs, reads from the broker.
 RequiresMountsFor=/home/kvand
 After=gnss-broker.service
@@ -13,6 +13,9 @@ PartOf=gnss-stack.target
 # %i is the chain name; the RF constants come from stack_components.sh.
 Environment=GNSS_CHAIN=%i
 Type=simple
+# cx40's node 1 without its isolated cpus (20-23,52-55: only threads kotekan pins itself run
+# there) and without 28-31,60-63 (lent to the site standalone, which has node 0).
+CPUAffinity=16-19 24-27 48-51 56-59
 # The writers and the broker must run the same code. They are separate processes: a broker
 # restarted with a new published field while the writers run older code publishes that field
 # into nothing. Restart gnss-stack.target, not one unit, to keep them in step.

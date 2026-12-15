@@ -1,10 +1,10 @@
 [Unit]
-Description=CHORD GNSS beam-cube archiver on the gnss VM (bufferRecv :11070 -> rawFileWrite on cs00)
+Description=CHORD GNSS beam-cube archiver on cx40 (bufferRecv :11070 -> rawFileWrite on cs00)
 Documentation=file:///home/kvand/gnss/kotekan/scripts/gnss/site/cubearch_up.sh
 # This host only (see gnss-cubevm.target). The archiver of gnss-cubearch.service under its own
 # name, so that cf06's leg can drain while this one runs.
-ConditionHost=|gnss
-ConditionHost=|gnss.site.chord-observatory.ca
+ConditionHost=|cx40
+ConditionHost=|cx40.*
 # The binary and config are on the NFS home; the archive is on cs00, mounted here at
 # /mnt/cs00/data.
 RequiresMountsFor=/home/kvand /mnt/cs00/data
@@ -14,10 +14,19 @@ PartOf=gnss-cubevm.target
 
 [Service]
 Type=simple
-# Generated with gen_chord_gnss_config.py --cube-archive-cores 6-11 (the gather and the
-# aggregator are pinned to 0-5) and --cube-archive-dir straight onto cs00.
+# cx40's node 1 without its isolated cpus (20-23,52-55, the gather's and the aggregator's) and
+# without 28-31,60-63 (lent to the site standalone, which has node 0). The config pins the
+# stages within the same set.
+CPUAffinity=16-19 24-27 48-51 56-59
+# The binary links CUDA although no stage here uses a GPU: anything it opens goes to GPU 1
+# (E1:00.0, node 1), not device 0, the site standalone's A40.
+Environment=CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1
+# Generated with gen_chord_gnss_config.py --cube-archive-cores 16-19,24-27,48-51,56-59 (cx40's
+# ordinary node-1 cpus; the gather and the aggregator have the isolated ones), --rest-port 12148
+# and --cube-archive-dir straight onto cs00. It binds REST on 12148 (stack_components.sh):
+# kotekan's default 12048 is the site kotekan's on cx40.
 Environment=GNSS_CUBEARCH_CFG=/home/kvand/gnss/kotekan/config/generated/chord_gnss_cubearch_vm.yaml
-# Without the mount the archive directory is a path on the VM's root disk, which the archive
+# Without the mount the archive directory is a path on the host's root disk, which the archive
 # (~780 GB/day) fills in hours, under the broker.
 ExecStartPre=/usr/bin/mountpoint -q /mnt/cs00/data
 ExecStartPre=/home/kvand/gnss/kotekan/scripts/gnss/site/cubearch_up.sh --check /home/kvand/gnss/kotekan/config/generated/chord_gnss_cubearch_vm.yaml

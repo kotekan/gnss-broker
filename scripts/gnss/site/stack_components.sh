@@ -41,8 +41,8 @@ GNSS_ROOT=${GNSS_ROOT:-/home/kvand/gnss}
 GNSS_VENV=${GNSS_VENV:-$GNSS_ROOT/venv}            # 3.12, everything except the broker
 GNSS_VENV_FT=${GNSS_VENV_FT:-$GNSS_ROOT/venv-ft}   # 3.14t free-threaded, the broker only
 
-# The kotekan binary: the DPDK-free build. These components run on the gnss VM and cf06, never
-# on a cx node (the nodes run the DPDK build through node_up.sh).
+# The kotekan binary: the DPDK-free build. These components run on cx40 and cf06, never on a
+# cx node (the nodes run the DPDK build through node_up.sh).
 GNSS_BIN=${GNSS_BIN:-$GNSS_KOTEKAN/build_nodpdk/kotekan/kotekan}
 
 # 12160 (config/gnss_chains_chord.yaml publish-port): on cx40 127.0.0.1:12060 is the site
@@ -135,7 +135,10 @@ gnss_component() {
         # The config is generated and untracked. Regenerate it with
         #   config/gen_chord_gnss_config.py --base config/base/live_config_20260730.json \
         #       --node cx19 --gather-instance --rest-port 12051 --fleet-trim-windows 2 \
-        #       --gather-cores 0,1,2,3,4,5 --out config/generated/chord_gnss_gather.yaml
+        #       --gather-cores 22,23,54,55 --gather-pool-cores 16,17,18,19 \
+        #       --out config/generated/chord_gnss_gather.yaml
+        # (its header holds the full recipe, the lane-plan nodes included). On cx40 the one-cpu
+        # stages sit on isolated node-1 cpus, the rest on ordinary ones (--gather-pool-cores).
         # fleet-trim-bandwidth in config/gnss_chains_chord.yaml assumes --fleet-trim-windows 2.
         GNSS_EXEC=("$GNSS_BIN" --config
                    "${GNSS_GATHER_CFG:-$GNSS_K/config/generated/chord_gnss_gather.yaml}"
@@ -209,14 +212,14 @@ gnss_component() {
         # Data symbols streamed from the site receiver (cx40's GnssNavSymbolSend) on 12080,
         # posted to the chains that wipe them (set_nav_symbols). Standalone: reads the generated
         # configs and the sender's stream; a capture of every record for the offline checks. If
-        # it dies the chains simply stop wiping. The sender connects directly from cx40 to the
-        # VM's site address. GNSS_NAVRELAY_NODES (NODE,NODE; a drop-in on gnss-navrelay) limits
+        # it dies the chains simply stop wiping. The sender and the relay are both on cx40, on
+        # 127.0.0.1. GNSS_NAVRELAY_NODES (NODE,NODE; a drop-in on gnss-navrelay) limits
         # the targets to those nodes: a node lent out fails every post, and a relay posting to
         # it falls behind on all the others. GNSS_NAVRELAY_LISTEN (a drop-in) moves the relay to
         # another host: the sender's server_ip must follow. GNSS_NAVRELAY_UNRESOLVED_SIGS
         # (SIG,SIG) sets which signals' unresolved symbols pass (the relay's default: 10).
         GNSS_EXEC=(/usr/bin/python3 -u "$GNSS_K/scripts/gnss/site/nav_symbol_relay.py" run
-                   --listen "${GNSS_NAVRELAY_LISTEN:-10.222.0.56:12080}"
+                   --listen "${GNSS_NAVRELAY_LISTEN:-127.0.0.1:12080}"
                    --capture "$GNSS_OBS_OUT/nav_symbols"
                    ${GNSS_NAVRELAY_NODES:+--nodes "$GNSS_NAVRELAY_NODES"}
                    ${GNSS_NAVRELAY_UNRESOLVED_SIGS:+--accept-unresolved-sigs "$GNSS_NAVRELAY_UNRESOLVED_SIGS"})
@@ -229,11 +232,12 @@ gnss_component() {
         # GnssPwDespread on 12094, the nodes' GnssPwRecv on 12095, ~0.5 MB/s per satellite per
         # node). Standalone; no capture unless asked for. GNSS_MIRROR_LISTEN (the senders' side)
         # and GNSS_MIRROR_SERVE (the nodes' side; their generated pw-relay) move it to another
-        # host (drop-ins).
-        local ml=${GNSS_MIRROR_LISTEN:-10.222.0.56}
+        # host (drop-ins). On cx40 the site sender is local (127.0.0.1) and the nodes connect on
+        # the 100G (10.225.1.40).
+        local ml=${GNSS_MIRROR_LISTEN:-127.0.0.1}
         GNSS_EXEC=(/usr/bin/python3 -u "$GNSS_K/scripts/gnss/site/mirror_relay.py" run
                    --listen-mirr "$ml:12090" --listen-mphs "$ml:12091"
-                   --listen-wbit "$ml:12094" --serve "${GNSS_MIRROR_SERVE:-10.222.0.56}")
+                   --listen-wbit "$ml:12094" --serve "${GNSS_MIRROR_SERVE:-10.225.1.40}")
         ;;
 
     fengine)
@@ -250,13 +254,15 @@ gnss_component() {
         ;;
 
     cubearch)
-        # The far side of the beam-cube push leg (the gnss VM; cf06 before 11-03), one bufferRecv
-        # on :11070 for the whole fleet's windows and a GnssCubeWrite onto /mnt/cs00. Start it before the nodes
-        # (cubearch_up.sh says why). The pre-flight (config present, archive dir writable,
-        # sender/receiver frame_size agree, the binary's interface) is `cubearch_up.sh --check`,
-        # which gnss-cubearch.service runs as ExecStartPre.
+        # The far side of the beam-cube push leg (cx40; the gnss VM before 12-15, cf06 before
+        # 11-03), one bufferRecv on :11070 for the whole fleet's windows and a GnssCubeWrite onto
+        # /mnt/cs00. Start it before the nodes (cubearch_up.sh says why). The pre-flight (config
+        # present, archive dir writable, sender/receiver frame_size agree, the binary's interface)
+        # is `cubearch_up.sh --check`, which gnss-cubearch.service runs as ExecStartPre. REST on
+        # 12148: kotekan's default 12048 is the site kotekan's on cx40 (and a node's everywhere).
         GNSS_EXEC=("$GNSS_BIN" -c
-                   "${GNSS_CUBEARCH_CFG:-$GNSS_K/config/generated/chord_gnss_cubearch.yaml}")
+                   "${GNSS_CUBEARCH_CFG:-$GNSS_K/config/generated/chord_gnss_cubearch.yaml}"
+                   --bind-address "0.0.0.0:${GNSS_CUBEARCH_REST:-12148}")
         ;;
     cubecompact)
         # cf06 only: the compactor loop (raw -> L0 -> rungs -> the daily publish), with the

@@ -1,13 +1,13 @@
 [Unit]
-Description=CHORD GNSS beam-cube leg on the gnss VM: archiver
+Description=CHORD GNSS beam-cube leg on cx40: archiver
 Documentation=file:///home/kvand/gnss/kotekan/scripts/gnss/site/cubearch_up.sh
-# The gnss VM only, and the archiver says so too (gnss-cube.target says why). The nodes send
-# to it once their manifest's cube-host is the VM. Enabled, so the archiver starts at boot:
+# cx40 only (the gnss VM before 12-15), and the archiver says so too (gnss-cube.target says
+# why). The nodes send to it once their manifest's cube-host is cx40. Enabled, so the archiver starts at boot:
 #   systemctl --user enable --now gnss-cubevm.target
 # It does not pull in gnss-cubevm-compact.service: the staging loop runs on corrcal, the one
 # writer of the L0 tree.
-ConditionHost=|gnss
-ConditionHost=|gnss.site.chord-observatory.ca
+ConditionHost=|cx40
+ConditionHost=|cx40.*
 Wants=gnss-cubevm-arch.service
 
 [Install]
