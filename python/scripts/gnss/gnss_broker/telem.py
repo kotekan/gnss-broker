@@ -278,7 +278,7 @@ class TelemClient(object):
     def __init__(
         self,
         host="127.0.0.1",
-        port=11061,
+        port=11161,
         depth=64,
         retry_s=5.0,
         chains=None,
@@ -835,7 +835,7 @@ def shared_client(host, port, depth=256):
     return c
 
 
-def parse_endpoint(s, default_port=11061):
+def parse_endpoint(s, default_port=11161):
     """"host:port" / "host" / ":port" -> (host, port). Empty or None -> None."""
     if not s:
         return None

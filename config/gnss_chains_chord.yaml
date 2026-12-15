@@ -163,10 +163,11 @@ common:
   # -- the frame-synced telemetry gather --
   # The gather's local stream to the broker (GATHER_SERVE_HOST/PORT in
   # config/gen_chord_gnss_config.py). It binds 127.0.0.1, so the broker must run on the
-  # gather's host. One reader thread serves every chain. Once connected, the fleet ADRs, the
-  # tracker code residuals and the KCOH and prompt C/N0 estimators read the gathered records;
-  # telem-dll and telem-coherent move the code loop and fleet_coherent onto them as well.
-    telem-gather: 127.0.0.1:11061
+  # gather's host. 11161: on cx40 127.0.0.1:11061 is the site standalone's gather. One reader
+  # thread serves every chain. Once connected, the fleet ADRs, the tracker code residuals and
+  # the KCOH and prompt C/N0 estimators read the gathered records; telem-dll and
+  # telem-coherent move the code loop and fleet_coherent onto them as well.
+    telem-gather: 127.0.0.1:11161
   # 32 windows x 4 records = 128 records, the combiners' record_export, so the gathered and
   # polled feeds integrate the same length. The gather's /get_taps depth
   # (FLEET_TRIM_TAPS_WINDOWS in config/gen_chord_gnss_config.py) must match: change all three

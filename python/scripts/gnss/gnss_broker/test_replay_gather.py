@@ -3,8 +3,8 @@
     python3 -m gnss_broker.test_replay_gather     (from python/scripts/gnss)
 
 A transcript does not hold the telemetry stream, so a broker replaying one with the recorded
---telem-gather would fold whatever a live gather serves into the run (one listens on the gnss
-VM). broker_equiv points its own replays at a closed port; a bare replay must not depend on
+--telem-gather would fold whatever a live gather serves into the run (one listens on the
+stack's host). broker_equiv points its own replays at a closed port; a bare replay must not depend on
 that. The broker resolves the endpoint through cli.telem_gather_endpoint, which these checks
 pin, together with the call site that builds the client from it.
 
@@ -23,7 +23,7 @@ BROKER = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     "gps_distributed_broker.py",
 )
-LIVE = "127.0.0.1:11061"
+LIVE = "127.0.0.1:11161"
 
 _fails = []
 

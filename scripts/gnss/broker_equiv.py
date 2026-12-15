@@ -78,7 +78,7 @@ PY = os.environ.get("GNSS_PY", "/home/kvand/gnss/venv/bin/python")
 BRDC_PIN = os.environ.get("GNSS_BRDC_PIN", "/home/kvand/gnss/fixtures/brdc_pin")
 # The --telem-gather a replay runs under when the recording named one. A transcript does not
 # hold the telemetry stream, so a replay that reached a live gather (one listens at the
-# recorded 127.0.0.1:11061 on the gnss VM) would fold live frames into the run. Only root can
+# recorded 127.0.0.1:11161 on the stack's host) would fold live frames into the run. Only root can
 # listen below port 1024 and nothing here serves port 1, so the client exists, as in the
 # recording, and every connect is refused.
 DARK_GATHER = "127.0.0.1:1"

@@ -2034,7 +2034,7 @@ def build_parser(description):
         "--telem-gather",
         default="",
         help="host:port of the frame-synced telemetry gather, read by "
-        "gnss_broker/telem.py; a bare host takes port 11061 (GATHER_SERVE_PORT in "
+        "gnss_broker/telem.py; a bare host takes port 11161 (GATHER_SERVE_PORT in "
         "config/gen_chord_gnss_config.py). Empty (default) = off. Every frame carries "
         "its chain, its instance and an absolute window index on the F-engine sample "
         "clock, so instances are grouped by exact integer match rather than by when a "

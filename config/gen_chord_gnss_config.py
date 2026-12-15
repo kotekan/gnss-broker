@@ -183,9 +183,12 @@ TELEM_RECORDS_PER_FRAME = 4
 # own connections had, so its shared telem_buf is this many times the rows' buffers together.
 # 96 frames a row ride out a 2.5 s gather stall, as the rows' own sends did.
 TELEM_HOST_DEPTH = 3
-# The gather's local stream to the Python broker.
+# The gather's local stream to the Python broker. 11161, not 11061: on cx40, the stack's host,
+# the site standalone's own gather holds 127.0.0.1:11061, and a broker pointed there reads the
+# site's frames without an error. Clear of the search feeds while the fleet has fewer than ten
+# slots (the B3I band search takes 11140 + 2 x slot + gpu).
 GATHER_SERVE_HOST = "127.0.0.1"
-GATHER_SERVE_PORT = 11061
+GATHER_SERVE_PORT = 11161
 
 # The fleet lane plan (--fleet-lane-plan; kotekan docs/CHORD_FLEET_LANE_PLAN.md). Every plan
 # GPU reports its measured lanes to the gather on LANE_REPORT_PORT, and the gather sends GPU g
