@@ -45,7 +45,9 @@ GNSS_VENV_FT=${GNSS_VENV_FT:-$GNSS_ROOT/venv-ft}   # 3.14t free-threaded, the br
 # on a cx node (the nodes run the DPDK build through node_up.sh).
 GNSS_BIN=${GNSS_BIN:-$GNSS_KOTEKAN/build_nodpdk/kotekan/kotekan}
 
-GNSS_BROKER_URL=${GNSS_BROKER_URL:-http://127.0.0.1:12060}
+# 12160 (config/gnss_chains_chord.yaml publish-port): on cx40 127.0.0.1:12060 is the site
+# standalone's broker, which serves the same URLs with its own chains.
+GNSS_BROKER_URL=${GNSS_BROKER_URL:-http://127.0.0.1:12160}
 GNSS_FRAME0_URL=${GNSS_FRAME0_URL:-}   # the obs writers' frame-0 node; empty: the fleet's first
 GNSS_OBS_OUT=${GNSS_OBS_OUT:-$GNSS_ROOT/fixtures/obs}
 GNSS_SITE_LL=${GNSS_SITE_LL:-"--lat 49.3199845 --lon -119.62262691 --alt 528.4"}  # = config/gnss_chains_chord.yaml common (ellipsoidal alt)
@@ -157,7 +159,7 @@ gnss_component() {
         GNSS_CWD="$GNSS_K/python/scripts/js_viewer"
         GNSS_EXEC=("$GNSS_VENV/bin/python" -u livebeam_server.py
                    --no-power-stream --http-port "${GNSS_VIEWER_PORT:-8080}" --ws-port 8539
-                   --kotekan-rest-port "${GNSS_BROKER_PORT:-12060}"
+                   --kotekan-rest-port "${GNSS_BROKER_PORT:-12160}"
                    $GNSS_SITE_LL --unified
                    --pvt-obs-globs "$GNSS_OBS_OUT/[gb]*_20[0-9][0-9][0-9][0-9][0-9][0-9].jsonl")
         ;;

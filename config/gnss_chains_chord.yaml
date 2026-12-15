@@ -102,8 +102,9 @@ common:
   # pass is decoded.
     extra-nav: /home/kvand/gnss/standalone/run/oddsat/outbox/gx10_decoded_*.rnx,/home/gnss_tunnel/oddsats/gx10_nav/gx10_decoded_*.rnx,/home/kvand/gnss/fixtures/obs/oddsat_pointing/chord_pointing.rnx
   # One publisher serves every chain (broker_multi.py takes the first publish-port); select a
-  # chain with /<chain>/get_status or ?chain=<id>.
-    publish-port: 12060
+  # chain with /<chain>/get_status or ?chain=<id>. 12160: on cx40, the stack's host, 12060 is
+  # the site standalone's broker, which answers the same URLs with the site's chains.
+    publish-port: 12160
 
   # -- loop settings shared by every chain --
     almanac: true

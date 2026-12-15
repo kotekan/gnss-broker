@@ -20,8 +20,8 @@ It checks both directions. A test that only checks "noise reads unlocked" passes
 on a viewer that never reports a lock at all, so the healthy synthetic rows below are what
 make the negative result mean something.
 
-The live section runs only when publisher_host:port is given (the broker's publisher on the
-gnss VM is 127.0.0.1:12060), so a plain run reads nothing outside this process. It reads the
+The live section runs only when publisher_host:port is given (the broker's publisher on cx40
+is 127.0.0.1:12160), so a plain run reads nothing outside this process. It reads the
 chain list from the publisher's /get_chains and each chain's rows from /<chain>/get_status
 over HTTP from the host this runs on, prints counts and asserts nothing. The fetch path itself
 is checked against a canned publisher on a loopback port.

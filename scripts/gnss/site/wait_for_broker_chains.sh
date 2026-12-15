@@ -9,7 +9,7 @@
 # chain count belongs to the chains manifest, and hard-coding it here would make a legitimate
 # chain change look like a failure.
 set -u
-URL=${GNSS_BROKER_URL:-http://127.0.0.1:12060}/get_chains
+URL=${GNSS_BROKER_URL:-http://127.0.0.1:12160}/get_chains
 STABLE_FOR=${GNSS_CHAINS_STABLE_S:-15}      # count must hold this long
 DEADLINE=${GNSS_CHAINS_TIMEOUT_S:-300}
 
