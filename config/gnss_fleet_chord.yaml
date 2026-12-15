@@ -1273,5 +1273,7 @@ nodes:
     # production for the purpose (choco maintenance mode). To give either back: `role: off`,
     # regenerate, restart, and choco maintenance mode off. cx47 given back 2026-10-30 (baseband work),
     # back in the fleet 2026-11-02 (all eight nodes).
-    cx47: {pw-relay: 10.225.1.40, fleet-lane-plan: true}
+    # Off 12-15 (KV): each cx47 kotekan relaunch sends its search feed's sample_seq backwards,
+    # which is fatal to the aggregator's merge. Back on once the site fixes cx47's networking.
+    cx47: {role: "off", pw-relay: 10.225.1.40, fleet-lane-plan: true}
     cx52: {pw-relay: 10.225.1.40, fleet-lane-plan: true}
