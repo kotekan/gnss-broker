@@ -56,8 +56,8 @@ CPP_DOUBLES = (
 # `kotekan --interfaces-json` from a build at the pinned commit. A sync adds the new golden's
 # entry here; an unrecorded golden fails test_digests_are_the_ones_kotekan_served.
 KOTEKAN_SERVED = {
-    # kotekan kv/rec-signs f4478e084 (CPU build on fermata): record slot 20 REC_SIGNS (was the
-    # reserved REC_RES_RE); nothing else moves.
+    # kotekan kv/rec-signs f4478e084 (CPU build on fermata), released as kv/int24 9cdd6034d:
+    # record slot 20 REC_SIGNS (was the reserved REC_RES_RE); nothing else moves.
     "fnv1a64:290ac421b384ddf4": {
         "cube": "fnv1a64:9d8189ee49526cd3",
         "enums": "fnv1a64:ce7f87e79a2838f6",
