@@ -1797,12 +1797,14 @@ def lane_plan_rules(cfg):
     }
 
 
-def lane_plan_gather_blocks(cfg, args, cores):
+def lane_plan_gather_blocks(cfg, args, cores, pool=None):
     """--lane-plan-node NODE:IP on the gather (repeatable): the fleet lane plan for that
     node's GPUs. One bufferRecv takes every GPU's reports, plan node or not (--fleet-lane-report:
     a report is also the others' source); GnssFleetLanePlan answers each plan GPU's report with its plan, sent
     to IP on LANE_PLAN_PORT + gpu. The element positions are the nodes' (elem_steer_keys), so
-    the instance takes the nodes' --elem-positions-file and --elem-steer-sign."""
+    the instance takes the nodes' --elem-positions-file and --elem-steer-sign. `pool` (default
+    `cores`) takes the stages on more than one cpu, `cores` the single-cpu senders."""
+    pool = pool or cores
     n_elem = 16 * len(live_tile_columns(cfg["array"]))
     steer = elem_steer_keys(args, cfg["array"], n_elem)
     blocks = {
@@ -1822,7 +1824,7 @@ def lane_plan_gather_blocks(cfg, args, cores):
             # A report is sent at its own length.
             "allow_short_frames": True,
             "use_config_tracker": False,
-            "cpu_affinity": list(cores[:2]),
+            "cpu_affinity": list(pool[:2]),
         },
     }
     plan_bufs, plan_gpus = [], []
@@ -1872,7 +1874,7 @@ def lane_plan_gather_blocks(cfg, args, cores):
         **lane_plan_rules(cfg),
         # Any of the instance's cores: it is the one stage here with real work per frame
         # (the neighbour test over every GPU's lanes), and each core has a telemetry thread.
-        "cpu_affinity": list(cores),
+        "cpu_affinity": list(pool),
     }
     return blocks
 
@@ -3835,6 +3837,23 @@ def aggregator_node(ent, default_base):
         )
 
 
+def _pool_cores(args, attr, flag, cores):
+    """The cpus an off-node instance gives its stages that run several threads or take a list
+    of cpus (bufferRecv's workers, a search's acquire threads, the REST server, the root
+    default): --<instance>-pool-cores, else the instance's own cores. A host that isolates cpus
+    (isolcpus) wants the two apart: the scheduler balances nothing across isolated cpus, so a
+    list of them leaves every thread on the first, while one cpu per single-thread stage is
+    what isolation is for (cx40: the single-thread stages on 20-23,52-55, the rest on its
+    other node-1 cpus)."""
+    v = getattr(args, attr, None)
+    if not v:
+        return cores
+    pool = [int(c) for c in v.split(",") if c.strip() != ""]
+    if not pool:
+        raise SystemExit(f"{flag} parsed to an empty list")
+    return pool
+
+
 def _aggregator_feeds(out, feeds, cores, prefix, conjugate=True):
     """One bufferRecv and dequantize per feed of `feeds` (node, gpu, freq_ids, port), named
     <prefix><i>_, into `out`. Returns the merge's inputs: the feeds' freq_ids concatenated in
@@ -3924,13 +3943,15 @@ def build_aggregator_instance(cfg, nodes, args, port, spds=8192):
     )
     if not cores:
         raise SystemExit("--aggregator-cores parsed to an empty list")
+    # The searches, the REST server and the root default; the feeds and merges keep `cores`.
+    pool = _pool_cores(args, "aggregator_pool_cores", "--aggregator-pool-cores", cores)
     out = {
         "type": "config",
         "log_level": "info",
         "samples_per_data_set": spds,
         "sizeof_float32": 4,
-        "cpu_affinity": cores,
-        "rest_server": {"port": port, "cpu_affinity": cores, "enable_cors": True},
+        "cpu_affinity": pool,
+        "rest_server": {"port": port, "cpu_affinity": pool, "enable_cors": True},
         "clock_profile": {"name": cfg["clock"]["profile"]},
         "gnss_pool": {
             "kotekan_metadata_pool": "GnssChanMetadata",
@@ -4002,7 +4023,7 @@ def build_aggregator_instance(cfg, nodes, args, port, spds=8192):
     # in that set contend for them and buy nothing.
     nth = max(1, int(ACQUIRE_THREADS))
     out["gps_search"]["acquire_threads"] = nth
-    out["gps_search"]["cpu_affinity"] = list(cores[-max(nth, 6) :])
+    out["gps_search"]["cpu_affinity"] = list(pool[-max(nth, 6) :])
     # --aggregator-extra-search: more searches on the same merged comb, one stage each, named
     # <chain>_search (broker_chain_name) so a broker chain's `detectors:` can point at it. The
     # signal must share the primary's carrier: the comb is the primary's covering set, and a
@@ -4048,12 +4069,12 @@ def build_aggregator_instance(cfg, nodes, args, port, spds=8192):
             prns=prns,
         )
         out[key]["acquire_threads"] = nth
-        out[key]["cpu_affinity"] = list(cores[-max(nth, 6) :])
+        out[key]["cpu_affinity"] = list(pool[-max(nth, 6) :])
         if name in args.aggregator_nh_sync:
             out[key]["nh_search"] = False
             out[key]["nh_sync"] = True
     for spec in getattr(args, "aggregator_band_search", None) or []:
-        _aggregator_band_search(cfg, nodes, args, out, cores, spec, nth)
+        _aggregator_band_search(cfg, nodes, args, out, cores, spec, nth, pool)
     unknown = set(args.aggregator_nh_sync) - {
         s.partition(":")[0]
         for s in (args.aggregator_extra_search or [])
@@ -4067,11 +4088,13 @@ def build_aggregator_instance(cfg, nodes, args, port, spds=8192):
     return out, feeds, union_ids
 
 
-def _aggregator_band_search(cfg, nodes, args, out, cores, spec, nth):
+def _aggregator_band_search(cfg, nodes, args, out, cores, spec, nth, pool=None):
     """--aggregator-band-search SIGNAL:PRNS: SIGNAL's own feeds (every node GPU's
     --search-band tap, on its search port + SEARCH_BAND_PORT_OFFSET[SIGNAL]), merged on the
     F-engine sample counter as the primary's, and one search on that comb at SIGNAL's
-    carrier, named <chain>_search for a broker chain's `detectors:`. Returns the feeds."""
+    carrier, named <chain>_search for a broker chain's `detectors:`. Returns the feeds. The
+    feeds and the merge take `cores`, the search's threads `pool` (default `cores`)."""
+    pool = pool or cores
     name, _, prn_s = spec.partition(":")
     if name not in SEARCH_BAND_PORT_OFFSET:
         raise SystemExit(
@@ -4143,7 +4166,7 @@ def _aggregator_band_search(cfg, nodes, args, out, cores, spec, nth):
         out[key]["prn_freq_offset_hz"] = [k * zone2[0] for k in ks]
     out[key].update(SEARCH_BAND_STAGE.get(name, {}))
     out[key]["acquire_threads"] = nth
-    out[key]["cpu_affinity"] = list(cores[-max(nth, 6) :])
+    out[key]["cpu_affinity"] = list(pool[-max(nth, 6) :])
     if name in args.aggregator_nh_sync:
         out[key]["nh_search"] = False
         out[key]["nh_sync"] = True
@@ -4276,6 +4299,9 @@ def build_gather_instance(cfg, args, port):
     )
     if not cores:
         raise SystemExit("--gather-cores parsed to an empty list")
+    # bufferRecv's workers, the lane plan, the REST server and the root default; the gather,
+    # the trim and the plan senders keep `cores`.
+    pool = _pool_cores(args, "gather_pool_cores", "--gather-pool-cores", cores)
     # The widest sender on each axis independently (telem_rows_max rows, TELEM_MAX_CHAN
     # columns), not the widest chain's product: rows and columns are set by different things,
     # and bufferRecv closes the connection of a sender whose frame exceeds the buffer, which
@@ -4292,8 +4318,8 @@ def build_gather_instance(cfg, args, port):
             "kotekan_metadata_pool": "GnssChanMetadata",
             "num_metadata_objects": 4096,
         },
-        "cpu_affinity": cores,
-        "rest_server": {"port": port, "cpu_affinity": cores, "enable_cors": True},
+        "cpu_affinity": pool,
+        "rest_server": {"port": port, "cpu_affinity": pool, "enable_cors": True},
         # kotekan constructs a Telescope whatever the stage graph contains, so a minimal valid
         # block is required even though nothing here has a sky model -- same as the search
         # instance. query_gps false: this host has no F-engine to ask.
@@ -4327,7 +4353,7 @@ def build_gather_instance(cfg, args, port):
             "allow_short_frames": True,
             # Must match the senders: see srch_send in build_search_leg.
             "use_config_tracker": False,
-            "cpu_affinity": list(cores[:4]),
+            "cpu_affinity": list(pool[:4]),
         },
         "telem_gather": {
             "kotekan_stage": "GnssTelemGather",
@@ -4372,7 +4398,7 @@ def build_gather_instance(cfg, args, port):
         "cpu_affinity": [cores[5 % len(cores)]],
     }
     if getattr(args, "lane_plan_node", None):
-        out.update(lane_plan_gather_blocks(cfg, args, cores))
+        out.update(lane_plan_gather_blocks(cfg, args, cores, pool))
     return out
 
 
@@ -6084,6 +6110,16 @@ def main():
         "of its cpus listed.",
     )
     ap.add_argument(
+        "--aggregator-pool-cores",
+        help="logical CPUs, comma-separated, for the aggregator's stages that run several "
+        "threads or take a list of cpus: every search's acquire threads (the list's last "
+        "max(ACQUIRE_THREADS, 6)), the REST server and the root default. The feeds' "
+        "bufferRecv and dequantize and the merges, one cpu each, keep --aggregator-cores. "
+        "Default: --aggregator-cores. For a host with isolated cpus (isolcpus), which the "
+        "scheduler does not balance: a multi-cpu list over them runs every thread on the "
+        "first, so the single-cpu stages go there and this list holds ordinary cpus.",
+    )
+    ap.add_argument(
         "--gather-cores",
         help="logical CPUs the gather instance may use, comma-separated "
         "(--gather-instance). Default: runtime.cpu_affinity from "
@@ -6094,6 +6130,15 @@ def main():
         "used as the built-in one is (the first four for bufferRecv, then [4] and [5] "
         "modulo its length for GnssTelemGather and GnssFleetTrim), so a single-socket "
         "host wants all of its cpus listed, e.g. 0,1,2,3,4,5.",
+    )
+    ap.add_argument(
+        "--gather-pool-cores",
+        help="logical CPUs, comma-separated, for the gather's stages that run several "
+        "threads or take a list of cpus: telem_recv's workers (the first four), the lane "
+        "report bufferRecv (the first two), GnssFleetLanePlan, the REST server and the "
+        "root default. GnssTelemGather, GnssFleetTrim and the plan senders, one cpu each, "
+        "keep --gather-cores. Default: --gather-cores. As --aggregator-pool-cores, for a "
+        "host with isolated cpus.",
     )
     ap.add_argument(
         "--fleet-trim-windows",

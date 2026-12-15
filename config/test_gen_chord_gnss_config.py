@@ -256,6 +256,103 @@ def test_cube_archive_cores():
     check(rc != 0 and "empty list" in err, "an empty --cube-archive-cores is refused")
 
 
+def _pins(cfg):
+    """{block name: cpu_affinity} of every block in an instance config that has one, the root
+    under "/" and the REST server under "rest_server"."""
+    out = {"/": cfg["cpu_affinity"], "rest_server": cfg["rest_server"]["cpu_affinity"]}
+    for k, v in cfg.items():
+        if isinstance(v, dict) and "kotekan_stage" in v and "cpu_affinity" in v:
+            out[k] = v["cpu_affinity"]
+    return out
+
+
+def test_pool_cores():
+    """--aggregator-pool-cores and --gather-pool-cores move the stages on more than one cpu (and
+    the REST server and the root) onto their own list and leave every single-cpu stage on the
+    instance's cores, for a host whose isolated cpus the scheduler does not balance. Without
+    the flag the config is the one --*-cores alone writes, byte for byte."""
+    iso, pool = [20, 21, 52, 53], [24, 25, 26, 27, 56, 57, 58, 59]
+    csv = lambda l: ",".join(str(c) for c in l)  # noqa: E731
+    agg = [
+        "--aggregator-instance",
+        "cx19:11040",
+        "cx27:11042",
+        "--aggregator-band-search",
+        "BDS_B3I:58",
+        "--aggregator-extra-search",
+        "GAL_E5A_Q",
+        "--aggregator-cores",
+        csv(iso),
+    ]
+    rc0, out0, _ = run_gen("--base", BASE, "--node", "cx19", *agg)
+    rc1, out1, _ = run_gen(
+        "--base", BASE, "--node", "cx19", *agg, "--aggregator-pool-cores", csv(iso)
+    )
+    check(
+        rc0 == 0 and rc1 == 0 and out0 == out1,
+        "aggregator: --aggregator-pool-cores equal to --aggregator-cores changes nothing",
+    )
+    rc, out, _ = run_gen(
+        "--base", BASE, "--node", "cx19", *agg, "--aggregator-pool-cores", csv(pool)
+    )
+    pins = _pins(yaml.safe_load(out)) if rc == 0 else {}
+    multi = {k: v for k, v in pins.items() if len(v) > 1}
+    single = {k: v for k, v in pins.items() if len(v) == 1}
+    check(
+        rc == 0
+        and set(multi) >= {"/", "rest_server", "gps_search", "gal_e5a_search", "bds_b3i_search"}
+        and all(set(v) <= set(pool) for v in multi.values())
+        and all(v[0] in iso for v in single.values())
+        and not any(set(v) & set(iso) for v in multi.values()),
+        "aggregator: the searches, REST and root on the pool, every single-cpu stage on "
+        "--aggregator-cores (rc %d)" % rc,
+    )
+    base0 = yaml.safe_load(out0) if rc0 == 0 else {}
+    check(
+        rc == 0
+        and all(
+            base0.get(k, {}).get("cpu_affinity") == v
+            for k, v in single.items()
+            if k not in ("/", "rest_server")
+        ),
+        "aggregator: the single-cpu stages keep the pins --aggregator-cores gives them",
+    )
+    rc, _, err = run_gen(
+        "--base", BASE, "--node", "cx19", *agg, "--aggregator-pool-cores", ","
+    )
+    check(rc != 0 and "empty list" in err, "an empty --aggregator-pool-cores is refused")
+
+    gat = [
+        "--gather-instance",
+        "--gather-cores",
+        "22,23,54,55",
+        "--lane-plan-node",
+        "cx43:10.222.1.43",
+        "--elem-positions-file",
+        "config/elem_positions_taua_20261024_by_dish.json",
+    ]
+    rc0, out0, _ = run_gen("--base", BASE, "--node", "cx19", *gat)
+    rc, out, _ = run_gen(
+        "--base", BASE, "--node", "cx19", *gat, "--gather-pool-cores", "16,17,18,19"
+    )
+    a = yaml.safe_load(out0) if rc0 == 0 else {}
+    b = yaml.safe_load(out) if rc == 0 else {}
+    check(
+        rc0 == 0
+        and rc == 0
+        and b["cpu_affinity"] == [16, 17, 18, 19]
+        and b["rest_server"]["cpu_affinity"] == [16, 17, 18, 19]
+        and b["telem_recv"]["cpu_affinity"] == [16, 17, 18, 19]
+        and b["lane_report_recv"]["cpu_affinity"] == [16, 17]
+        and b["fleet_lane_plan"]["cpu_affinity"] == [16, 17, 18, 19]
+        and b["telem_gather"]["cpu_affinity"] == a["telem_gather"]["cpu_affinity"] == [22]
+        and b["fleet_trim"]["cpu_affinity"] == a["fleet_trim"]["cpu_affinity"] == [23]
+        and b["lane_plan_cx43_0_send"]["cpu_affinity"] == [55],
+        "gather: bufferRecv's workers, the lane plan, REST and root on the pool; the gather, "
+        "the trim and the plan senders keep --gather-cores (rc %d/%d)" % (rc0, rc),
+    )
+
+
 def test_instance_refuses_aggregator_port():
     for flag in ("--gather-instance", "--cube-archive-instance"):
         rc, _, err = run_gen(
