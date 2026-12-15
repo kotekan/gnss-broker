@@ -50,8 +50,9 @@ KEYS = {
     # (GuoWang 1202, 2.046 Mcps) gets its own lanes there, measured, not carried.
     "cover-margin-mhz": 0.0,
     # The combiner's ADR from the plain consecutive-record product (whole-cycle ambiguity), not
-    # its square (half-cycle). Only for a pilot whose replica carries its overlay
-    # (GnssCoherentCombiner adr_full_cycle).
+    # its square (half-cycle). true: a pilot whose replica carries its overlay
+    # (GnssCoherentCombiner adr_full_cycle). "signs": a data chain whose replica takes its data
+    # signs, on the records that had them all (adr_full_cycle_signs, record slot REC_SIGNS).
     "adr-full-cycle": False,
 }
 OPTIONAL = ("primary", "record-cp-mod-chips", "psi-synth", "cover-margin-mhz", "adr-full-cycle")
@@ -185,8 +186,8 @@ def validate(table, descriptors=None):
             bad.append("%s: shared-ref-band must be a band name" % at)
         if not isinstance(r.psi_synth, bool):
             bad.append("%s: psi-synth must be true or false" % at)
-        if not isinstance(r.adr_full_cycle, bool):
-            bad.append("%s: adr-full-cycle must be true or false" % at)
+        if not (isinstance(r.adr_full_cycle, bool) or r.adr_full_cycle == "signs"):
+            bad.append("%s: adr-full-cycle must be true, false or signs" % at)
         if not (_num(r.cover_margin_mhz) and 0.0 <= r.cover_margin_mhz <= 30.0):
             bad.append("%s: cover-margin-mhz must be a number of MHz in [0, 30]" % at)
     return bad

@@ -86,6 +86,9 @@ REC_PH_RE = _G.slot("record.row", "REC_PH_RE")
 REC_PH_IM = _G.slot("record.row", "REC_PH_IM")
 REC_PH_ENERGY = _G.slot("record.row", "REC_PH_ENERGY")
 REC_TRIM_INC = _G.slot("record.row", "REC_TRIM_INC")
+# 1 if the replica carried every data sign of the record (streamed symbols all held, nav pages, a
+# per-PRN overlay), so the prompt keeps its sign; else 0 (gnssRecord.hpp REC_SIGNS).
+REC_SIGNS = _G.slot("record.row", "REC_SIGNS")
 REC_SKY_RE = _G.slot("record.row", "REC_SKY_RE")
 REC_SKY_IM = _G.slot("record.row", "REC_SKY_IM")
 # Bright-satellite projection cost on this row, cos^2 in [0, 1] of the satellite's live element

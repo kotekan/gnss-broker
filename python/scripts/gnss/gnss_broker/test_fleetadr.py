@@ -614,6 +614,33 @@ class TestFrames(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         self.assertIn(" 1:gap13/dark0/silent0/noenergy8/", lines[0])
 
+    def test_a_data_chain_folds_only_the_records_with_their_signs(self):
+        """full_cycle 2: every fifth record lacked its data signs (REC_SIGNS 0) and carries a
+        wrong phase. The plain fold leaves those out and follows the sky; the pilot's plain fold
+        takes them in."""
+        from gnss_broker import telem
+
+        def row(win, r):
+            if (win * 4 + r) % 5 == 0:
+                return {telem.REC_P_RE: -1.0, telem.REC_P_IM: 0.3, telem.REC_SIGNS: 0.0}
+            return {telem.REC_SIGNS: 1.0}
+
+        sky = Sky(n_inst=2)
+        frames = self._frames(sky, range(100, 140), row=row)
+        fl = fa.FleetAdr(hpr=HPR, log=[].append, full_cycle=2)
+        fl.fold_windows(FakeClient(frames), "gps_l5", {1}, now=1000.0)
+        st = fl.sats[1]
+        self.assertEqual(st.arc, 1)
+        self.assertEqual(st.n, 40 * 4 - 40 * 4 // 5)
+        self.assertLess(abs(st.adr - dop_only(sky, st.hop, st.hop0)), 1e-3)
+        pilot = fa.FleetAdr(hpr=HPR, log=[].append, full_cycle=1)
+        pilot.fold_windows(FakeClient(frames), "gps_l5", {1}, now=1000.0)
+        sp = pilot.sats[1]
+        self.assertTrue(
+            sp.arc > 1 or abs(sp.adr - dop_only(sky, sp.hop, sp.hop0)) > 1e-2,
+            (sp.arc, sp.adr - dop_only(sky, sp.hop, sp.hop0)),
+        )
+
     def test_a_frame_decodes_to_the_slots_of_its_rows(self):
         """records_of_frame against the frame's own row(): only the wanted PRNs and the filled
         record slots, a row without prompt energy left out, S from the head and the tail."""

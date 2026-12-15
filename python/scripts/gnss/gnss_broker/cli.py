@@ -1908,7 +1908,10 @@ def build_parser(description):
         "Only for a chain whose replica carries every sign change the signal makes (its overlay "
         "tiled in, the chain table's adr-full-cycle): elsewhere a sign flip between records "
         "would read as half a cycle. The rows say which (fadr_full_cycle) and give the absolute "
-        "fraction's period (fadr_abs_mod, 1 here, 0.5 otherwise). Default 0.",
+        "fraction's period (fadr_abs_mod, 1 here, 0.5 otherwise). 2: the same on a data chain "
+        "whose replica takes its data signs (streamed symbols, nav pages, a per-PRN overlay), "
+        "folding only the records with REC_SIGNS set; the others are left out, as records "
+        "without energy are. Needs a kotekan that writes REC_SIGNS. Default 0.",
     )
     ap.add_argument(
         "--fadr-rate-aid",

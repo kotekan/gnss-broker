@@ -2488,8 +2488,10 @@ def build_n2dual_branch(cfg, node, gpu, chan_idx, freq_ids, args, spds, chain=No
             # to FLEET_TRIM_TAPS_WINDOWS.
             "record_export": FLEET_TRIM_TAPS_WINDOWS * TELEM_RECORDS_PER_FRAME,
             # Whole-cycle ADR on a pilot whose replica carries its overlay (the row's
-            # adr-full-cycle); every other chain keeps the half-cycle one.
+            # adr-full-cycle true), or on a data chain's records that had every data sign
+            # ("signs"); every other chain keeps the half-cycle one.
             **({"adr_full_cycle": True} if row.adr_full_cycle is True else {}),
+            **({"adr_full_cycle_signs": True} if row.adr_full_cycle == "signs" else {}),
             "cpu_affinity": [V["cores"]["combine"]],
         },
     }

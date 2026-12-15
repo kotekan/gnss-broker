@@ -177,6 +177,7 @@ from gnss_broker.telem import (
     REC_PH_IM,
     REC_PH_ENERGY,
     REC_TRIM_INC,
+    REC_SIGNS,
     REC_ANG0,
     REC_PHI0,
     REC_PROJ_COST,
@@ -229,6 +230,7 @@ _ROW_SLOTS = (
     REC_PH_IM,
     REC_PH_ENERGY,
     REC_TRIM_INC,
+    REC_SIGNS,
     REC_ANG0,
     REC_PHI0,
     REC_PROJ_COST,
@@ -659,7 +661,9 @@ def fold_record(
     return ok
 
 
-def records_of_frame(f, want, full_cycle=False, head_scale=False, counts=None):
+def records_of_frame(
+    f, want, full_cycle=False, head_scale=False, counts=None, signs=False
+):
     """{prn: {r: (dop_hz, trim_inc, S_i, proj_cost, proj_k, proj_src, A, ang0, phi0, H, hf)}} for one
     sender's frame, decoded in one pass. Slots 3-5 are the projection slots (gnssRecord.hpp),
     carried for the published row only; the fold reads the first three; slots 6-8 are the
@@ -678,6 +682,10 @@ def records_of_frame(f, want, full_cycle=False, head_scale=False, counts=None):
     been latched there), is passed on unsplit: hf 1, H = A, S as exported. A frame whose first
     record has no boundary (hf 1) latched the full record's scale, so every later head in it is
     driven below 1 and rescaled. counts, a dict, gets 'scaled' and 'unsplit' added up.
+
+    signs (with full_cycle): a data chain whose replica takes its data signs. Only the records
+    with REC_SIGNS set are returned: the others may have flipped sign, and an instance without a
+    record at a hop does not vouch for that step (fold_record).
     """
     idx = f._index()
     row_bytes = f.row_total * 4
@@ -697,9 +705,22 @@ def records_of_frame(f, want, full_cycle=False, head_scale=False, counts=None):
             continue
         base_r = _HDR_BYTES + r * f.n_prn * row_bytes
         for prn, off in rows:
-            dop, p_re, p_im, e, h_re, h_im, h_e, trim, ang0, phi0, cost, k, src = unpack(
-                buf, base_r + off
-            )
+            (
+                dop,
+                p_re,
+                p_im,
+                e,
+                h_re,
+                h_im,
+                h_e,
+                trim,
+                sgn,
+                ang0,
+                phi0,
+                cost,
+                k,
+                src,
+            ) = unpack(buf, base_r + off)
             if e <= 0.0:
                 if head_scale and prn not in first:
                     first[prn] = None  # it may still have run, and the pack latched there
@@ -747,6 +768,8 @@ def records_of_frame(f, want, full_cycle=False, head_scale=False, counts=None):
                 else:
                     T = A - H
                     S = H * H + T * T
+            if signs and sgn != 1.0:
+                continue
             out.setdefault(prn, {})[r] = (
                 dop,
                 trim,
@@ -790,8 +813,10 @@ class FleetAdr(object):
         unwrap. skip_ms: (start, end, period) in ms of absolute time, the window whose records are
         not published from (module note); it needs set_t0. head_scale: "" (off), "path-b" (every
         sender) or "path-b:cx19,cx27" (those nodes' senders): the senders export the path-B head
-        (module note, records_of_frame)."""
+        (module note, records_of_frame). full_cycle 2: the plain fold on a data chain, from the
+        records whose replica took every data sign only (records_of_frame signs)."""
         self.full_cycle = bool(full_cycle)
+        self.signs = full_cycle == 2
         self.rate_aid = bool(rate_aid)
         self.skip = tuple(float(x) for x in skip_ms) if skip_ms else None
         if self.skip is not None and not (
@@ -1072,7 +1097,12 @@ class FleetAdr(object):
                     self.head_scale is not None and inst.split(".", 1)[0] in self.head_scale
                 )
                 for prn, recs in records_of_frame(
-                    f, want, self.full_cycle, head_scale=hs, counts=self.head_counts
+                    f,
+                    want,
+                    self.full_cycle,
+                    head_scale=hs,
+                    counts=self.head_counts,
+                    signs=self.signs,
                 ).items():
                     for r, v in recs.items():
                         by_hop[hops[r]].setdefault(prn, {})[inst] = v
@@ -1321,7 +1351,7 @@ def stage_fleet_adr(ctx):
             hps=hps,
             grid_s=None if hps == HPS else 1.0,
             min_inst=min(2, int(ctx.args.dll_min_instances)),
-            full_cycle=bool(getattr(ctx.args, "fadr_full_cycle", 0)),
+            full_cycle=int(getattr(ctx.args, "fadr_full_cycle", 0)),
             rate_aid=bool(getattr(ctx.args, "fadr_rate_aid", 0)),
             skip_ms=[float(x) for x in str(getattr(ctx.args, "fadr_skip_ms", "") or "").split(",") if x]
             or None,
