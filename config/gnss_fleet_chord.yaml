@@ -1249,17 +1249,14 @@ nodes:
     # after the aggregator (#211). A host must already be in config/chord_gnss_node.yaml with
     # its combs read from its taps.
     #
-    # cx19 is the N2-projection control again (KV 2026-12-10): without GnssN2Project, recv1's files
-    # keep the satellites at full power on cx19's channels beside the projected nodes' (same sky, same
-    # time). "off" is quoted: a bare `off` is YAML false, which flags_from() omits, and cx19 would
-    # inherit common's `live`. The fleet's split: cx19 no projection; every other node the fleet
-    # lane plan (KV 12-11: cx27, cx44 and cx47 moved off the old fixed lane transfers).
-    # Cycle i layout (KV 12-12): cx19 the control; every other node takes the W dumps for gps_l2pw
+    # No control node since 12-15 (KV, winter break): cx19 projects like the rest. Every node runs
+    # the fleet lane plan (KV 12-11: cx27, cx44 and cx47 moved off the old fixed lane transfers).
+    # Every node takes the W dumps for gps_l2pw
     # (pw-relay; the relay fans the WBIT stream out to every node that connects); all but cx47 + cx52
     # measure for the model-lane gate (relay model_sources.py "gate"), so cx47 + cx52 are the
     # ungated reference for the 1268 MHz read. pw-relay is the mirror relay's serving side,
     # cx40's 100G address (gnss-mirror-relay, GNSS_MIRROR_SERVE).
-    cx19: {n2-project: "off"}
+    cx19: {pw-relay: 10.225.1.40, fleet-lane-plan: true, n2-project-lane-model-measure-every: 4}
     cx27: {pw-relay: 10.225.1.40, fleet-lane-plan: true, n2-project-lane-model-measure-every: 4}
     cx42: {pw-relay: 10.225.1.40, fleet-lane-plan: true, n2-project-lane-model-measure-every: 4}
     # rows-capture: a REST-armed gate on GPU 0's shared tiles and control-block arrays (every
