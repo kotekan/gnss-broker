@@ -1217,6 +1217,11 @@ chains:
   # clock (gnss_ephemeris.group_delay_s). Every Galileo satellite carries E1, so no
   # signal-capability.
     gal_e1c:
+    # The fleet ADR folds the plain prompt: see gps_l5. The overlay comes from the nav-symbol index,
+    # and the exported prompt kept its sign record to record (12-15, sign_poll.py after the cx40 move:
+    # gal_e1c 0.005 %, gps_l1c 0.001 %, bds_b1c 0.009 % of steps on cx27/43/44/52, 0 on cx19/42/51;
+    # gps_l5 0.003-0.05 %); the cx51 E1C flips of 12-13 are gone.
+        fadr-full-cycle: 1
         signal: gal_e1c
         presence-admit-displaced: true
         seed-phase-transport: true
@@ -1248,6 +1253,11 @@ chains:
   # bias product carries it (gnss_ephemeris.group_delay_s). BDS-3 only: signals.py's PRN floor
   # arms the capability gate.
     bds_b1c:
+    # The fleet ADR folds the plain prompt: see gps_l5. The overlay comes from the nav-symbol index,
+    # and the exported prompt kept its sign record to record (12-15, sign_poll.py after the cx40 move:
+    # gal_e1c 0.005 %, gps_l1c 0.001 %, bds_b1c 0.009 % of steps on cx27/43/44/52, 0 on cx19/42/51;
+    # gps_l5 0.003-0.05 %); the cx51 E1C flips of 12-13 are gone.
+        fadr-full-cycle: 1
         signal: bds_b1c
         # The overlay's index on every seed: the absolute code period at ref_hop, in BDT.
         dr-nav-symbols: true
@@ -1275,6 +1285,11 @@ chains:
   # bds_b1c (the 1800-period L1CO, frames on multiples of 18 s of GPS time). Model-primary with
   # no detectors, seeded from BRDC and gps_l5's clock.
     gps_l1c:
+    # The fleet ADR folds the plain prompt: see gps_l5. The overlay comes from the nav-symbol index,
+    # and the exported prompt kept its sign record to record (12-15, sign_poll.py after the cx40 move:
+    # gal_e1c 0.005 %, gps_l1c 0.001 %, bds_b1c 0.009 % of steps on cx27/43/44/52, 0 on cx19/42/51;
+    # gps_l5 0.003-0.05 %); the cx51 E1C flips of 12-13 are gone.
+        fadr-full-cycle: 1
         signal: gps_l1c
         # The overlay's index on every seed: the absolute code period at ref_hop, in GPS time.
         dr-nav-symbols: true
