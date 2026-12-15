@@ -230,14 +230,16 @@ gnss_component() {
         # MPHS phase models; the site sender on 12090/12091, the nodes' GnssMirrorRecv on
         # 12092/12093, ~20 MB/s per node) and the semi-codeless W dumps (WBIT; the site's
         # GnssPwDespread on 12094, the nodes' GnssPwRecv on 12095, ~0.5 MB/s per satellite per
-        # node). Standalone; no capture unless asked for. GNSS_MIRROR_LISTEN (the senders' side)
+        # node). Standalone; GNSS_MIRROR_CAPTURE (a directory) captures the MPHS records only.
+        # GNSS_MIRROR_LISTEN (the senders' side)
         # and GNSS_MIRROR_SERVE (the nodes' side; their generated pw-relay) move it to another
         # host (drop-ins). On cx40 the site sender is local (127.0.0.1) and the nodes connect on
         # the 100G (10.225.1.40).
         local ml=${GNSS_MIRROR_LISTEN:-127.0.0.1}
         GNSS_EXEC=(/usr/bin/python3 -u "$GNSS_K/scripts/gnss/site/mirror_relay.py" run
                    --listen-mirr "$ml:12090" --listen-mphs "$ml:12091"
-                   --listen-wbit "$ml:12094" --serve "${GNSS_MIRROR_SERVE:-10.225.1.40}")
+                   --listen-wbit "$ml:12094" --serve "${GNSS_MIRROR_SERVE:-10.225.1.40}"
+                   ${GNSS_MIRROR_CAPTURE:+--capture "$GNSS_MIRROR_CAPTURE"})
         ;;
 
     fengine)
