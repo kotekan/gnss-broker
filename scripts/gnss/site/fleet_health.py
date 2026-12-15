@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only health watch of the CHORD GNSS fleet, for cron on the gnss VM (every 5 min):
+"""Read-only health watch of the CHORD GNSS fleet, for cron on cx40 (every 5 min):
 
     */5 * * * * flock -n /var/tmp/gnss-logs/.fleet_health.lock /home/kvand/gnss/venv/bin/python3 \\
         /home/kvand/gnss/gnss-broker/scripts/gnss/site/fleet_health.py

@@ -1,5 +1,5 @@
 #!/home/kvand/gnss/venv/bin/python3
-"""Fetch CelesTrak OMMs (GP data, FORMAT=json) for one launch and keep them. Cron, on the gnss VM.
+"""Fetch CelesTrak OMMs (GP data, FORMAT=json) for one launch and keep them. Cron, on cx40.
 
     53 */6 * * *  /home/kvand/gnss/gnss-broker/scripts/gnss/site/omm_refresh.py
 

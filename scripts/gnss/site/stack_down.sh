@@ -3,7 +3,7 @@
 # order, archiving its logs first.
 #
 # The live stack is not stopped here: the broker, gather, aggregator, obs writers, rail recorder
-# and live viewer run under systemd on the gnss VM (gnss-stack.target); stop them there
+# and live viewer run under systemd on cx40 (gnss-stack.target); stop them there
 # (docs/CHORD_GNSS_RUNBOOK.md). This covers only the cube leg on cf06, and its log archiving
 # covers only cf06's own /tmp.
 #

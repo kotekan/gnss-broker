@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The orbit archive: every orbit, clock and code table CHORD's GNSS tracking reads, kept so a
-later analysis can ask what was known at a given time. Cron, on the gnss VM.
+later analysis can ask what was known at a given time. Cron, on cx40.
 
     */5 * * * *  flock -n /var/tmp/gnss-logs/.orbit_archive.lock /home/kvand/gnss/gnss-broker/scripts/gnss/site/orbit_archive.py collect
 

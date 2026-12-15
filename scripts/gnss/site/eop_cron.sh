@@ -1,5 +1,5 @@
 #!/bin/bash
-# Keep the on-disk GNSS node configs' EOP table ahead of the clock. Cron, daily, on the gnss VM.
+# Keep the on-disk GNSS node configs' EOP table ahead of the clock. Cron, daily, on cx40.
 #
 # The EOP table is a rolling window of a few days, and a node asked for a time past its last
 # entry does not degrade: the stock telescope block sets fatal_eop_out_of_range, so kotekan

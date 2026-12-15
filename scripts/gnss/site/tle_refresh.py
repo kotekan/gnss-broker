@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Keep the Celestrak TLE caches fresh. Cron, on the gnss VM.
+"""Keep the Celestrak TLE caches fresh. Cron, on cx40.
 
-    41 */6 * * *  /home/kvand/gnss/kotekan/scripts/gnss/site/tle_refresh.py
+    41 */6 * * *  /home/kvand/gnss/gnss-broker/scripts/gnss/site/tle_refresh.py
 
 gps_beamtrack.load_gps_satellites caches each Celestrak group as
 ~/.cache/kotekan_gps/tle_<GROUP>.txt and downloads it again only when it is missing or the

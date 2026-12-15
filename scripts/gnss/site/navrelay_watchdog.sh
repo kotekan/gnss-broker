@@ -1,6 +1,6 @@
 #!/bin/bash
 # Restart gnss-navrelay when it is connected to the site's sender but has passed no records for
-# two minutes. Cron, every minute, on the gnss VM:
+# two minutes. Cron, every minute, on the relay's host (cx40, beside the site's sender):
 #
 #     * * * * * flock -n /var/tmp/gnss-logs/.navrelay_watchdog.lock /home/kvand/gnss/gnss-broker/scripts/gnss/site/navrelay_watchdog.sh
 #
@@ -14,12 +14,18 @@
 # sender at all (the site is down or restarting) there is nothing a restart would fix. At most
 # one restart per 10 minutes. One line per action to NAVRELAY_WATCHDOG_LOG.
 #
-# env: NAVRELAY_LOG (default /var/tmp/gnss-logs/navrelay.log), NAVRELAY_PORT (12080),
+# env: NAVRELAY_LOG (default: the unit's StandardOutput= file, else
+#      /var/tmp/gnss-logs/navrelay.log), NAVRELAY_PORT (12080),
 #      NAVRELAY_WATCHDOG_LOG (/var/tmp/gnss-logs/navrelay_watchdog.log), NAVRELAY_WATCHDOG_DRY (1: log only)
 set -u
 # cron gives no session environment; systemctl --user needs the user's runtime directory.
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
-LOG=${NAVRELAY_LOG:-/var/tmp/gnss-logs/navrelay.log}
+# The file the unit appends to, the last StandardOutput= of the unit and its drop-ins (cx40's
+# cx40.conf sends it to /var/tmp/kvand-sa/live/navrelay.log). Reading the wrong file finds no
+# fresh "nothing" lines and the watchdog never acts.
+unit_log=$(systemctl --user cat gnss-navrelay 2>/dev/null |
+    sed -n 's/^StandardOutput=\(append\|file\|truncate\)://p' | tail -n 1)
+LOG=${NAVRELAY_LOG:-${unit_log:-/var/tmp/gnss-logs/navrelay.log}}
 PORT=${NAVRELAY_PORT:-12080}
 OUT=${NAVRELAY_WATCHDOG_LOG:-/var/tmp/gnss-logs/navrelay_watchdog.log}
 STAMP=/var/tmp/gnss-logs/.navrelay_watchdog.last

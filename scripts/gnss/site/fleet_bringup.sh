@@ -20,7 +20,8 @@
 #   7. after ~15 min of node uptime, fleet_health.py; any band whose shared models disagree
 #      (R < 0.95) gets every node restarted (re-pin) and is judged again, up to --repin-max.
 #
-# Runs on fermata (it ssh-es to the nodes, gnss, choco and cf06). Log: stdout.
+# Runs on fermata (it ssh-es to the nodes, the stack's host cx40, choco and cf06). Log: stdout.
+# GNSS_STACK_HOST names another stack host (the gnss VM before 12-15).
 set -u
 DRY=0; REPIN_MAX=1
 while [ $# -gt 0 ]; do case "$1" in
@@ -32,6 +33,7 @@ BIN=${1:?usage: fleet_bringup.sh [--dry-run] [--repin-max N] BIN [NODE ...]}; sh
 NODES=${*:-cx19 cx27 cx42 cx43 cx44 cx47 cx51 cx52}
 K=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 PY=/home/kvand/gnss/venv/bin/python3
+STACK=${GNSS_STACK_HOST:-cx40}   # gather, aggregator, broker, fleet_health
 say() { echo "$(date -u +%T) $*"; }
 die() { say "STOP: $*"; exit 1; }
 now() { date -u +%s; }
@@ -68,7 +70,7 @@ say "preflight PASS ($f0)"
 
 # -- 2. aggregator + gather -----------------------------------------------------------------
 say "gather + aggregator restart"
-ssh gnss 'systemctl --user restart gnss-gather && sleep 10 && systemctl --user restart gnss-aggregator && sleep 20; for u in gnss-gather gnss-aggregator; do printf "%s %s | " $u "$(systemctl --user is-active $u)"; done; echo'
+ssh "$STACK" 'systemctl --user restart gnss-gather && sleep 10 && systemctl --user restart gnss-aggregator && sleep 20; for u in gnss-gather gnss-aggregator; do printf "%s %s | " $u "$(systemctl --user is-active $u)"; done; echo'
 t_agg=$(now)
 
 # -- 3. nodes ----------------------------------------------------------------------------------
@@ -94,7 +96,7 @@ done
 say "frames advancing on every node"
 
 # -- 5. frame0 + recv1 -----------------------------------------------------------------------------
-ssh gnss "timeout 120 $PY /home/kvand/gnss/gnss-broker/scripts/gnss/site/gw_frame0_sync.py 2>&1 | tail -1"
+ssh "$STACK" "timeout 120 $PY /home/kvand/gnss/gnss-broker/scripts/gnss/site/gw_frame0_sync.py 2>&1 | tail -1"
 # recv1 after the nodes, as stop, then start once its process is gone: its ConfigTracker remembers
 # each sender's config and build, and a sender that reconnects with different content is fatal to
 # it (the manifest's n2-send note). A single restart can race the old listening sockets.
@@ -131,14 +133,14 @@ if [ -n "$qs" ]; then
 else tq=$t_min; fi
 say "broker restart at $(date -u -d @"$tq" +%T)"
 until [ "$(now)" -ge "$tq" ]; do sleep 5; done
-ssh gnss 'systemctl --user restart gnss-broker'
+ssh "$STACK" 'systemctl --user restart gnss-broker'
 # The bootstrap is remembered once seen: fleet_health reads the log's last 30 MB, about 10 min of
 # broker log, so it ages out while the bias is still settling. The bias is a float (-2.0), compared
 # in whole Hz: bash's -le refuses a decimal, which failed this gate on every run (12-12).
 t_b=$(now); ok=""; boot=0
 until [ "$(now)" -ge $(( t_b + 600 )) ]; do
     sleep 30
-    st=$(ssh gnss "timeout 60 $PY /home/kvand/gnss/gnss-broker/scripts/gnss/site/fleet_health.py --status /tmp/fleet_bringup_health.json --log /dev/null --window-s 240 >/dev/null 2>&1; python3 -c 'import json; c=json.load(open(\"/tmp/fleet_bringup_health.json\"))[\"clock\"]; print(c.get(\"bootstraps\"), c.get(\"rerolls\"), c.get(\"stale_ignored\"), c.get(\"bias_hz\"))'")
+    st=$(ssh "$STACK" "timeout 60 $PY /home/kvand/gnss/gnss-broker/scripts/gnss/site/fleet_health.py --status /tmp/fleet_bringup_health.json --log /dev/null --window-s 240 >/dev/null 2>&1; python3 -c 'import json; c=json.load(open(\"/tmp/fleet_bringup_health.json\"))[\"clock\"]; print(c.get(\"bootstraps\"), c.get(\"rerolls\"), c.get(\"stale_ignored\"), c.get(\"bias_hz\"))'")
     set -- $st
     [ "${1:-0}" != 0 ] && boot=1
     hz=${4%%.*}; hz=${hz#-}
@@ -149,8 +151,8 @@ say "broker clock good (bootstraps/rerolls/stale/bias: $st)"
 
 # -- 7. pins ---------------------------------------------------------------------------------------
 judge() {  # waits for the nodes to settle, prints the bad pin bands
-    until ssh gnss "timeout 90 $PY /home/kvand/gnss/gnss-broker/scripts/gnss/site/fleet_health.py --status /tmp/fleet_bringup_health.json --log /dev/null >/dev/null 2>&1; python3 -c 'import json,sys; p=json.load(open(\"/tmp/fleet_bringup_health.json\"))[\"pin\"]; sys.exit(1 if any(r.get(\"settling\") for r in p.values()) else 0)'"; do sleep 60; done
-    ssh gnss "python3 -c 'import json; p=json.load(open(\"/tmp/fleet_bringup_health.json\"))[\"pin\"]; print(\" \".join(b for b, r in sorted(p.items()) if r.get(\"bad\")))'"
+    until ssh "$STACK" "timeout 90 $PY /home/kvand/gnss/gnss-broker/scripts/gnss/site/fleet_health.py --status /tmp/fleet_bringup_health.json --log /dev/null >/dev/null 2>&1; python3 -c 'import json,sys; p=json.load(open(\"/tmp/fleet_bringup_health.json\"))[\"pin\"]; sys.exit(1 if any(r.get(\"settling\") for r in p.values()) else 0)'"; do sleep 60; done
+    ssh "$STACK" "python3 -c 'import json; p=json.load(open(\"/tmp/fleet_bringup_health.json\"))[\"pin\"]; print(\" \".join(b for b, r in sorted(p.items()) if r.get(\"bad\")))'"
 }
 for i in $(seq 0 "$REPIN_MAX"); do
     bad=$(judge)
@@ -158,6 +160,6 @@ for i in $(seq 0 "$REPIN_MAX"); do
     [ "$i" -lt "$REPIN_MAX" ] || die "models still disagree after $REPIN_MAX re-pin(s): $bad"
     say "models pinned apart on: $bad -- re-pin restart of every node"; all_up
 done
-ssh gnss "$PY /home/kvand/gnss/gnss-broker/scripts/gnss/site/fleet_health.py --print --log /dev/null --status /tmp/fleet_bringup_health.json | tail -1"
+ssh "$STACK" "$PY /home/kvand/gnss/gnss-broker/scripts/gnss/site/fleet_health.py --print --log /dev/null --status /tmp/fleet_bringup_health.json | tail -1"
 (cd "$K" && $PY config/gnss_fleet.py combs 2>&1 | tail -9)
 say "BRINGUP DONE"
