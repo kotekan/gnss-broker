@@ -200,9 +200,11 @@ common:
     # gps_l1ca: L1 C/A's lanes (lane-serve above) over L2 P(Y), for the satellites with no L2C
     # lane (the relay sends a satellite's lane from the chain measured nearest the targets);
     # carried 350 MHz by the phase table's L1 knots (inst_phase_table.py models).
+    # gps_l2pw: L2 P(Y)'s own lanes, for the Block IIR satellites since the site models their
+    # carrier (12-15); nearer the targets than L1 C/A's, so they win where both exist.
     fleet-lane-transfer: [gps_l2c:1207.1-1248.1, gal_e6:1248.3-1273.6, gal_e6:1283.9-1304.9,
                           glo_l2of:1237.9-1258.2, qzss_l2c:1226.6-1228.6,
-                          gps_l1ca:1207.1-1248.1]
+                          gps_l2pw:1207.1-1248.1, gps_l1ca:1207.1-1248.1]
     # Channels exempt from first-stage (SK) RFI excision, absolute freq_id ranges
     # (freq_id = MHz / 0.1953125): the GNSS main lobes, one chip rate either side of each
     # carrier (10.23 MHz; E6-C's 5.115 MHz at the top), at 1176.45 (L5/E5a/B2a), 1202.025
