@@ -993,11 +993,10 @@ chains:
   # Code phases are P chips (10.23 Mcps, 29.3 m). Model-primary with no detectors: the seed is
   # the ephemeris and the adopted joint clock, and the fleet loop closes on the node's own
   # despread of P(Y). It consumes the joint state and contributes no band of its own (gps_l2c
-  # already gives L2's). Satellites as gps_l2c's: the site's carrier and code for a satellite
-  # come from its L2C track, so a satellite without L2C has no dumps and its lanes stay dark.
+  # already gives L2's). Every GPS block: the site's carrier and code for a satellite come from
+  # its L2C track, or for a Block IIR satellite (no L2C) from its broadcast orbit and clock.
     gps_l2pw:
         signal: gps_l2pw
-        signal-capability: gps_l2c
         dr-clock-adopt: true
         seed-phase-transport: true
         presence-admit-displaced: true
