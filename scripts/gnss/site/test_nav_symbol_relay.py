@@ -192,6 +192,94 @@ class Take(unittest.TestCase):
         self.assertEqual(r.counts["L2C_CM"][3], 1)
 
 
+class Confidence(unittest.TestCase):
+    """--min-conf / --prn-gate-conf: low-confidence symbols are withheld, so the node despreads
+    the records that need them unwiped instead of with a sign that may be wrong."""
+
+    def relay(self, **kw):
+        r = Take.relay(Take())
+        r.a = types.SimpleNamespace(accept_unresolved=False, **kw)
+        r.conf_sigs = None
+        r.targets = dict(r.targets, BDS_B2B_I=["x"], GW_1202=["y"])
+        return r
+
+    def rec(self, sig, prn, sym0, signs, conf, sys_="C"):
+        return R.parse(R.pack(1, sys_, sig, prn, 7, True, sym0, signs, conf=conf)[4:])
+
+    def test_conf_round_trip(self):
+        r = self.rec(2, 25, 100, [1, -1, 1], [255, 16, 0])
+        self.assertEqual(r["conf"], [255, 16, 0])
+        self.assertIsNone(R.parse(R.pack(1, "C", 2, 25, 7, True, 100, [1])[4:])["conf"])
+
+    def test_gates_off_post_the_record_whole(self):
+        r = self.relay()
+        r.take(self.rec(2, 25, 100, [1, -1, 1], [255, 0, 255]), time.time())
+        self.assertEqual(
+            r.pending["BDS_B2B_I"], [dict(prn=25, sym0=100, signs="+-+", stream_id=7)]
+        )
+
+    def test_low_symbols_are_withheld(self):
+        r = self.relay(min_conf=2.0)
+        rec = self.rec(2, 25, 100, [1, -1, 1, -1, 1, -1], [255, 255, 31, 255, 32, 0])
+        r.take(rec, time.time())
+        self.assertEqual(
+            r.pending["BDS_B2B_I"],
+            [
+                dict(prn=25, sym0=100, signs="+-", stream_id=7),
+                dict(prn=25, sym0=103, signs="-+", stream_id=7),
+            ],
+        )
+        self.assertEqual(r.withheld["B2B_I"][0], 2)
+
+    def test_guowang_frames_follow_the_runs(self):
+        r = self.relay(min_conf=2.0)
+        r.take(self.rec(9, 703, 1000, [1, -1, -1], [255, 0, 255], sys_="W"), time.time())
+        self.assertEqual(
+            r.pending["GW_1202"],
+            [
+                dict(prn=703, sym0=2000, signs="++", stream_id=7),
+                dict(prn=703, sym0=2004, signs="--", stream_id=7),
+            ],
+        )
+
+    def test_a_weak_prn_is_gated_and_comes_back_above_1p5x(self):
+        # 1 ms B2b symbols, 1000 per record = 1 s; a 1 s average follows within a few records
+        r = self.relay(prn_gate_conf=4.0, prn_gate_s=1.0)
+        weak, mid, strong = [16] * 1000, [80] * 1000, [255] * 1000  # 1, 5, 15.9 sigma
+        for k in range(6):
+            r.take(self.rec(2, 32, 1000 * k, [1] * 1000, weak), time.time())
+        self.assertTrue(r.gate[(2, 32)][1])
+        n_before = len(r.pending.get("BDS_B2B_I", []))
+        for k in range(6, 12):
+            r.take(self.rec(2, 32, 1000 * k, [1] * 1000, mid), time.time())
+        self.assertTrue(r.gate[(2, 32)][1], "5 sigma is above the gate but below 1.5x 4")
+        self.assertEqual(len(r.pending.get("BDS_B2B_I", [])), n_before)
+        for k in range(12, 18):
+            r.take(self.rec(2, 32, 1000 * k, [1] * 1000, strong), time.time())
+        self.assertFalse(r.gate[(2, 32)][1])
+        self.assertGreater(len(r.pending["BDS_B2B_I"]), n_before)
+        self.assertIn(32, r.withheld["B2B_I"][1])
+
+    def test_post_conf_sends_sigma_per_frame(self):
+        r = self.relay(min_conf=2.0, post_conf=True)
+        r.take(self.rec(9, 703, 1000, [1, -1, -1], [255, 0, 64], sys_="W"), time.time())
+        self.assertEqual(
+            r.pending["GW_1202"],
+            [
+                dict(prn=703, sym0=2000, signs="++", stream_id=7, conf=[15.9375, 15.9375]),
+                dict(prn=703, sym0=2004, signs="--", stream_id=7, conf=[4.0, 4.0]),
+            ],
+        )
+
+    def test_conf_sigs_limit_the_gates(self):
+        r = self.relay(min_conf=2.0)
+        r.conf_sigs = {9}
+        r.take(self.rec(2, 25, 100, [1, -1], [255, 0]), time.time())
+        self.assertEqual(
+            r.pending["BDS_B2B_I"], [dict(prn=25, sym0=100, signs="+-", stream_id=7)]
+        )
+
+
 class KeepAlive(unittest.TestCase):
     def test_batches_share_one_connection(self):
         peers = []

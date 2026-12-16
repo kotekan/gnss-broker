@@ -4,6 +4,7 @@ gx10, through an SSH tunnel to this host) to the node chains that wipe them from
 (gnssTrackChain.hpp, set_nav_symbols).
 
   run   [--listen HOST:PORT] [--capture DIR] [--keep-hours H] [--accept-unresolved]
+        [--min-conf C] [--prn-gate-conf G] [--prn-gate-s S] [--conf-sigs SIG,SIG]
         Accept the sender on --listen (127.0.0.1:12080) and parse its records. Every
         --batch-ms, POST the new symbols of each signal to every chain row that takes them:
         the rows with set_nav_symbols_endpoint in the generated node configs, keyed by their
@@ -12,6 +13,13 @@ gx10, through an SSH tunnel to this host) to the node chains that wipe them from
         file in DIR; files older than H hours are deleted. Once a minute the log gives, per
         signal, how old the symbols were on arrival (arrival - transmit time of their start)
         and what was dropped.
+        Confidence (flag bit 1, |proj|/sigma): a symbol below --min-conf is withheld, and so is
+        every symbol of a PRN whose record-median confidence, averaged over --prn-gate-s, is
+        below --prn-gate-conf (it posts again above 1.5x that). A withheld symbol is missing
+        at the node, whose records that need it despread unwiped (REC_SIGNS 0) rather than with
+        a sign that may be wrong. Both are off at 0 (the default) and apply to --conf-sigs only
+        (default every sign signal). --post-conf also sends each symbol's confidence (sigma)
+        as a row's "conf" array, for a node that weights or masks by it (kotekan kv/nav-conf).
   parse FILE
         Print the records of a capture file.
 
@@ -33,6 +41,7 @@ import argparse
 import glob
 import http.client
 import json
+import math
 import os
 import queue
 import re
@@ -118,6 +127,7 @@ SIG_T = {
     12: 0.004,
     13: 0.002,
 }
+CONF_SCALE = 16.0  # a conf byte is |proj|/sigma x 16
 GPS_EPOCH_UNIX = 315964800.0
 GPS_MINUS_UTC_S = 18.0  # leap seconds since the GPS epoch, unchanged since 2017
 BDT_MINUS_GPST_S = -14.0
@@ -143,9 +153,11 @@ def pack(
     t_out=0.0,
     rx=0.0,
     values=None,
+    conf=None,
 ):
     """One record, with its length prefix (the sender's side; for tests and replays). With
-    `values`, the signs are zero and the values follow (flag bit 2)."""
+    `values`, the signs are zero and the values follow (flag bit 2). With `conf` (u8 per
+    symbol, |proj|/sigma x 16), flag bit 1 and the bytes after the signs."""
     n = len(values) if values is not None else len(signs)
     bits = bytearray((n + 7) // 8)
     if values is None:
@@ -160,13 +172,15 @@ def pack(
         sig,
         prn,
         stream_id,
-        (1 if resolved else 0) | (4 if values is not None else 0),
+        (1 if resolved else 0) | (2 if conf is not None else 0) | (4 if values is not None else 0),
         n,
         sym0,
         t_dec,
         t_out,
         rx,
     ) + bytes(bits)
+    if conf is not None:
+        body += bytes(conf)
     if values is not None:
         body += bytes(values)
     return struct.pack("<I", len(body)) + body
@@ -198,6 +212,7 @@ def parse(body):
         raise ValueError("record shorter than its %d symbols" % n)
     bits = body[HEAD.size : HEAD.size + nb]
     signs = "".join("-" if bits[k // 8] >> (k % 8) & 1 else "+" for k in range(n))
+    cf = list(body[HEAD.size + nb : HEAD.size + nb + conf]) if conf else None
     values = None
     if flags & 4:
         at = HEAD.size + nb + conf
@@ -212,6 +227,7 @@ def parse(body):
         n=n,
         sym0=sym0,
         signs=signs,
+        conf=cf,
         values=values,
         t_dec=t_dec,
         t_out=t_out,
@@ -346,6 +362,10 @@ class Relay:
         self.unresolved_sigs = (
             ACCEPT_UNRESOLVED if sigs is None else {int(x) for x in sigs.split(",") if x}
         )
+        cs = getattr(a, "conf_sigs", None)
+        self.conf_sigs = (
+            None if not cs else {int(x) for x in cs.split(",") if x}
+        )  # None: every sign signal
         self.cap_q = queue.Queue(maxsize=CAPTURE_QUEUE_MAX)
         self.cap_dropped = 0
         if a.capture:
@@ -417,17 +437,70 @@ class Relay:
                     values=rec["values"],
                     stream_id=rec["stream_id"],
                 )
+                rows = [row]
             else:
                 k = FRAMES_PER_SYMBOL.get(rec["sig"], 1)
-                row = dict(
-                    prn=rec["prn"],
-                    sym0=rec["sym0"] * k,
-                    signs="".join(c * k for c in rec["signs"]),
-                    stream_id=rec["stream_id"],
-                )
+                rows = []
+                post_conf = getattr(self.a, "post_conf", False) and rec.get("conf")
+                for i, j in self.confident_runs(rec, name):
+                    row = dict(
+                        prn=rec["prn"],
+                        sym0=(rec["sym0"] + i) * k,
+                        signs="".join(c * k for c in rec["signs"][i:j]),
+                        stream_id=rec["stream_id"],
+                    )
+                    if post_conf:
+                        row["conf"] = [
+                            x / CONF_SCALE for x in rec["conf"][i:j] for _ in range(k)
+                        ]
+                    rows.append(row)
             with self.lock:
                 for desc in descs:
-                    self.pending.setdefault(desc, []).append(row)
+                    self.pending.setdefault(desc, []).extend(rows)
+
+    def confident_runs(self, rec, name):
+        """[(i, j), ...]: the record's symbol runs [i, j) that go out. All of it without conf
+        or with the gate off; none while its PRN is gated; else the runs at or above
+        --min-conf. Withheld symbols are counted per signal (and gated PRNs named) for the
+        minute's line."""
+        n, cf = rec["n"], rec.get("conf")
+        mc = getattr(self.a, "min_conf", 0.0) or 0.0
+        gc = getattr(self.a, "prn_gate_conf", 0.0) or 0.0
+        sigs = getattr(self, "conf_sigs", None)
+        if cf is None or (mc <= 0.0 and gc <= 0.0) or (sigs is not None and rec["sig"] not in sigs):
+            return [(0, n)]
+        if not hasattr(self, "gate"):
+            self.gate, self.withheld = {}, {}
+        w = self.withheld.setdefault(name, [0, set()])
+        if gc > 0.0:
+            key = (rec["sig"], rec["prn"])
+            med = sorted(cf)[n // 2] / CONF_SCALE
+            T = SIG_T.get(rec["sig"], 0.001)
+            alpha = 1.0 - math.exp(-n * T / max(getattr(self.a, "prn_gate_s", 10.0), 1e-3))
+            ema, gated = self.gate.get(key, (med, False))
+            ema += alpha * (med - ema)
+            gated = ema < 1.5 * gc if gated else ema < gc
+            self.gate[key] = (ema, gated)
+            if gated:
+                w[0] += n
+                w[1].add(rec["prn"])
+                return []
+        if mc <= 0.0:
+            return [(0, n)]
+        bar = mc * CONF_SCALE
+        runs, i = [], None
+        for j, c in enumerate(cf):
+            if c >= bar:
+                if i is None:
+                    i = j
+            else:
+                w[0] += 1
+                if i is not None:
+                    runs.append((i, j))
+                    i = None
+        if i is not None:
+            runs.append((i, n))
+        return runs
 
     def dispatch(self):
         while True:
@@ -463,6 +536,17 @@ class Relay:
                         " (%d DROPPED: values/signs mismatch)" % c[3] if c[3] else "",
                     )
                 )
+            wh = getattr(self, "withheld", {})
+            if wh:
+                parts.append(
+                    "WITHHELD (conf) "
+                    + ", ".join(
+                        "%s %d sym%s" % (nm, v[0], " gated PRN %s" % ",".join(map(str, sorted(v[1]))) if v[1] else "")
+                        for nm, v in sorted(wh.items())
+                        if v[0]
+                    )
+                )
+                self.withheld = {}
             self.counts, self.ages = {}, {}
             tg = [t for ts in self.targets.values() for t in ts]
             slow = []
@@ -573,6 +657,33 @@ def main():
         default=",".join(str(x) for x in sorted(ACCEPT_UNRESOLVED)),
         help="signals (wire sig numbers, SIG,SIG) whose unresolved symbols pass: a sender "
         "must keep one sign for a stream's life or start a new stream_id (default: %(default)s)",
+    )
+    ap.add_argument(
+        "--min-conf",
+        type=float,
+        default=0.0,
+        help="withhold a symbol whose |proj|/sigma is below this (0: off)",
+    )
+    ap.add_argument(
+        "--prn-gate-conf",
+        type=float,
+        default=0.0,
+        help="withhold a PRN's symbols while its record-median |proj|/sigma, averaged over "
+        "--prn-gate-s, is below this; it posts again above 1.5x (0: off)",
+    )
+    ap.add_argument(
+        "--prn-gate-s", type=float, default=10.0, help="the PRN gate's averaging time, s (10)"
+    )
+    ap.add_argument(
+        "--post-conf",
+        action="store_true",
+        help="send each posted symbol's confidence (|proj|/sigma) as a row's conf array",
+    )
+    ap.add_argument(
+        "--conf-sigs",
+        default="",
+        help="signals (wire sig numbers, SIG,SIG) the confidence gates apply to "
+        "(default: every sign signal)",
     )
     ap.add_argument(
         "--root", default=K, help="the checkout whose config/generated/ to read"
