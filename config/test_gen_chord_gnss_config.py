@@ -329,7 +329,7 @@ def test_pool_cores():
         "--lane-plan-node",
         "cx43:10.222.1.43",
         "--elem-positions-file",
-        "config/elem_positions_taua_20261024_by_dish.json",
+        "config/elem_positions_taua_20261024_by_dish_gh20261215.json",
     ]
     rc0, out0, _ = run_gen("--base", BASE, "--node", "cx19", *gat)
     rc, out, _ = run_gen(
@@ -4236,10 +4236,12 @@ def test_dtv_roll_min_explained():
 
 def test_positions_by_dish():
     """A per-dish positions file maps each element to its dish's position, is keyed by the
-    epoch's ref_key (pointing and wiring) and refuses another pointing or a missing dish; the
-    older per-epoch form keeps its key."""
+    epoch's ref_key (pointing and wiring) and refuses another pointing, another wiring (it is
+    keyed by dish slot, which a recabling gives to another dish) or a missing dish; the older
+    per-epoch form keeps its key."""
     by_dish = {
         "pointing": "pA",
+        "wiring": "w1",
         "positions_by_dish": {"0": [1.0, 2.0, 3.0], "1": [4.0, 5.0, 6.0]},
     }
     ep = _epoch4()
@@ -4254,14 +4256,24 @@ def test_positions_by_dish():
     )
     _, why = steer_keys(_epoch4(pointing="pB"), by_dish)
     check(why is not None and "pointing pA" in why, "another pointing is refused")
+    _, why = steer_keys(_epoch4(wiring="w2"), by_dish)
+    check(why is not None and "wiring w1" in why, "another wiring is refused")
+    _, why = steer_keys(_epoch4(), {k: v for k, v in by_dish.items() if k != "wiring"})
+    check(
+        why is not None and "wiring None" in why,
+        "a file that names no wiring is refused",
+    )
     one = dict(by_dish, positions_by_dish={"0": [1.0, 2.0, 3.0]})
     _, why = steer_keys(ep, one)
     check(why is not None and "dish(es) [1]" in why, "a missing dish is refused")
 
-    def key(e):
-        return steer_keys(e, by_dish)[0]["elem_positions_epoch"]
+    def key(e, f=by_dish):
+        return steer_keys(e, f)[0]["elem_positions_epoch"]
 
-    check(key(_epoch4(wiring="w2")) != key(ep), "the key moves with the wiring")
+    check(
+        key(_epoch4(wiring="w2"), dict(by_dish, wiring="w2")) != key(ep),
+        "the key moves with the wiring",
+    )
     check(key(_epoch4(name="other")) == key(ep), "the key does not move with the name")
     check(
         key(_epoch4(removed=65)) == key(ep),

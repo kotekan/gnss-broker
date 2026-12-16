@@ -2073,6 +2073,15 @@ def elem_steer_keys(args, arr, n_elem):
             pos = [
                 float(v) for _, e in ep.cube_elements() for v in by_dish[str(e.dish)]
             ]
+            # The file is keyed by dish slot, and a recabling moves dishes between slots: a
+            # file built for another wiring puts a dish's position on a slot that now carries
+            # another dish (2026-12-15: rows G/H, 26.6 m). So it names its wiring.
+            if ref.get("wiring") != ep.wiring:
+                raise SystemExit(
+                    "--elem-positions-file %s is for wiring %s, epoch %s has wiring %s -- "
+                    "refusing (the file is keyed by dish slot)"
+                    % (args.elem_positions_file, ref.get("wiring"), ep.name, ep.wiring)
+                )
             key = ep.ref_key()
         else:
             live = [e for lo, hi in live_element_ranges(arr) for e in range(lo, hi + 1)]

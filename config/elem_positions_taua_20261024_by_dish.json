@@ -1,6 +1,7 @@
 {
  "what": "Element positions per dish on pointing p5_taua_20261024, keyed by pointing and wiring (gnss_arraymap ArrayEpoch.ref_key) rather than by an epoch name: one position per dish, both pol slots take it. The 2026-10-24 Tau A solve, unchanged: config/elem_positions_taua_20261024.json (solved against 2026-10-24-rows-ah128-taua:441d2daf) per dish; agrees with config/elem_positions_taua_20261024_ah120.json element for element. Original description: CANDIDATE (NOT installed) element positions for epoch 2026-10-24-rows-ah128-taua:441d2daf: one whole-array 3-D solve against C06 (pol 0; pol 1 where pol 0 fails) on 2026-10-24 02:10-11:15Z, G/H in-group vs H03 + tie T_GH, possolve model (fixtures/elemsteer/pos_taua_20261024.py, runners pos_taua_20261024.sh / _b.sh); table out/pos_taua_converge_20261024.txt; built by pos_taua_converge_20261024.py. Gauge: C06 keeps its epoch position (the installed C-H frame). positions_enu = epoch + offset, in cube_order; 'kept_epoch' entries are unchanged; pol-1 slots take their dish's position.",
  "pointing": "p5_taua_20261024",
+ "wiring": "g0102-fixed-20261024",
  "solved_against": "2026-10-24-rows-ah128-taua:441d2daf",
  "derived_from": "elem_positions_taua_20261024.json",
  "source": "fixtures/elemsteer/out/postaua_20261024_*.json",
