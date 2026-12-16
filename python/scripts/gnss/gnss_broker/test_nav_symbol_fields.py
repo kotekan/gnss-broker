@@ -65,6 +65,57 @@ class NavSymbolFields(unittest.TestCase):
         self.assertEqual(moved["nav_frame_at_ref"], base["nav_frame_at_ref"] - 1)
 
 
+class IndexAtTheShippedPhase(unittest.TestCase):
+    """The tracker counts periods from code_phase_at_ref_chips, one hop after the first-sample
+    phase the broker holds: the index is the period of that later phase."""
+
+    def _true_index(self, t_sv_first, hop, chip_rate, per):
+        return int((t_sv_first + Fraction(hop) / Fraction(int(chip_rate))) // per)
+
+    def test_a_period_starting_inside_the_hop(self):
+        chip_rate, L, hop = 10.23e6, 10230, 52.4
+        c = _ctx("C", L, chip_rate)
+        per = Fraction(1, 1000)
+        for first in (10229.5, 10200.0, 10180.0, 10170.0, 3.0, 5000.0):
+            # sat_clk puts the first-sample phase `first` chips into a period
+            v = dict(range_m=0.0, range_rate_mps=0.0, sat_clk_s=first / chip_rate)
+            f = dr.nav_symbol_fields(c, v, 100, 0.0, shipped_phase_chips=first, at_ref_chips=hop)
+            t_sv = Fraction(1400000100) + Fraction(first / chip_rate) - 14
+            want = self._true_index(t_sv, hop, chip_rate, per)
+            self.assertEqual(f["nav_frame_at_ref"], want, first)
+            self.assertAlmostEqual(f["nav_phase_at_ref"], (first + hop) % L, places=3)
+            # the node's index for the reference hop: frame0 + whole periods of the shipped phase
+            ar = (first + hop) % L
+            self.assertEqual(f["nav_frame_at_ref"] + int(ar // L), want)
+
+    def test_without_the_hop_the_index_lags_inside_it(self):
+        c = _ctx("C", 10230, 10.23e6)
+        v = dict(range_m=0.0, range_rate_mps=0.0, sat_clk_s=10200.0 / 10.23e6)
+        old = dr.nav_symbol_fields(c, v, 100, 0.0, shipped_phase_chips=10200.0)
+        new = dr.nav_symbol_fields(c, v, 100, 0.0, shipped_phase_chips=10200.0, at_ref_chips=52.4)
+        self.assertEqual(new["nav_frame_at_ref"], old["nav_frame_at_ref"] + 1)
+
+    def test_hop_matches_seed_phase_at_ref(self):
+        from gnss_broker.fits import seed_phase_at_ref
+
+        c = types.SimpleNamespace(
+            args=types.SimpleNamespace(
+                chip_rate_hz=10.23e6,
+                hops_per_sec=1e6 / 5.12,
+                carrier_hz=1207.14e6,
+                code_doppler_sign=1.0,
+            ),
+            drp=types.SimpleNamespace(mod=10230.0),
+        )
+        for dop in (-3000.0, 0.0, 2500.0):
+            self.assertAlmostEqual(
+                dr._at_ref_hop_chips(c, dop),
+                seed_phase_at_ref(100.0, dop, 10.23e6, 1e6 / 5.12, 1207.14e6, 1.0, 10230.0)
+                - 100.0,
+                places=9,
+            )
+
+
 def _push(seed, lc_seg, trim=0.0):
     """stage_push_seeds on one seed: the posted copy."""
     from gnss_broker import seeding

@@ -2130,13 +2130,27 @@ def dr_nav_pages(ctx):
             )
 
 
-def gw_nav_fields(ctx, v, prn, ref_hop, off_chips, shipped_phase_chips=None):
+def _at_ref_hop_chips(ctx, dop_hz):
+    """The hop seed_phase_at_ref adds to a first-sample phase as dr_seed ships it (no fft_len)."""
+    return seed_phase_at_ref(
+        0.0,
+        dop_hz,
+        ctx.args.chip_rate_hz,
+        ctx.args.hops_per_sec,
+        ctx.args.carrier_hz,
+        ctx.args.code_doppler_sign,
+        ctx.drp.mod,
+    )
+
+
+def gw_nav_fields(ctx, v, prn, ref_hop, off_chips, shipped_phase_chips=None, at_ref_chips=0.0):
     """The GuoWang data-sign wipe fields for a seed at ref_hop, or None off a GuoWang chain:
     the frame index of the phase at ref_hop (gw_nav_frame), always, and the satellite's message
     pages (gw_pages_for) when there are any. A tracker wipes only with both; dr_nav_pages
     attaches pages that arrive later. nav_phase_at_ref is for stage_push_seeds, which moves the
     frame with the trim; it is not posted. A GuoWang chain under --dr-nav-symbols takes the
-    site's streamed signs instead (nav_symbol_fields): no pages, which the node would prefer."""
+    site's streamed signs instead (nav_symbol_fields): no pages, which the node would prefer.
+    `at_ref_chips` as for nav_symbol_fields."""
     if (
         getattr(ctx.args, "dr_constellation", None) != "W"
         or getattr(ctx.args, "dr_nav_symbols", False)
@@ -2160,9 +2174,9 @@ def gw_nav_fields(ctx, v, prn, ref_hop, off_chips, shipped_phase_chips=None):
         t_ref,
         range_m,
         v["sat_clk_s"],
-        off_chips,
+        off_chips + at_ref_chips,
         ctx.args.chip_rate_hz,
-        shipped_phase_chips,
+        None if shipped_phase_chips is None else shipped_phase_chips + at_ref_chips,
     )
     out = dict(nav_frame_at_ref=frame)
     if pages is not None:
@@ -2171,14 +2185,21 @@ def gw_nav_fields(ctx, v, prn, ref_hop, off_chips, shipped_phase_chips=None):
     return out
 
 
-def nav_symbol_fields(ctx, v, ref_hop, off_chips, shipped_phase_chips=None):
+def nav_symbol_fields(ctx, v, ref_hop, off_chips, shipped_phase_chips=None, at_ref_chips=0.0):
     """--dr-nav-symbols: the seed's absolute symbol index for the code period at ref_hop, the
     key under which the node holds data symbols streamed from another receiver
     (gnssNavSymbolRing.hpp): the satellite-clock transmit time over the code period, counted
     from the GPS epoch in GPST, or in BDT (GPST - 14 s) for BeiDou. One symbol per code period
     (GPS L2C CM, BeiDou B2b-I). None without the flag or before the sample clock is labelled.
     nav_phase_at_ref and nav_frame_chips are for stage_push_seeds, which moves the index with
-    the trim; they are not posted."""
+    the trim; they are not posted.
+
+    `shipped_phase_chips` is in the broker's first-sample convention (held_phase). The tracker
+    counts periods from the phase it is shipped, code_phase_at_ref_chips, which seed_phase_at_ref
+    puts one hop later (the replica's last sample); `at_ref_chips` is that hop, so the index is
+    the period that phase falls in. Without it a period starting inside the reference hop gives
+    the previous period's index until the next seed: ~50 % of the wipe's signs wrong on that
+    satellite, on hop / period of seeds (0.5 % for a 1 ms code)."""
     from fractions import Fraction
 
     if not getattr(ctx.args, "dr_nav_symbols", False) or not getattr(
@@ -2202,9 +2223,9 @@ def nav_symbol_fields(ctx, v, ref_hop, off_chips, shipped_phase_chips=None):
         t_ref,
         range_m,
         v["sat_clk_s"],
-        off_chips,
+        off_chips + at_ref_chips,
         ctx.args.chip_rate_hz,
-        shipped_phase_chips,
+        None if shipped_phase_chips is None else shipped_phase_chips + at_ref_chips,
         frame_s=Fraction(chips, int(round(ctx.args.chip_rate_hz))),
         frame_chips=chips,
         scale_s=GW_NAV_BDT_MINUS_GPST_S if ctx.args.dr_constellation == "C" else 0,
@@ -2797,9 +2818,10 @@ def dr_seed(ctx):
                             ctx.drp.mod,
                         ),
                     )
+                _hop = _at_ref_hop_chips(ctx, dop_seed)
                 _nav = gw_nav_fields(
-                    ctx, v, prn, h1, _off, (_held + _step) % ctx.drp.mod
-                ) or nav_symbol_fields(ctx, v, h1, _off, (_held + _step) % ctx.drp.mod)
+                    ctx, v, prn, h1, _off, (_held + _step) % ctx.drp.mod, _hop
+                ) or nav_symbol_fields(ctx, v, h1, _off, (_held + _step) % ctx.drp.mod, _hop)
                 if _nav:
                     ctx.seeds[prn].put("gw_nav", epoch=h1, **_nav)
                 ctx.dr_state["pin"][prn] = ctx.drp.now_w
@@ -2856,11 +2878,6 @@ def dr_seed(ctx):
                 ref_hop=_rh_birth,
                 doppler_rate_hz_s=drate,
             )
-            _nav = gw_nav_fields(ctx, v, prn, _rh_birth, _off) or nav_symbol_fields(
-                ctx, v, _rh_birth, _off
-            )
-            if _nav:
-                ctx.seeds[prn].put("gw_nav", epoch=_rh_birth, **_nav)
             # Birth and re-pin arm: the shipped phase is the model's at the labelled hop
             # _rh_birth, not at t_fc_abs. Without --dr-forecast-lead-s, t_fc_abs is not a whole
             # hop, and the phase at t_fc_abs is up to half a hop (~26 chips at 10.23 Mcps) from
@@ -2891,6 +2908,23 @@ def dr_seed(ctx):
                         ctx.drp.mod,
                     ),
                 )
+            # After the phase_xport put: the index follows the phase the tracker will run at
+            # _rh_birth (another chain's track under --seed-from-chain, not the model's).
+            _ship = held_phase(
+                ctx.seeds[prn],
+                _rh_birth,
+                ctx.args.hops_per_sec,
+                ctx.args.chip_rate_hz,
+                ctx.args.carrier_hz,
+                ctx.args.code_doppler_sign,
+                ctx.drp.mod,
+            )
+            _hop = _at_ref_hop_chips(ctx, dop_seed)
+            _nav = gw_nav_fields(
+                ctx, v, prn, _rh_birth, _off, _ship, _hop
+            ) or nav_symbol_fields(ctx, v, _rh_birth, _off, _ship, _hop)
+            if _nav:
+                ctx.seeds[prn].put("gw_nav", epoch=_rh_birth, **_nav)
             ctx.dr_state["seeded"].add(prn)
             ctx.dr_state["pin"][prn] = ctx.drp.now_w
         # Model-owned seeds drop here, on the model's elevation (stage_coast_drop exempts them from
