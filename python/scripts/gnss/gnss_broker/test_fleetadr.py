@@ -532,10 +532,19 @@ class TestFrames(unittest.TestCase):
         self.assertEqual(pub[1]["proj_src"], 6)
 
     @staticmethod
-    def _frames(sky, wins, n_rec=4, row=None, insts=("cx19.0", "cx20.0"), present=None):
+    def _frames(
+        sky,
+        wins,
+        n_rec=4,
+        row=None,
+        insts=("cx19.0", "cx20.0"),
+        present=None,
+        data=None,
+    ):
         """{win: {inst: TelemFrame}} for the senders carrying PRN 1 in row 0. row(win, r) may
         return extra {slot: value} for that record, present(win, inst) the frame's mask of
-        filled record slots (None: all)."""
+        filled record slots (None: all), data(win, r) the data signs the prompt carries,
+        (head sign, tail sign, head share): a share below 1 exports a head segment."""
         import sys
         import os
 
@@ -551,6 +560,14 @@ class TestFrames(unittest.TestCase):
                     hop = (win * n_rec + r) * HPR
                     ang = -2 * math.pi * sky.phi_res(hop) - sky.phi0[i]
                     A = sky.amp[i] * cmath.exp(1j * ang)
+                    if data:
+                        sh, st, hf = data(win, r)
+                        H = sh * hf * A
+                        A = H + st * (1.0 - hf) * A
+                        if hf < 1.0:
+                            rows[(r, 0, telem.REC_PH_RE)] = 2.0 * H.real
+                            rows[(r, 0, telem.REC_PH_IM)] = 2.0 * H.imag
+                            rows[(r, 0, telem.REC_PH_ENERGY)] = 2.0 * hf
                     rows[(r, 0, telem.REC_P_RE)] = 2.0 * A.real
                     rows[(r, 0, telem.REC_P_IM)] = 2.0 * A.imag
                     rows[(r, 0, telem.REC_DOPPLER)] = sky.dop_cmd
@@ -614,24 +631,43 @@ class TestFrames(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         self.assertIn(" 1:gap13/dark0/silent0/noenergy8/", lines[0])
 
-    def test_a_data_chain_folds_only_the_records_with_their_signs(self):
-        """full_cycle 2: every fifth record lacked its data signs (REC_SIGNS 0) and carries a
-        wrong phase. The plain fold leaves those out and follows the sky; the pilot's plain fold
-        takes them in."""
+    @staticmethod
+    def _bits(win, r, n_rec=4, bit_rec=5, edge_every=3):
+        """A data sign per bit_rec records, random, and on every edge_every-th bit edge the
+        record carries the edge inside it (head share 0.4, the two segments' signs differ)."""
+        k = win * n_rec + r
+        b = k // bit_rec
+
+        def sign(j):
+            return 1.0 if random.Random(j).random() < 0.5 else -1.0
+
+        if k % bit_rec == 0 and b % edge_every == 0:
+            return (sign(b - 1), sign(b), 0.4)
+        return (sign(b), sign(b), 1.0)
+
+    def test_a_data_chain_carries_its_unsigned_records(self):
+        """full_cycle 2: every fifth record lacked its data signs (REC_SIGNS 0) and carries one,
+        some of them with the bit edge inside the record. The signs fold takes those steps on the
+        squared prompts and follows the sky through them in one arc; the pilot's plain fold, fed
+        the same records, does not."""
         from gnss_broker import telem
 
+        def unsigned(win, r):
+            return (win * 4 + r) % 5 == 0
+
         def row(win, r):
-            if (win * 4 + r) % 5 == 0:
-                return {telem.REC_P_RE: -1.0, telem.REC_P_IM: 0.3, telem.REC_SIGNS: 0.0}
-            return {telem.REC_SIGNS: 1.0}
+            return {telem.REC_SIGNS: 0.0 if unsigned(win, r) else 1.0}
+
+        def data(win, r):
+            return self._bits(win, r) if unsigned(win, r) else (1.0, 1.0, 1.0)
 
         sky = Sky(n_inst=2)
-        frames = self._frames(sky, range(100, 140), row=row)
+        frames = self._frames(sky, range(100, 140), row=row, data=data)
         fl = fa.FleetAdr(hpr=HPR, log=[].append, full_cycle=2)
         fl.fold_windows(FakeClient(frames), "gps_l5", {1}, now=1000.0)
         st = fl.sats[1]
         self.assertEqual(st.arc, 1)
-        self.assertEqual(st.n, 40 * 4 - 40 * 4 // 5)
+        self.assertEqual(st.n, 40 * 4)
         self.assertLess(abs(st.adr - dop_only(sky, st.hop, st.hop0)), 1e-3)
         pilot = fa.FleetAdr(hpr=HPR, log=[].append, full_cycle=1)
         pilot.fold_windows(FakeClient(frames), "gps_l5", {1}, now=1000.0)
@@ -640,6 +676,42 @@ class TestFrames(unittest.TestCase):
             sp.arc > 1 or abs(sp.adr - dop_only(sky, sp.hop, sp.hop0)) > 1e-2,
             (sp.arc, sp.adr - dop_only(sky, sp.hop, sp.hop0)),
         )
+
+    def test_runs_of_unsigned_records_keep_one_arc(self):
+        """12-16: the records lacked their data signs in runs of whole windows (gaps of 1025 and
+        1518 records in the break lines), and the signs fold left them out, so every run broke
+        the arc (15-22 breaks per sat-h). Runs of 256 and 380 windows, bits and edges in them:
+        one arc, no flip, and the same phase as the sky folded with every record signed (the
+        frames' float32 Doppler leaves a few millicycles against the analytic phase over 3600
+        records, in both)."""
+        from gnss_broker import telem
+
+        runs = [(130, 386), (500, 880)]  # [start, end) windows without the data signs
+
+        def fold(runs):
+            def unsigned(win, r):
+                return any(a <= win < b for a, b in runs)
+
+            def row(win, r):
+                return {telem.REC_SIGNS: 0.0 if unsigned(win, r) else 1.0}
+
+            def data(win, r):
+                if unsigned(win, r):
+                    return self._bits(win, r, bit_rec=20)
+                return (1.0, 1.0, 1.0)
+
+            frames = self._frames(Sky(n_inst=2), wins, row=row, data=data)
+            fl = fa.FleetAdr(hpr=HPR, log=[].append, full_cycle=2)
+            fl.fold_windows(FakeClient(frames), "gps_l5", {1}, now=1000.0)
+            return fl.sats[1]
+
+        wins = range(100, 1000)
+        st, ref = fold(runs), fold([])
+        self.assertEqual((st.arc, ref.arc), (1, 1))
+        self.assertEqual(st.n, len(wins) * 4)
+        self.assertEqual(st.n_flip, 0)
+        self.assertLess(abs(st.adr - ref.adr), 1e-6, (st.adr, ref.adr))
+        self.assertLess(abs(st.adr - dop_only(Sky(n_inst=2), st.hop, st.hop0)), 1e-2)
 
     def test_a_frame_decodes_to_the_slots_of_its_rows(self):
         """records_of_frame against the frame's own row(): only the wanted PRNs and the filled

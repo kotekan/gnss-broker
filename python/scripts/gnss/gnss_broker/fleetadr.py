@@ -83,6 +83,16 @@ record leaves two arcs, and the sign across it is what the next arc's abs0 carri
 The silence verdict reads power in dB and the squared step's agreement in both folds, so it keeps
 its operating point.
 
+The signs fold (FleetAdr full_cycle 2). A data chain whose replica takes its data signs (streamed
+symbols, nav pages) exports a sign-free prompt only on the records with REC_SIGNS set; the node
+holds the symbols late now and then, and such a record may carry its data sign, in runs of whole
+telemetry windows (~1 s, 12-16). Those records are folded, not left out: a step with one of them
+at either end is taken on the squared prompts (H^2 + T^2, sign-free and straddle-immune), with
+the same commanded increment as any other step; a step between two signed records is plain. An
+arc therefore runs through a run of unsigned records at the squared fold's margin, and a slip
+in it is repaired by half cycles. Only plain steps feed the rate estimate and the flip check,
+and the absolute fraction is read from signed records only.
+
 The absolute fraction (abs, abs0). Each record also carries the replica's carrier phase anchored
 at absolute sample 0 (REC_ANG0, the kernel's anchor) and the rotation the export applied (REC_PHI0:
 the assembler's NCO plus the inter-pol gauge). exp(+i phi0) A is the prompt in the replica's own
@@ -296,7 +306,7 @@ class SatAdr(object):
         self.n_inst = 0  # instances behind the last record
         self.inst_prev = (
             {}
-        )  # inst -> (hop, dop_hz, S_i) of that instance's last record seen
+        )  # inst -> (hop, dop_hz, S_i, record) of that instance's last record seen
         self.inst_x = (
             {}
         )  # inst -> that instance's own continuous residual phase, cycles
@@ -390,8 +400,24 @@ def fleet_abs(insts, mod=1.0):
 
 
 def _abs_of(per_inst, live):
-    """(A, ang0, phi0) of the usable instances whose records carry the slots (a generator)."""
-    return (per_inst[i][6:9] for i in live if len(per_inst[i]) > 8)
+    """(A, ang0, phi0) of the usable instances whose records carry the slots and their data
+    signs (a generator)."""
+    return (
+        per_inst[i][6:9]
+        for i in live
+        if len(per_inst[i]) > 8 and not _unsigned(per_inst[i])
+    )
+
+
+def _unsigned(v):
+    """A signs fold's record whose replica lacked a data sign (records_of_frame signs)."""
+    return len(v) > 11 and not v[11]
+
+
+def _squared(v):
+    """H^2 + T^2 of a full-cycle record tuple (A at 6, H at 9): sign-free and straddle-immune."""
+    T = v[6] - v[9]
+    return v[9] * v[9] + T * T
 
 
 def fold_record(
@@ -466,6 +492,8 @@ def fold_record(
     v_dcmd = []
     v_trim = []
     xs = []
+    # each voucher's step period: per, or 0.5 for a squared step (signs fold)
+    v_per = []
     for i, v in per_inst.items():
         s = v[2]
         if not s:
@@ -473,21 +501,30 @@ def fold_record(
         live.append(i)
         pv = inst_prev.get(i)
         if pv is not None and pv[2]:
-            d = s * pv[2].conjugate()
+            # signs fold: a step with a record that lacked its data signs at either end is taken
+            # on the squared prompts (module note)
+            sq = full_cycle and (_unsigned(v) or _unsigned(pv[3]))
+            if sq:
+                d = _squared(v) * _squared(pv[3]).conjugate()
+                s_div, s_per = FOUR_PI, 0.5
+            else:
+                d = s * pv[2].conjugate()
+                s_div, s_per = div, per
             if pv[0] == hop_before and d:
                 u = d / abs(d)
                 # the agreement statistic on the squared step in both folds: a plain step has half
                 # the squared one's phase spread, and R_MIN was set on the squared one
-                z += u * u if full_cycle else u
+                z += u * u if full_cycle and not sq else u
                 n_r += 1
             if contiguous and pv[0] == prev:
                 vouch.append(i)
                 v_dcmd.append(pv[1] * dt)
                 v_trim.append(v[1])
-                inc = cmath.phase(d) / div
+                inc = cmath.phase(d) / s_div
                 if pred:
-                    inc += per * round((pred - inc) / per)
+                    inc += s_per * round((pred - inc) / s_per)
                 xs.append(inst_x.get(i, x0) + inc)
+                v_per.append(s_per)
         p_db = db_k * math.log10(abs(s))  # power in dB: |S| is power, |A| (full_cycle) amplitude
         h = lvl.get(i)  # [level dB, records learned]
         if h is None:
@@ -545,10 +582,11 @@ def fold_record(
         if st.silent:
             st.dark_silent += 1
         for i, v in per_inst.items():
-            inst_prev[i] = (hop, v[0], v[2])
+            inst_prev[i] = (hop, v[0], v[2], v)
         return False
     n_vouch = len(vouch)
     flip = False
+    plain = True
     if n_vouch >= min_inst:
         dcmd = sorted(v_dcmd)[n_vouch // 2]
         trim = sorted(v_trim)[n_vouch // 2]
@@ -566,7 +604,7 @@ def fold_record(
         slipped = [k for k, x in enumerate(xs) if abs(x - res) > 0.3]
         if slipped:
             for k in slipped:
-                xs[k] -= round((xs[k] - res) / per) * per
+                xs[k] -= round((xs[k] - res) / v_per[k]) * v_per[k]
             res = sorted(xs)[n_vouch // 2]
             for k, x in enumerate(xs):
                 if abs(x - res) > 0.3:  # not a slip: an excursion, re-seat it
@@ -575,7 +613,8 @@ def fold_record(
         # sign at once (a deep null, or a replica-side flip the squared fold was immune to).
         # Each instance's +-0.5 is set by noise and the median picks a side, so the step is not
         # accounted for: the arc ends there (the absolute fraction ties the next one on).
-        flip = full_cycle and abs(res - st.res - pred) > 0.25
+        plain = all(p == per for p in v_per)
+        flip = full_cycle and plain and abs(res - st.res - pred) > 0.25
     if n_vouch >= min_inst and not flip:
         inst_x.update(zip(vouch, xs))
         if n_vouch != n_usable:
@@ -590,7 +629,7 @@ def fold_record(
         st.res += dres
         st.trim += trim
         st.n += 1
-        if rate_aid and n_step == 1.0:
+        if rate_aid and n_step == 1.0 and plain:
             if clean and st.pclean:
                 # modulo the period: the increment as a plain unwrap sees it, whatever pred was
                 u = cmath.exp(2j * math.pi * dres / per)
@@ -649,7 +688,7 @@ def fold_record(
     if clean:
         st.pub = (hop, st.adr, st.trim, st.res, st.n, n_usable, st.n_silent, st.abs_last, st.arc)
     for i, v in per_inst.items():
-        inst_prev[i] = (hop, v[0], v[2])
+        inst_prev[i] = (hop, v[0], v[2], v)
     # every usable instance has a phase by now, so only a larger inst_x holds one that left
     if len(st.inst_x) != n_usable:
         here = set(live)
@@ -683,9 +722,9 @@ def records_of_frame(
     record has no boundary (hf 1) latched the full record's scale, so every later head in it is
     driven below 1 and rescaled. counts, a dict, gets 'scaled' and 'unsplit' added up.
 
-    signs (with full_cycle): a data chain whose replica takes its data signs. Only the records
-    with REC_SIGNS set are returned: the others may have flipped sign, and an instance without a
-    record at a hop does not vouch for that step (fold_record).
+    signs (with full_cycle): a data chain whose replica takes its data signs. Each tuple gets a
+    twelfth slot, REC_SIGNS set: a record without it may carry its data sign, and fold_record
+    takes its steps on the squared prompts.
     """
     idx = f._index()
     row_bytes = f.row_total * 4
@@ -768,21 +807,8 @@ def records_of_frame(
                 else:
                     T = A - H
                     S = H * H + T * T
-            if signs and sgn != 1.0:
-                continue
-            out.setdefault(prn, {})[r] = (
-                dop,
-                trim,
-                S,
-                cost,
-                int(k),
-                int(src),
-                A,
-                ang0,
-                phi0,
-                H,
-                hf,
-            )
+            v = (dop, trim, S, cost, int(k), int(src), A, ang0, phi0, H, hf)
+            out.setdefault(prn, {})[r] = v + (sgn == 1.0,) if signs else v
     return out
 
 
@@ -953,7 +979,7 @@ class FleetAdr(object):
                     A2 = H2 + (A - H) * rT
                 T2 = A2 - H2
                 S2 = A2 if self.full_cycle else H2 * H2 + T2 * T2
-                q[i] = (v[0], v[1], S2, v[3], v[4], v[5], A2, v[7], v[8], H2, v[10])
+                q[i] = (v[0], v[1], S2, v[3], v[4], v[5], A2, v[7], v[8], H2, v[10]) + v[11:]
             out[prn] = q
         return out, exc
 
