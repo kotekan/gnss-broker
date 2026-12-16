@@ -640,7 +640,9 @@ chains:
     bds_b2b:
     # The fleet ADR folds the plain prompt on the records whose replica had every data sign
     # (fadr-full-cycle 2, REC_SIGNS; 12-15, KV): see the fleet table's adr-full-cycle signs.
-        fadr-full-cycle: 2
+        # 0 from 2026-12-16: the signs fold (2) broke these arcs on every run of records
+        # without their data signs, 15-22 times per sat-h; squared until it carries them.
+        fadr-full-cycle: 0
         # A GuoWang pass vetoes like a GNSS transit: this band overlaps GuoWang's 1202 lobe.
         gw-transits: 1
         gdv-map: config/gdvmap_taua_20261030.json
@@ -727,7 +729,9 @@ chains:
     gw_1202:
     # The fleet ADR folds the plain prompt on the records whose replica had every data sign
     # (fadr-full-cycle 2, REC_SIGNS; 12-15, KV): see the fleet table's adr-full-cycle signs.
-        fadr-full-cycle: 2
+        # 0 from 2026-12-16: the signs fold (2) broke these arcs on every run of records
+        # without their data signs, 15-22 times per sat-h; squared until it carries them.
+        fadr-full-cycle: 0
         # A GuoWang pass vetoes like a GNSS transit: this band overlaps GuoWang's 1202 lobe.
         gw-transits: 1
         signal: gw_1202
@@ -864,7 +868,9 @@ chains:
     sbas_l5:
     # The fleet ADR folds the plain prompt on the records whose replica had every data sign
     # (fadr-full-cycle 2, REC_SIGNS; 12-15, KV): see the fleet table's adr-full-cycle signs.
-        fadr-full-cycle: 2
+        # 0 from 2026-12-16: the signs fold (2) broke these arcs on every run of records
+        # without their data signs, 15-22 times per sat-h; squared until it carries them.
+        fadr-full-cycle: 0
         signal: sbas_l5
         # The standalone's SBAS L5 I symbols (NSYM sig 13, 2 ms, one per code period; KV 12-12): seeds
         # carry the symbol index from the GPS epoch; a record wipes only once the node holds all its
@@ -887,7 +893,9 @@ chains:
     bds_b3i:
     # The fleet ADR folds the plain prompt on the records whose replica had every data sign
     # (fadr-full-cycle 2, REC_SIGNS; 12-15, KV): see the fleet table's adr-full-cycle signs.
-        fadr-full-cycle: 2
+        # 0 from 2026-12-16: the signs fold (2) broke these arcs on every run of records
+        # without their data signs, 15-22 times per sat-h; squared until it carries them.
+        fadr-full-cycle: 0
         # A GuoWang pass vetoes like a GNSS transit: this band overlaps GuoWang's 1268 lobe.
         gw-transits: 1
         gdv-map: config/gdvmap_taua_20261030.json
@@ -1080,7 +1088,9 @@ chains:
     glo_l2of:
     # The fleet ADR folds the plain prompt on the records whose replica had every data sign
     # (fadr-full-cycle 2, REC_SIGNS; 12-15, KV): see the fleet table's adr-full-cycle signs.
-        fadr-full-cycle: 2
+        # 0 from 2026-12-16: the signs fold (2) broke these arcs on every run of records
+        # without their data signs, 15-22 times per sat-h; squared until it carries them.
+        fadr-full-cycle: 0
     # GLONASS L2OF: the FDMA C/A signal on every satellite, the only one of the 14 plain GLO-M
     # slots. Each satellite sits at 1246.0 + k * 0.4375 MHz; the node takes k per slot from its
     # config (the manifest's slot@k) and the broker from broadcast ephemeris, for each
@@ -1109,7 +1119,9 @@ chains:
     glo_l1of:
     # The fleet ADR folds the plain prompt on the records whose replica had every data sign
     # (fadr-full-cycle 2, REC_SIGNS; 12-15, KV): see the fleet table's adr-full-cycle signs.
-        fadr-full-cycle: 2
+        # 0 from 2026-12-16: the signs fold (2) broke these arcs on every run of records
+        # without their data signs, 15-22 times per sat-h; squared until it carries them.
+        fadr-full-cycle: 0
     # GLONASS L1OF: the FDMA C/A signal on L1, 1602.0 + k * 0.5625 MHz, despread on the nodes from its
     # folded image above 1600 MHz (the second Nyquist zone; chains table glo_l1of). The broker sees a
     # plain FDMA chain: physical carrier, Doppler and code rate, each satellite's k from broadcast
@@ -1133,7 +1145,9 @@ chains:
     glo_l2p:
     # The fleet ADR folds the plain prompt on the records whose replica had every data sign
     # (fadr-full-cycle 2, REC_SIGNS; 12-15, KV): see the fleet table's adr-full-cycle signs.
-        fadr-full-cycle: 2
+        # 0 from 2026-12-16: the signs fold (2) broke these arcs on every run of records
+        # without their data signs, 15-22 times per sat-h; squared until it carries them.
+        fadr-full-cycle: 0
     # GLONASS L2 P: the high-accuracy FDMA signal on the L2OF carriers, in quadrature with L2OF,
     # one 1 s code at 5.11 Mcps on every satellite (not in the ICD: Lennen's LFSR, measured on
     # the sky by the gx10 2026-12-03; glonassPCode.hpp). Its +-5.11 MHz lobe covers the GLONASS
@@ -1402,7 +1416,9 @@ chains:
     qzss_l6d:
     # The fleet ADR folds the plain prompt on the records whose replica had every data sign
     # (fadr-full-cycle 2, REC_SIGNS; 12-15, KV): see the fleet table's adr-full-cycle signs.
-        fadr-full-cycle: 2
+        # 0 from 2026-12-16: the signs fold (2) broke these arcs on every run of records
+        # without their data signs, 15-22 times per sat-h; squared until it carries them.
+        fadr-full-cycle: 0
         signal: qzss_l6d
         dr-nav-symbols: true
         prn-reconfig-prns: "201,194,195,196,199,200,193"
@@ -1422,7 +1438,9 @@ chains:
     qzss_l6e:
     # The fleet ADR folds the plain prompt on the records whose replica had every data sign
     # (fadr-full-cycle 2, REC_SIGNS; 12-15, KV): see the fleet table's adr-full-cycle signs.
-        fadr-full-cycle: 2
+        # 0 from 2026-12-16: the signs fold (2) broke these arcs on every run of records
+        # without their data signs, 15-22 times per sat-h; squared until it carries them.
+        fadr-full-cycle: 0
         signal: qzss_l6e
         dr-nav-symbols: true
         prn-reconfig-prns: "211,204,205,206,209,210,203"
