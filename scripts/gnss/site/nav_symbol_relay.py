@@ -18,8 +18,9 @@ gx10, through an SSH tunnel to this host) to the node chains that wipe them from
         below --prn-gate-conf (it posts again above 1.5x that). A withheld symbol is missing
         at the node, whose records that need it despread unwiped (REC_SIGNS 0) rather than with
         a sign that may be wrong. Both are off at 0 (the default) and apply to --conf-sigs only
-        (default every sign signal). --post-conf also sends each symbol's confidence (sigma)
-        as a row's "conf" array, for a node that weights or masks by it (kotekan kv/nav-conf).
+        (default every sign signal). --post-conf SIG,SIG also sends those signals' confidence
+        (sigma per symbol, or per value on QZSS L6) as a row's "conf" array, for a node that
+        masks by it (kotekan int26 nav_conf_min / set_nav_mask).
   parse FILE
         Print the records of a capture file.
 
@@ -437,11 +438,13 @@ class Relay:
                     values=rec["values"],
                     stream_id=rec["stream_id"],
                 )
+                if self.posts_conf(rec):
+                    row["conf"] = [x / CONF_SCALE for x in rec["conf"]]
                 rows = [row]
             else:
                 k = FRAMES_PER_SYMBOL.get(rec["sig"], 1)
                 rows = []
-                post_conf = getattr(self.a, "post_conf", False) and rec.get("conf")
+                post_conf = self.posts_conf(rec)
                 for i, j in self.confident_runs(rec, name):
                     row = dict(
                         prn=rec["prn"],
@@ -457,6 +460,16 @@ class Relay:
             with self.lock:
                 for desc in descs:
                     self.pending.setdefault(desc, []).extend(rows)
+
+    def posts_conf(self, rec):
+        """--post-conf SIG,SIG: this record's rows carry its symbols' confidence ("conf",
+        sigma per symbol, or per value of a code-shift-keyed signal)."""
+        sigs = getattr(self, "post_conf_sigs", None)
+        if sigs is None:
+            p = getattr(self.a, "post_conf", "") or ""
+            sigs = {int(x) for x in str(p).split(",") if x.strip()}
+            self.post_conf_sigs = sigs
+        return bool(rec.get("conf")) and rec["sig"] in sigs
 
     def confident_runs(self, rec, name):
         """[(i, j), ...]: the record's symbol runs [i, j) that go out. All of it without conf
@@ -676,8 +689,9 @@ def main():
     )
     ap.add_argument(
         "--post-conf",
-        action="store_true",
-        help="send each posted symbol's confidence (|proj|/sigma) as a row's conf array",
+        default="",
+        help="signals (wire sig numbers, SIG,SIG) whose rows carry each symbol's or value's "
+        "confidence (|proj|/sigma) as a conf array (default: none)",
     )
     ap.add_argument(
         "--conf-sigs",

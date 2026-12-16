@@ -261,7 +261,7 @@ class Confidence(unittest.TestCase):
         self.assertIn(32, r.withheld["B2B_I"][1])
 
     def test_post_conf_sends_sigma_per_frame(self):
-        r = self.relay(min_conf=2.0, post_conf=True)
+        r = self.relay(min_conf=2.0, post_conf="9")
         r.take(self.rec(9, 703, 1000, [1, -1, -1], [255, 0, 64], sys_="W"), time.time())
         self.assertEqual(
             r.pending["GW_1202"],
@@ -270,6 +270,23 @@ class Confidence(unittest.TestCase):
                 dict(prn=703, sym0=2004, signs="--", stream_id=7, conf=[4.0, 4.0]),
             ],
         )
+
+    def test_post_conf_on_l6_values_only_where_listed(self):
+        r = self.relay(post_conf="11")
+        r.targets = dict(r.targets, QZSS_L6D=["z"])
+        rec = R.parse(R.pack(1, "J", 11, 201, 4, True, 7, [], values=[26, 207], conf=[48, 8])[4:])
+        r.take(rec, time.time())
+        self.assertEqual(
+            r.pending["QZSS_L6D"],
+            [dict(prn=201, sym0=7, values=[26, 207], stream_id=4, conf=[3.0, 0.5])],
+        )
+        r2 = self.relay(post_conf="")
+        r2.targets = dict(r2.targets, QZSS_L6D=["z"])
+        r2.take(rec, time.time())
+        self.assertNotIn("conf", r2.pending["QZSS_L6D"][0])
+        r3 = self.relay(post_conf="11")
+        r3.take(self.rec(2, 25, 100, [1, -1], [255, 0]), time.time())
+        self.assertNotIn("conf", r3.pending["BDS_B2B_I"][0])
 
     def test_conf_sigs_limit_the_gates(self):
         r = self.relay(min_conf=2.0)

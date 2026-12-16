@@ -220,6 +220,7 @@ gnss_component() {
         # (SIG,SIG) sets which signals' unresolved symbols pass (the relay's default: 10).
         # GNSS_NAVRELAY_MIN_CONF / _PRN_GATE_CONF / _CONF_SIGS: withhold low-confidence symbols
         # and weak PRNs (nav_symbol_relay.py --min-conf / --prn-gate-conf / --conf-sigs; unset: off).
+        # GNSS_NAVRELAY_POST_CONF (SIG,SIG): those signals' rows also carry the confidence.
         GNSS_EXEC=(/usr/bin/python3 -u "$GNSS_K/scripts/gnss/site/nav_symbol_relay.py" run
                    --listen "${GNSS_NAVRELAY_LISTEN:-127.0.0.1:12080}"
                    --capture "$GNSS_OBS_OUT/nav_symbols"
@@ -227,7 +228,8 @@ gnss_component() {
                    ${GNSS_NAVRELAY_UNRESOLVED_SIGS:+--accept-unresolved-sigs "$GNSS_NAVRELAY_UNRESOLVED_SIGS"}
                    ${GNSS_NAVRELAY_MIN_CONF:+--min-conf "$GNSS_NAVRELAY_MIN_CONF"}
                    ${GNSS_NAVRELAY_PRN_GATE_CONF:+--prn-gate-conf "$GNSS_NAVRELAY_PRN_GATE_CONF"}
-                   ${GNSS_NAVRELAY_CONF_SIGS:+--conf-sigs "$GNSS_NAVRELAY_CONF_SIGS"})
+                   ${GNSS_NAVRELAY_CONF_SIGS:+--conf-sigs "$GNSS_NAVRELAY_CONF_SIGS"}
+                   ${GNSS_NAVRELAY_POST_CONF:+--post-conf "$GNSS_NAVRELAY_POST_CONF"})
         ;;
 
     mirrorrelay)
