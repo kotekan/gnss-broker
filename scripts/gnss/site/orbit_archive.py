@@ -133,6 +133,12 @@ SOURCES = {
         0,
         "GuoWang TLEs: CelesTrak fetches and the published set",
     ),
+    "gp-celestrak": (
+        HOME + "/.cache/celestrak_gp",
+        ["gp_*_2*.csv"],
+        0,
+        "CelesTrak GP catalogues as OMM CSV (gp_refresh.py's dated copies, not _latest)",
+    ),
     "brdc-daily": (
         HOME + "/.cache/kotekan_gps",
         ["BRDC00WRD_*_01D_MN.rnx.gz", "CAS0OPSRAP_*_DCB.BIA.gz"],
