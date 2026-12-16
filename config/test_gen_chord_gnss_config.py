@@ -3214,12 +3214,13 @@ def test_fleet_lane_plan_gather():
     )
     reach = dict(r.split(":") for r in plan["chain_reach_mhz"])
     check(
-        plan["chain_gives_way"] == ["gps_l1ca:gps_l2c"]
+        plan["chain_gives_way"] == ["gps_l1ca:gps_l2c,gps_l2pw"]
         and int(reach["gps_l1ca"]) >= 368
         and int(reach["gps_l2c"]) >= 20
+        and int(reach["gps_l2pw"]) >= 20
         and "cs_1176" not in reach,
-        "L1 C/A reaches L2 (%s MHz) and gives way to L2C; a chain within %g MHz of its "
-        "targets keeps the common reach"
+        "L1 C/A reaches L2 (%s MHz) and gives way to L2C and L2 P(Y); a chain within %g MHz "
+        "of its targets keeps the common reach"
         % (reach.get("gps_l1ca"), g.LANE_PLAN_REACH_MHZ),
     )
     check(
