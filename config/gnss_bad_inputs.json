@@ -13,5 +13,12 @@
   "requires every masked input to be in the open epoch's cube_order and every element that",
   "epoch marks `removed` to be masked. `since` is a record, not evaluated against the clock."
  ],
- "entries": []
+ "entries": [
+  {
+   "inputs": [16, 80],
+   "labels": "RFIA1 (was C01X, C01Y)",
+   "since": "2026-12-16T22:07:00Z",
+   "why": "the RFI antenna RFIA1 on dish C01's inputs, C01 disconnected (Jim's chord 911649fd6, 2026-12-16)"
+  }
+ ]
 }
