@@ -326,9 +326,9 @@ def test_check_leaves_the_stamp_out():
 
 
 def test_keep_bad_inputs_writes_with_the_files_block():
-    """A write with --keep-bad-inputs hands the generator the bad-input block of the config on
-    disk (eop_cron.sh's regen: EOP only, and it works while bffs flags every input); a plain
-    write leaves the list to the generator."""
+    """A write with --keep-bad-inputs hands the generator the bad-input block of the live config
+    (eop_cron.sh's regen: EOP only, and it works while bffs flags every input), also when it
+    previews into an empty dir; a plain write leaves the list to the generator."""
     body = (
         "a: 1\nearth_rotation_data:\n  earth_orientation_parameter_table:\n  - t_inst_ns: 2\n"
         "updatable_config:\n  bad_inputs:\n    bad_inputs: [%s]\n    update_id: %s\n"
@@ -342,10 +342,12 @@ def test_keep_bad_inputs_writes_with_the_files_block():
             base = os.path.join(d, "base.j2")
             with open(base, "w") as fh:
                 fh.write(regenerated)
-            out = os.path.join(d, "chord_gnss_cx44.yaml")
-            with open(out, "w") as fh:
+            live, preview = os.path.join(d, "live"), os.path.join(d, "preview")
+            os.mkdir(live)
+            os.mkdir(preview)
+            with open(os.path.join(live, "chord_gnss_cx44.yaml"), "w") as fh:
                 fh.write(disk)
-            argv = ["gen_fleet.py", manifest(d, base), "--preview-dir", d] + extra
+            argv = ["gen_fleet.py", manifest(d, base), "--preview-dir", preview] + extra
             seen = []
 
             def fake_run(cmd, **kw):
@@ -359,8 +361,8 @@ def test_keep_bad_inputs_writes_with_the_files_block():
                     cmd, 0, stdout=regenerated, stderr=""
                 )
 
-            real_run, real_argv = subprocess.run, sys.argv
-            subprocess.run, sys.argv = fake_run, argv
+            real_run, real_argv, real_out = subprocess.run, sys.argv, gen_fleet.OUTDIR
+            subprocess.run, sys.argv, gen_fleet.OUTDIR = fake_run, argv, live
             exc = None
             try:
                 with contextlib.redirect_stdout(io.StringIO()):
@@ -368,12 +370,46 @@ def test_keep_bad_inputs_writes_with_the_files_block():
             except SystemExit as e:
                 exc = e.code
             finally:
-                subprocess.run, sys.argv = real_run, real_argv
+                subprocess.run, sys.argv, gen_fleet.OUTDIR = real_run, real_argv, real_out
             check(
                 exc in (None, 0) and seen == [want],
                 "a write with %r passes the generator %r (got %r, exit %r)"
                 % (extra, want, seen, exc),
             )
+
+
+def test_keep_bad_inputs_without_a_live_config_stops():
+    """--keep-bad-inputs with no live config to take the block from stops before the generator
+    runs, rather than writing with bffs's current list."""
+    with tempfile.TemporaryDirectory() as d:
+        base = os.path.join(d, "base.j2")
+        with open(base, "w") as fh:
+            fh.write("a: 1\n")
+        live, preview = os.path.join(d, "live"), os.path.join(d, "preview")
+        os.mkdir(live)
+        os.mkdir(preview)
+        argv = ["gen_fleet.py", manifest(d, base), "--preview-dir", preview, "--keep-bad-inputs"]
+        ran = []
+
+        def fake_run(cmd, **kw):
+            ran.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, stdout="a: 1\n", stderr="")
+
+        real_run, real_argv, real_out = subprocess.run, sys.argv, gen_fleet.OUTDIR
+        subprocess.run, sys.argv, gen_fleet.OUTDIR = fake_run, argv, live
+        exc = None
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                gen_fleet.main()
+        except SystemExit as e:
+            exc = e.code
+        finally:
+            subprocess.run, sys.argv, gen_fleet.OUTDIR = real_run, real_argv, real_out
+        check(
+            isinstance(exc, str) and "no live config" in exc and not ran,
+            "--keep-bad-inputs with no live config stops before the generator (exit %r, ran %d)"
+            % (exc, len(ran)),
+        )
 
 
 def run_check(base):

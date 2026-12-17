@@ -784,10 +784,17 @@ def main():
         # from it at generation (stations, channel-noise inputs, shared-ref zeros), so with
         # bffs's current list instead every bffs change would read as drift: --check would
         # fail fleet-wide and eop_cron.sh would stop refreshing the on-disk EOP tables.
-        # --keep-bad-inputs writes the same way, for the same reason.
+        # --keep-bad-inputs writes the same way, for the same reason, with the block of the live
+        # config (config/generated) even under --preview-dir: a preview of an unattended regen
+        # must hold what it would write (12-16: a preview into an empty dir took bffs's list).
         tmp_bi = None
-        if (a.check or a.keep_bad_inputs) and os.path.exists(out):
-            blk = _bad_input_block_of(open(out).read())
+        src = out if a.check else os.path.join(OUTDIR, os.path.basename(out))
+        if a.keep_bad_inputs and not a.check and not os.path.exists(src):
+            sys.exit(
+                "--keep-bad-inputs: no live config %s to take the bad-input block from" % src
+            )
+        if (a.check or a.keep_bad_inputs) and os.path.exists(src):
+            blk = _bad_input_block_of(open(src).read())
             if blk is not None:
                 fd, tmp_bi = tempfile.mkstemp(
                     prefix="gen_fleet_bad_inputs_", suffix=".json"
