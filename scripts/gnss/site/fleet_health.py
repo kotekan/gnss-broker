@@ -18,7 +18,8 @@ incidents. Checks, each the symptom of a failure seen on 12-11:
   broker_start  the newest broker start's signal-capability filters: a "block lookup FAILED"
           after it leaves that chain's filter off until the next start.
   nodes   each node's kotekan running and its n2project frame counter advancing.
-  choco   every cx node in development (nodes in --choco-skip excepted), recv1 normal and started.
+  choco   every cx node started, in normal (choco-managed, since 12-17) or development (nodes in
+          --choco-skip excepted), recv1 normal and started. Maintenance pushes nothing.
   recv1   the newest subset acquisition's newest file written within --max-n2-age-s.
 
 --nodes defaults to the fleet (config/gnss_fleet.py hosts).
@@ -199,8 +200,12 @@ def check_choco(skip):
     rows = {l.split()[0]: l.split() for l in out.splitlines() if l.startswith(("cx/", "recv/"))}
     bad = []
     for k, f in rows.items():
-        if k.startswith("cx/") and k[3:] not in skip and f[5] != "development":
-            bad.append("%s %s" % (k, f[5]))
+        # Normal since 12-17: choco runs the GNSS configs (nodes.yaml -> gnss/<node>.yaml) and
+        # restarts a kotekan that exits; development was the self-run setup before it.
+        if k.startswith("cx/") and k[3:] not in skip and (
+            f[5] not in ("normal", "development") or f[4] != "yes"
+        ):
+            bad.append("%s %s %s" % (k, f[1], f[5]))
     r1 = rows.get("recv/recv1")
     if r1 is None or r1[5] != "normal" or r1[4] != "yes":
         bad.append("recv/recv1 %s" % (" ".join(r1[1:6]) if r1 else "missing"))
