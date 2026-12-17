@@ -92,6 +92,7 @@ GPU tests stay in kotekan and report SKIP without a build unless `GNSS_REQUIRE_G
 
 ## Docs
 
-`docs/CHORD_GNSS_RUNBOOK.md` is the operations runbook; `docs/CHORD_BUGLIST.md` holds the open items;
+`docs/CHORD_GNSS_RUNBOOK.md` is the operations runbook; the open items are in kotekan's `kv/chord-gnss`
+branch (`docs/CHORD_BUGLIST.md`);
 `scripts/gnss/site/README.md` covers deployment. The other `docs/CHORD_*.md` and
 `docs/gnss_*.md` each cover one subsystem.
