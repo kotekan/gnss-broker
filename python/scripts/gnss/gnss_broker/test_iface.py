@@ -56,7 +56,7 @@ CPP_DOUBLES = (
 # `kotekan --interfaces-json` from a build at the pinned commit. A sync adds the new golden's
 # entry here; an unrecorded golden fails test_digests_are_the_ones_kotekan_served.
 KOTEKAN_SERVED = {
-    # kotekan kv/pol-tau-setter c4f5d421f (CPU build on fermata), released as kv/int28 3f7285c14:
+    # kotekan kv/pol-tau-setter c4f5d421f (CPU build on fermata), released as kv/int28 861a8adf3 (+ chord 11ed171d6):
     # assembler REST family 2 (set_elem_pol_tau; get_elem_cal's pol_tau_s); nothing else moves.
     "fnv1a64:d89115bf1a1f572a": {
         "cube": "fnv1a64:9d8189ee49526cd3",
