@@ -1,0 +1,30 @@
+[Unit]
+Description=CHORD GNSS odd-satellite pointing records (C58, R25: chord_pointing.rnx for the broker's extra-nav)
+Documentation=file:///home/kvand/gnss/gnss-broker/python/scripts/gnss/gnss_oddsat_pointing.py
+# This host only: the user copies sit in the NFS-shared home (see gnss-stack.target).
+ConditionHost=|cx40
+ConditionHost=|cx40.*
+RequiresMountsFor=/home/kvand
+PartOf=gnss-stack.target
+
+[Service]
+Type=simple
+# cx40's node 1 without its isolated cpus (20-23,52-55: only threads kotekan pins itself run
+# there) and without 28-31,60-63 (lent to the site standalone, which has node 0).
+CPUAffinity=16-19 24-27 48-51 56-59
+Environment=GNSS_ODDSAT_TLE_DIR=/home/kvand/gnss/fixtures/obs/oddsat_pointing/tle
+# The same command the transient unit ran since 12-15 (systemd-run): Celestrak elements, the
+# site's decoded records (--history) and its relayed clock.
+ExecStart=/home/kvand/gnss/venv/bin/python3 -u -B /home/kvand/gnss/gnss-broker/python/scripts/gnss/gnss_oddsat_pointing.py \
+    --out /home/kvand/gnss/fixtures/obs/oddsat_pointing/chord_pointing.rnx --sats C58:40748,R25:32275:8 \
+    --history /home/kvand/gnss/standalone/run/oddsat/outbox/gx10_decoded_*.rnx,/home/gnss_tunnel/oddsats/gx10_nav/gx10_decoded_*.rnx \
+    --clock /home/gnss_tunnel/oddsats/gx10_nav/gx10_clock.json
+Restart=on-failure
+RestartSec=30
+MemoryAccounting=yes
+MemoryMax=512M
+StandardOutput=append:/var/tmp/gnss-logs/oddsat_pointing.log
+StandardError=inherit
+
+[Install]
+WantedBy=gnss-stack.target
