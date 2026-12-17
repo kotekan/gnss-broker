@@ -73,6 +73,20 @@ def six():
     )
 
 
+def eight():
+    """six() with cx47 and cx52: every comb's node, which L2C's twelve contiguous channels
+    (6280-6291, #268) need for its derived spacing."""
+    return gf.Fleet(
+        manifest(
+            {
+                h: ({"pw-relay": "10.222.0.56"} if h == "cx51" else {})
+                for h in SIX + ["cx47", "cx52"]
+            }
+        ),
+        site(),
+    )
+
+
 def refused(man, needle):
     try:
         gf.Fleet(man, site())
@@ -133,8 +147,10 @@ def test_instances():
     fl = six()
     l2c = fl.instances("gps_l2c")
     check(
-        l2c == [("cx19", 1), ("cx27", 0), ("cx42", 1), ("cx43", 1), ("cx51", 1)],
-        "L2C lives on the GPUs that hold its channels, none on cx44 (%s)" % l2c,
+        l2c
+        == [("cx19", 1), ("cx27", 0), ("cx27", 1), ("cx42", 1), ("cx43", 1), ("cx44", 0),
+            ("cx44", 1), ("cx51", 1)],
+        "L2C (12 channels, +-1.02 MHz) lives on the GPUs that hold its channels (%s)" % l2c,
     )
     l5 = fl.instances("gps_l5")
     check(
@@ -143,8 +159,9 @@ def test_instances():
     )
     fl2 = gf.Fleet(manifest({"cx44": {}, "cx47": {}, "cx52": {}}), site())
     check(
-        fl2.instances("gps_l2c") == [("cx47", 1)],
-        "a joining host's chains follow its combs (cx47 holds 6283 on GPU 1: %s)"
+        fl2.instances("gps_l2c")
+        == [("cx44", 0), ("cx44", 1), ("cx47", 0), ("cx47", 1), ("cx52", 0), ("cx52", 1)],
+        "a joining host's chains follow its combs (each holds two of 6280-6291: %s)"
         % fl2.instances("gps_l2c"),
     )
     # The upper L-band chains on the 150-1600 MHz band: B1I's 22 channels reach every comb,
@@ -219,7 +236,9 @@ def test_expand():
         and c["gps_l2c"]["dll-combiners"] == "http://x:1/y",
         "null and hand values are left alone",
     )
-    fl = gf.Fleet(manifest({"cx44": {}, "cx51": {}}), site())
+    s = site()  # cx44 on two combs L2C's 6280-6291 miss, so the rest-url host lacks the chain
+    s["nodes"]["cx44"]["gpu_offsets_mod16"] = [4, 5]
+    fl = gf.Fleet(manifest({"cx44": {}, "cx51": {}}), s)
     c = gf.expand_chains(chains_cfg(), fl)["chains"]
     check(
         c["gps_l2c"]["combiner"] == "http://cx51:12048/gnss1_gps_l2c_n2combine",
@@ -238,8 +257,10 @@ def test_load_chains_uses_the_fleet_beside_it():
     with tempfile.TemporaryDirectory() as d:
         with open(os.path.join(d, "gnss_fleet_chord.yaml"), "w") as fh:
             yaml.safe_dump(manifest({"cx44": {}}), fh)
+        s = site()  # cx44 on two combs L2C's 6280-6291 miss
+        s["nodes"]["cx44"]["gpu_offsets_mod16"] = [4, 5]
         with open(os.path.join(d, "chord_gnss_node.yaml"), "w") as fh:
-            yaml.safe_dump(site(), fh)
+            yaml.safe_dump(s, fh)
         path = os.path.join(d, "chains.yaml")
         cfg = chains_cfg()
         with open(path, "w") as fh:
@@ -263,7 +284,7 @@ def test_load_chains_uses_the_fleet_beside_it():
 
 
 def test_repo_chains_follow_the_fleet():
-    fl = six()
+    fl = eight()
     probs = gen_fleet.check_chains(fl)
     check(probs == [], "the repo's chains yaml follows the fleet (%s)" % probs)
     with tempfile.TemporaryDirectory() as d:
@@ -274,7 +295,7 @@ def test_repo_chains_follow_the_fleet():
         cfg["chains"]["gps_l5"]["dll-combiners"] = "fleet"
         cfg["chains"]["gps_l2c"][
             "dll-combiners"
-        ] = "http://cx47:12048/gnss0_gps_l2c_n2combine"
+        ] = "http://cx40:12048/gnss0_gps_l2c_n2combine"
         path = os.path.join(d, "chains.yaml")
         with open(path, "w") as fh:
             yaml.safe_dump(cfg, fh)
@@ -284,7 +305,7 @@ def test_repo_chains_follow_the_fleet():
         "--check refuses a hand-written endpoint list",
     )
     check(
-        any("cx47, which is not in the fleet list" in p for p in probs),
+        any("cx40, which is not in the fleet list" in p for p in probs),
         "--check names a host outside the fleet",
     )
     with tempfile.TemporaryDirectory() as d:
@@ -416,7 +437,9 @@ def test_built_instances_matches_derived():
     }
     got = gen_fleet.built_instances("# header\n" + yaml.safe_dump(hosted))
     check(got == want, "and from the rows of record hosts (%s)" % got)
-    fl = six()
+    s = site()  # cx44 on two combs L2C's 6280-6291 miss (#268 widened L2C onto its 2 and 10)
+    s["nodes"]["cx44"]["gpu_offsets_mod16"] = [4, 5]
+    fl = gf.Fleet(manifest({h: {} for h in SIX}), s)
     d = gen_fleet.derived_instances(fl, "cx44")
     check(
         "gps_l2c" not in d and d["gps_l5"] == {0, 1},
@@ -456,7 +479,9 @@ def test_broker_dll_spacing_is_the_tables():
     row; gen_fleet --check names a row the broker runs no chain for."""
     with tempfile.TemporaryDirectory() as d:
         with open(os.path.join(d, "gnss_fleet_chord.yaml"), "w") as fh:
-            yaml.safe_dump(manifest({h: {} for h in SIX}), fh)
+            # The four hosts whose combs hold L2C's 6284-6287 and none of its other channels
+            # (#268's 6280-6291 leaves the 10-25 six with a gap, refused).
+            yaml.safe_dump(manifest({h: {} for h in ("cx19", "cx42", "cx43", "cx51")}), fh)
         with open(os.path.join(d, "chord_gnss_node.yaml"), "w") as fh:
             yaml.safe_dump(site(), fh)
         path = os.path.join(d, "chains.yaml")
@@ -471,9 +496,9 @@ def test_broker_dll_spacing_is_the_tables():
 
         out = load(chains_cfg())
         check(
-            out["chains"]["gps_l2c"]["dll-spacing"] == 0.4
+            out["chains"]["gps_l2c"]["dll-spacing"] == 0.5
             and out["chains"]["gps_l5"]["dll-spacing"] == 0.5,
-            "each chain's dll-spacing is its row's, L2C's derived from the six nodes' five "
+            "each chain's dll-spacing is its row's, L2C's derived from the four nodes' four "
             "channels (%s)" % out["chains"]["gps_l2c"]["dll-spacing"],
         )
         cfg = chains_cfg()
@@ -499,11 +524,11 @@ def test_broker_dll_spacing_is_the_tables():
         cfg["chains"]["l2c_b"] = {}
         got = load(cfg)
         check(
-            not isinstance(got, str) and got["chains"]["l2c_b"]["dll-spacing"] == 0.4,
+            not isinstance(got, str) and got["chains"]["l2c_b"]["dll-spacing"] == 0.5,
             "a chain without its own signal takes common's row (%s)"
             % (got if isinstance(got, str) else got["chains"]["l2c_b"]),
         )
-    probs = gen_fleet.check_chains(six())
+    probs = gen_fleet.check_chains(eight())
     check(probs == [], "the repo's chains yaml runs every row (%s)" % probs)
     with tempfile.TemporaryDirectory() as d:
         with open(gen_fleet.CHAINS) as fh:
@@ -536,9 +561,10 @@ def off(*hosts):
 
 def test_l2c_spacing_follows_the_fleet():
     """L2C's row says dll-spacing-chips `fleet`: the spacing comes from the count of contiguous
-    L2C channels the fleet's nodes hold, 0.33 for the committed eight nodes' six and 0.5 with
-    cx42 and cx47 off (four), the same in the broker's chains (load_chains) and the table the
-    taps take (Fleet.table). A gap, an FDMA row or an unresolved row is refused."""
+    L2C channels the fleet's nodes hold, 0.17 for the committed eight nodes' twelve (+-1.02 MHz,
+    #268) and 0.5 with cx27, cx44, cx47 and cx52 off (four), the same in the broker's chains
+    (load_chains) and the table the taps take (Fleet.table). A gap, an FDMA row or an
+    unresolved row is refused."""
     import gnss_chain_table as ct
 
     raw = {r.key: r for r in ct.load()}
@@ -551,28 +577,28 @@ def test_l2c_spacing_follows_the_fleet():
     live = gf.Fleet(None, None)
     l2c = {r.key: r for r in live.chains}["gps_l2c"]
     check(
-        live.chain_channels(l2c) == list(range(6283, 6289))
-        and live.dll_spacing(l2c) == 0.33,
-        "the committed eight nodes hold 6283-6288: 0.33 (%s, %s)"
+        live.chain_channels(l2c) == list(range(6280, 6292))
+        and live.dll_spacing(l2c) == 0.17,
+        "the committed eight nodes hold 6280-6291: 0.17 (%s, %s)"
         % (live.chain_channels(l2c), live.dll_spacing(l2c)),
     )
     table = {r.key: r.dll_spacing_chips for r in live.table()}
     l2c_keys = ("gps_l2c", "qzss_l2c")
     check(
-        all(table[k] == 0.33 for k in l2c_keys)
+        all(table[k] == 0.17 for k in l2c_keys)
         and all(table[k] == raw[k].dll_spacing_chips for k in raw if k not in l2c_keys),
         "Fleet.table resolves GPS and QZSS L2C and leaves every written row as it is",
     )
-    fl = gf.Fleet(off("cx42", "cx47"), site())
+    fl = gf.Fleet(off("cx27", "cx44", "cx47", "cx52"), site())
     check(
-        fl.chain_channels(l2c) == [6285, 6286, 6287, 6288]
+        fl.chain_channels(l2c) == [6284, 6285, 6286, 6287]
         and fl.dll_spacing(l2c) == 0.5,
-        "cx42 and cx47 off (6284, 6283) leave four channels: 0.5 (%s, %s)"
+        "cx27, cx44, cx47 and cx52 off (both ends) leave four channels: 0.5 (%s, %s)"
         % (fl.chain_channels(l2c), fl.dll_spacing(l2c)),
     )
     with tempfile.TemporaryDirectory() as d:
         with open(os.path.join(d, "gnss_fleet_chord.yaml"), "w") as fh:
-            yaml.safe_dump(off("cx42", "cx47"), fh)
+            yaml.safe_dump(off("cx27", "cx44", "cx47", "cx52"), fh)
         with open(os.path.join(d, "chord_gnss_node.yaml"), "w") as fh:
             yaml.safe_dump(site(), fh)
         path = os.path.join(d, "chains.yaml")
@@ -589,7 +615,7 @@ def test_l2c_spacing_follows_the_fleet():
     except gf.FleetError as e:
         got = str(e)
     check(
-        got is not None and "6283 6284 6285 6287 6288, are not contiguous" in got,
+        got is not None and "6284 6285 6287 6288" in got and "are not contiguous" in got,
         "cx19 off leaves a gap at 6286, refused (%s)" % got,
     )
     l2of = {r.key: r for r in live.chains}["glo_l2of"]._replace(
@@ -623,27 +649,29 @@ def test_l2c_spacing_follows_the_fleet():
 
 def test_check_spacing():
     """gen_fleet --check reads every injector's spacing, plain or hosted, and names one the
-    broker's law would not take: here the eight-node 0.33 against the cx42/cx47-off fleet."""
+    broker's law would not take: here the eight-node 0.17 against the four-host fleet's 0.5."""
     text = (
         "# header\n"
         "gnss0_n2dual:\n  commands:\n  - name: cudaGnssInject\n    chains:\n"
-        "      gnss0_gps_l2c: {signal: GPS_L2C_CM, dll_spacing: 0.33}\n"
+        "      gnss0_gps_l2c: {signal: GPS_L2C_CM, dll_spacing: 0.17}\n"
         "      gnss0_gps_l5: {signal: GPS_L5_Q_NH, dll_spacing: 0.5}\n"
         "gnss1_n2dual:\n  commands:\n"
         "  - {name: cudaGnssInject, signal: GAL_E1C_CS, dll_spacing: 0.2}\n"
     )
     check(
         gen_fleet.tap_spacings(text)
-        == {"gps_l2c": {0.33}, "gps_l5": {0.5}, "gal_e1c": {0.2}},
+        == {"gps_l2c": {0.17}, "gps_l5": {0.5}, "gal_e1c": {0.2}},
         "hosted rows and a plain command are both read",
     )
     check(
         gen_fleet.check_spacing(gf.Fleet(None, None), {"cx19": text}) == [],
         "the eight nodes' taps match their own fleet",
     )
-    got = gen_fleet.check_spacing(gf.Fleet(off("cx42", "cx47"), site()), {"cx19": text})
+    got = gen_fleet.check_spacing(
+        gf.Fleet(off("cx27", "cx44", "cx47", "cx52"), site()), {"cx19": text}
+    )
     check(
-        got == ["cx19: gps_l2c dll spacing 0.33, the chains table says 0.5"],
+        got == ["cx19: gps_l2c dll spacing 0.17, the chains table says 0.5"],
         "taps built for another node set are named (%s)" % got,
     )
     got = gen_fleet.check_spacing(gf.Fleet(None, None), {"cx19": "a: 1\n"})

@@ -66,7 +66,7 @@ def test_commanded_chains_feed_no_command():
 # Each chain's broker --dll-spacing: 0.5 (the broker's default) unless named. A row's spacing
 # moves the node taps and the trim law together, so changing one changes this pin too.
 PINNED_DLL_SPACING = {
-    "gps_l2c": 0.33,
+    "gps_l2c": 0.17,
     "glo_l2oc": 0.4,
     "glo_l2of": 0.33,
     "glo_l1of": 0.33,
@@ -76,7 +76,7 @@ PINNED_DLL_SPACING = {
     "bds_b1c": 0.2,
     "gps_l1c": 0.2,
     "sbas_l1": 0.5,
-    "qzss_l2c": 0.33,
+    "qzss_l2c": 0.17,
     "qzss_l6d": 0.5,
     "gps_l2pw": 0.5,
     "qzss_l6e": 0.5,
