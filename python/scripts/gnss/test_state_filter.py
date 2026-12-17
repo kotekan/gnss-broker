@@ -329,5 +329,54 @@ class TestCovarianceStaysValid(unittest.TestCase):
                 self.assertLess(worst, 2.0)
 
 
+class TestNonFinite(unittest.TestCase):
+    """#269: no input makes the state non-finite; NaN killed 13 of gx10's 15 chains on 12-16."""
+
+    def _finite(self, js):
+        import numpy as np
+
+        return bool(np.all(np.isfinite(js.x)) and np.all(np.isfinite(js.P)))
+
+    def test_nonfinite_epoch_is_refused(self):
+        js, biases, t, _ = _healthy()
+        clk, rate = js.clk, js.clk_rate
+        key = next(iter(biases))
+        self.assertIsNone(js.update(key, TRUE_CLK + biases[key], 0.3, float("nan")))
+        js.predict(float("nan"))
+        self.assertTrue(self._finite(js))
+        self.assertEqual((js.clk, js.clk_rate), (clk, rate))
+        # and the clock still runs on the next good epoch
+        js.cycle([(k, TRUE_CLK + b, 0.3) for k, b in biases.items()], t + 30.0)
+        self.assertTrue(self._finite(js))
+
+    def test_overflowing_update_is_refused_and_noted(self):
+        js, biases, t, _ = _healthy()
+        js.drain_notes()
+        key = next(iter(biases))
+        i = js._idx[key]
+        js.P[i, i] = float("inf")  # an overflow already in P
+        js.update(key, TRUE_CLK + biases[key], 0.3, t + 2.0)
+        self.assertTrue(self._finite(js))
+        self.assertTrue(any("NON-FINITE COVARIANCE" in n for n in js.drain_notes()))
+        # it reconverges on the next cycles
+        for k_ in range(20):
+            t += 30.0
+            js.cycle([(k, TRUE_CLK + b, 0.3) for k, b in biases.items()], t)
+        self.assertTrue(self._finite(js))
+        self.assertAlmostEqual(js.clk, TRUE_CLK, delta=1.0)
+
+    def test_nonfinite_innovation_result_is_refused(self):
+        js, biases, t, _ = _healthy()
+        js.drain_notes()
+        js.P[0, 0], js.P[0, 1], js.P[1, 0], js.P[1, 1] = 1.0, 1e300, 1e300, 1e300
+        x0, P0 = js.x.copy(), js.P.copy()
+        H = js._np.zeros(js.x.size)
+        H[0] = 1.0
+        # the rate gain is ~1e300, so a 1e10-chip innovation overflows the rate
+        self.assertEqual(js._scalar_update(H, 1e10, 0.09), 0.0)
+        self.assertTrue((js.x == x0).all() and (js.P == P0).all())
+        self.assertTrue(any("NON-FINITE UPDATE REFUSED" in n for n in js.drain_notes()))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

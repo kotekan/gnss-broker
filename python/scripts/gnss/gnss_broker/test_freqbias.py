@@ -98,6 +98,7 @@ def test_gates():
     for what, kw in (
         ("under joint_min_sats", dict(n=3)),
         ("past joint_max_rate_ppm", dict(clk_rate=0.2)),
+        ("a NaN rate (#269)", dict(clk_rate=float("nan"))),
     ):
         joint, cb = _run(True, **kw)
         check(

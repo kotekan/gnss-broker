@@ -569,15 +569,20 @@ class JointReceiverState:
                 "unlocked mutation path corrupted the filter"
                 % (self.x.size, self.P.shape[0])
             )
+        # A non-finite epoch is refused, not propagated: dt would be NaN, and F[0, 1] = dt would
+        # put NaN in every row of x and P (#269).
+        if not math.isfinite(t_now):
+            return
         if self._t is None:
             self._t = t_now
             return
         dt = t_now - self._t
-        if dt <= 0.0:
+        if not (dt > 0.0):
             return
         self._t = t_now
         np = self._np
         n = self.x.size
+        self._check_cov()
         F = np.eye(n)
         F[0, 1] = dt
         self.x = F @ self.x
@@ -621,13 +626,34 @@ class JointReceiverState:
                     if i not in other and self.P[i, i] < f2:
                         self.P[i, i] = f2
 
+        self._check_cov()
+
+    def _check_cov(self):
+        """Reset P to the priors if it holds a non-finite entry. An inf in P turns into NaN at
+        the next propagation (inf * 0 in F P F^T), and from there into every row of the state
+        (#269); the priors cost a reconvergence, a NaN costs every chain."""
+        np = self._np
+        if np.all(np.isfinite(self.P)):
+            return
+        d = np.full(self.x.size, self.sigma_b0 ** 2)
+        d[0] = self.sigma_clk0 ** 2
+        d[1] = self.sigma_rate0 ** 2
+        if self._fcar_idx is not None:
+            d[self._fcar_idx] = self.sigma_fcar0 ** 2
+        for i in self._rr_idx.values():
+            d[i] = self.sigma_rr0 ** 2
+        self.P = np.diag(d)
+        self._note("NON-FINITE COVARIANCE: P reset to the priors (#269)")
+
     def _scalar_update(self, H, y, R):
         """One scalar measurement; y is the innovation, wrapped by the caller where it is a
         code phase. Returns the normalized innovation y/sqrt(S), or 0.0 if S <= 0."""
         np = self._np
         PH = self.P @ H
         S = float(H @ PH + R)
-        if S <= 0.0:
+        # Written so that NaN fails it: "S <= 0" is False for NaN, and one non-finite S puts NaN
+        # in every row of x and P (#269).
+        if not (0.0 < S < math.inf) or not math.isfinite(y):
             return 0.0
         K = PH / S
         # RATE-TEACH: note every update that moves clk_rate by more than 0.01 chips/s (~25x
@@ -651,13 +677,24 @@ class JointReceiverState:
                     S,
                 )
             )
-        self.x = self.x + K * y
+        x_new = self.x + K * y
         # Joseph form: this filter runs for days at a 2 s cadence with sats entering and
         # leaving, and the simple (I-KH)P loses symmetry and positivity over that many updates.
         n = self.x.size
         A = np.eye(n) - np.outer(K, H)
-        self.P = A @ self.P @ A.T + np.outer(K, K) * R
-        self.P = 0.5 * (self.P + self.P.T)
+        P_new = A @ self.P @ A.T + np.outer(K, K) * R
+        P_new = 0.5 * (P_new + P_new.T)
+        # Never keep a non-finite state: an overflow anywhere (an inf in P, a huge innovation)
+        # would otherwise spread NaN to every consumer of the clock and rate, which killed 13
+        # of gx10's 15 chains on 12-16 (#269). Refuse the update and say so.
+        if not (np.all(np.isfinite(x_new)) and np.all(np.isfinite(P_new))):
+            _hn = [i for i in range(len(H)) if H[i] != 0.0]
+            self._note(
+                "NON-FINITE UPDATE REFUSED: innov %+.3g, S %.3g, H rows %s -- the state is kept"
+                % (y, S, _hn[:6])
+            )
+            return 0.0
+        self.x, self.P = x_new, P_new
         return y / math.sqrt(S)
 
     def wrap(self, v):
@@ -695,7 +732,7 @@ class JointReceiverState:
         while the clock is unknown and in its own bias once the clock is determined; it is
         never walked in from zero at loop gain, which would drag the clock for minutes."""
         np = self._np
-        if not (math.isfinite(y_chips) and sigma_chips > 0.0):
+        if not (math.isfinite(y_chips) and 0.0 < sigma_chips < math.inf and math.isfinite(t_now)):
             return None
         self.predict(t_now)
         born = key not in self._idx
