@@ -173,10 +173,17 @@ class JointReceiverState:
         escape_clock_min_sats=None,
         p_floor=0.04,
         birth_gate_after=30,
+        runaway_reset_s=60.0,
     ):
+        # The constructor's arguments, for _reset_runaway.
+        self._init_kw = {k: v for k, v in locals().items() if k != "self"}
         import numpy as np
 
         self._np = np
+        # Three rate clamps within runaway_reset_s are a runaway, not a measurement: start cold.
+        self.runaway_reset_s = float(runaway_reset_s)
+        self._clamp_t = []
+        self.n_runaway_resets = 0
         self._lk = (
             threading.RLock()
         )  # see _locked; re-entrant because locked methods call each other
@@ -1027,8 +1034,13 @@ class JointReceiverState:
         # carry an impossible rate, not merely refuse to publish it: the rate multiplies dt
         # in every predict, so a wild value corrupts clk within seconds. Clamp and widen
         # P[1,1] so the rate re-learns from measurements.
-        if abs(float(self.x[1])) > self.rate_max:
+        if not (abs(float(self.x[1])) <= self.rate_max):
             _was = float(self.x[1])
+            self._clamp_t = [t for t in self._clamp_t if t_now - t < self.runaway_reset_s]
+            self._clamp_t.append(t_now)
+            if len(self._clamp_t) >= 3:
+                self._reset_runaway(t_now, _was)
+                return n_ok
             self.x[1] = self.rate_max if _was > 0 else -self.rate_max
             self.P[1, 1] += _was ** 2
             self._decorrelate_clk_rate()
@@ -1043,6 +1055,23 @@ class JointReceiverState:
             [k for k, t in self._rr_t_seen.items() if (t_now - t) > self.max_age_s]
         )
         return n_ok
+
+    def _reset_runaway(self, t_now, rate):
+        """Start the state cold: every row dropped, clk and its rate at the priors. Called once
+        the rate has hit the +-rate_max clamp three times within runaway_reset_s, which no
+        receiver does:
+        on gx10 12-16 the tracker-fed state's rate grew to the clamp in 4 min and stayed
+        there, P degenerate and clk at 5e6 chips, until it went NaN (#269). The lock, the
+        notes and a shortened modulus are kept."""
+        lk, notes, L, n = self._lk, self.notes, self.L, self.n_runaway_resets + 1
+        clk, nsat = float(self.x[0]), len(self._idx)
+        self.__init__(**self._init_kw)
+        self._lk, self.notes, self.L, self.n_runaway_resets = lk, notes, L, n
+        self._note(
+            "RUNAWAY RESET #%d: the rate hit the %.1f chips/s clamp 3 times within %.0f s (last "
+            "%+.3g, clk %+.4g, %d sats): every row dropped, the state starts cold"
+            % (n, self.rate_max, self.runaway_reset_s, rate, clk, nsat)
+        )
 
     # -- carrier rows and readout ------------------------------------------------
     def _add_fcar(self):

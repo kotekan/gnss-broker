@@ -1840,9 +1840,29 @@ def trk_unfit(js, rx, t_now, args):
             return "stale: nothing accepted"
         if t_now - t_acc > args.joint_trk_stale_s:
             return "stale %.0f s" % (t_now - t_acc)
-        return None
+        return trk_runaway(js, rx, args)
     except Exception as e:
         return "error: %s" % e
+
+
+def trk_runaway(js, rx, args):
+    """Why the tracker-fed state is running away, or None (#269). Its feeders consume its
+    clock, rate and slew, so a drift common to their trackers is read as clock rate and fed
+    back, and nothing inside the loop can see it: the rate (reference chips/s) beyond
+    joint_trk_runaway_rate, or the clock beyond joint_trk_runaway_chips from the search-fed
+    state, which no tracker feeds. Either is written so that NaN trips it."""
+    lim = getattr(args, "joint_trk_runaway_rate", 0.0)
+    rate = float(js.clk_rate)
+    if lim > 0.0 and not (abs(rate) <= lim):
+        return "runaway: rate %+.4f chips/s beyond %.3f" % (rate, lim)
+    lim = getattr(args, "joint_trk_runaway_chips", 0.0)
+    ref = rx._joint.get(JOINT_STATE)
+    if lim > 0.0 and ref is not None and float(ref.L) == float(js.L) and len(ref._idx) > 0:
+        L = float(js.L)
+        d = ((float(js.clk) - float(ref.clk) + L / 2.0) % L) - L / 2.0
+        if not (abs(d) <= lim):
+            return "runaway: %+.1f chips from the search-fed state, beyond %.0f" % (d, lim)
+    return None
 
 
 def jsrc_step(rx, to_search):

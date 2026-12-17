@@ -378,5 +378,37 @@ class TestNonFinite(unittest.TestCase):
         self.assertTrue(any("NON-FINITE UPDATE REFUSED" in n for n in js.drain_notes()))
 
 
+class TestRunawayReset(unittest.TestCase):
+    """#269: a rate that keeps hitting the +-rate_max clamp starts the state cold."""
+
+    def test_pinned_rate_resets_the_state(self):
+        js, biases, t, _ = _healthy()
+        js.drain_notes()
+        # The loop keeps teaching the state a wild rate (gx10 12-16: pinned at +-1 chip/s for 20
+        # min). Stand that in by setting it each cycle; the measurements are honest.
+        for k_ in range(12):
+            t += 2.0
+            js.x[1] = 3.0 if k_ % 2 else -3.0
+            js.cycle([(k, TRUE_CLK + b, 0.3) for k, b in biases.items()], t)
+            if js.n_runaway_resets:
+                break
+        notes = js.drain_notes()
+        self.assertEqual(js.n_runaway_resets, 1)
+        self.assertTrue(any("RUNAWAY RESET #1" in n for n in notes))
+        self.assertEqual(len(js._idx), 0)
+        self.assertEqual(js.x.size, 2)
+        self.assertEqual(float(js.x[1]), 0.0)
+        # and it rebuilds from the next measurements
+        for k_ in range(30):
+            t += 30.0
+            js.cycle([(k, TRUE_CLK + b, 0.3) for k, b in biases.items()], t)
+        self.assertEqual(len(js._idx), len(biases))
+        self.assertAlmostEqual(js.clk, TRUE_CLK, delta=1.0)
+
+    def test_healthy_state_never_resets(self):
+        js, _, _, _ = _healthy(cycles=200)
+        self.assertEqual(js.n_runaway_resets, 0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
