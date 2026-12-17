@@ -4405,6 +4405,49 @@ def test_sbas_l1_lobe():
     check(row("SBAS_L1_SYM").dll_spacing_chips == 0.5, "SBAS L1 takes L1 C/A's 0.5")
 
 
+def test_upchan_n2_legs():
+    """With production's upchan_n2_enabled the stock render carries the upchannelized N2 and its
+    bufferSend legs to recv1; --n2-send keeps those legs exactly as stock renders them, and a
+    node config without --n2-send is refused (a dropped leg leaves its buffers filling)."""
+    if kotekan_src.SRC is None or not os.path.exists(
+        kotekan_src.src("config", "chord", "upchan_n2.j2")
+    ):
+        print("  [SKIP] no kotekan tree with config/chord/upchan_n2.j2")
+        return
+    names = (
+        "choco_eop_table",
+        "live_eop_table",
+        "choco_bad_inputs",
+        "live_bad_inputs",
+        "live_frame0_utc",
+        "stock_render_vars",
+    )
+    real = {n: getattr(g, n) for n in names}
+    for n in names:
+        setattr(g, n, lambda *a, **k: None)
+    g.stock_render_vars = lambda: {"upchan_n2_enabled": True}
+    try:
+        base = kotekan_src.src("config", "chord/pathfinder.j2")
+        stock = g.render_stock_template(base)
+        argv = ["--base", base, "--node", "cx19", "--telem-host", "gnss", "--cube-host", "cf06"]
+        exc, out, _ = run_main(argv + ["--n2-send"])
+        exc2, _, _ = run_main(argv)
+    finally:
+        for n, f in real.items():
+            setattr(g, n, f)
+    legs = sorted(k for k in stock if k.startswith("buffer_send_upchan_n2"))
+    check(len(legs) == 2, "the stock render has both halves' upchan legs (%s)" % legs)
+    cfg = yaml.safe_load(out) if exc is None else {}
+    check(
+        exc is None and all(cfg.get(k) == stock[k] for k in legs),
+        "--n2-send keeps them exactly as stock (%s)" % exc,
+    )
+    check(
+        exc2 is not None and "upchannelized N2" in exc2,
+        "without --n2-send the config is refused (%s)" % exc2,
+    )
+
+
 def main():
     # The generator reads relative paths from the cwd and _rel() resolves every argv token
     # against it, so the in-process calls run from the repo root, as gen_fleet and run_gen do.

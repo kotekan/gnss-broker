@@ -6750,6 +6750,26 @@ def main():
             # The triggered baseband dumps go to the baseband receiver as on a stock node; the
             # leg sends only when a dump is triggered.
             continue
+        if key.startswith("buffer_send_upchan_n2"):
+            # The upchannelized N2 of 1300-1500 MHz (config/chord/upchan_n2.j2, rendered when
+            # choco's vars set upchan_n2_enabled; on since 12-17). Every X-engine half is a GNSS
+            # node, so recv1 has that product only from these legs: kept exactly as the stock
+            # render has them (recv_ip, upchan_n2_port). Dropping one would leave its
+            # upchannelizer and N2Accumulate filling a buffer nobody drains, and that stalls the
+            # GPU's voltage chain, so a config without --n2-send is refused instead.
+            if not args.n2_send:
+                raise SystemExit(
+                    "%s: the base renders the upchannelized N2 (upchan_n2_enabled), whose legs "
+                    "only --n2-send keeps; without them its buffers fill and stall the GPU "
+                    "chain. Pass --n2-send, or render the base with upchan_n2_enabled false" % key
+                )
+            leg = out[key]
+            if isinstance(leg, dict):
+                n2_send_kept.append(
+                    "%s(%s -> %s:%s)"
+                    % (key, leg.get("buf"), leg.get("server_ip"), leg.get("server_port"))
+                )
+            continue
         if key.startswith("buffer_send"):
             del out[key]
             dropped.append(key)
