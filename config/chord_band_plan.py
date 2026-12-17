@@ -4,10 +4,10 @@
 A Python mirror of lib/stages/gnss/gnssBandPlan.cpp: same half_bandwidth /
 occupied_band / covering_channels semantics, including the open-interval
 passband overlap test (a channel counts if its passband overlaps the occupied
-band at all, not merely if its centre falls inside). One difference: for a
-time-multiplexed signal (L2C CM/CL) the C++ half-bandwidth is twice the chip
-rate, while this mirror uses the chip rate. band_edges() gives the C++ edges
-from the interface golden; the generator's covering sets still use the mirror's.
+band at all, not merely if its centre falls inside) and the time-multiplexed
+rule (L2C CM/CL, L6D/L6E: one parity of a stream chipping twice as fast, so the
+lobe is twice the descriptor's chip rate). band_edges() gives the C++ edges from
+the interface golden, and test_iface_mirrors holds the two equal.
 
 config/gen_chord_gnss_config.py takes each chain's covering channels from
 here. As a script it reports, for the node file's primary signal: which
@@ -43,13 +43,19 @@ DEFAULT_NODE_FILE = os.path.join(CONF, "chord_gnss_node.yaml")
 BASE_RATE_HZ = 1.023e6
 
 
-def half_bandwidth_hz(chip_rate_hz, boc_m=0, boc_n=0, modulation="BPSK"):
+def half_bandwidth_hz(
+    chip_rate_hz, boc_m=0, boc_n=0, modulation="BPSK", time_multiplexed=False
+):
     """One-sided half-occupied bandwidth of the main spectral lobe(s)."""
     if modulation == "BOC":
         # BOC(m,n): main lobes at +/- m*1.023 MHz, upper outer null a further n out.
         return (boc_m + boc_n) * BASE_RATE_HZ
-    # BPSK: first spectral null is one chip rate from the carrier.
-    return chip_rate_hz
+    # BPSK: first spectral null is one chip rate from the carrier. A time-multiplexed component
+    # (L2C CM/CL, L6D/L6E) is one parity of a combined stream chipping twice as fast, and that
+    # combined rate sets the lobe (#268: with the component's rate the L6 chains covered
+    # 1276.2-1281.3 MHz of the 1273.6-1283.9 MHz lobe, and J09 kept 0.98-0.99 coherence in the
+    # projected channels outside it).
+    return 2.0 * chip_rate_hz if time_multiplexed else chip_rate_hz
 
 
 def occupied_band(carrier_hz, chip_rate_hz, max_doppler_hz, **kw):
@@ -154,6 +160,7 @@ def chain_covering_channels(chans, s, max_doppler_hz, ks=None, spacing_hz=None):
             modulation=s["modulation"],
             boc_m=s["boc_m"],
             boc_n=s["boc_n"],
+            time_multiplexed=s.get("time_multiplexed", False),
         )
     }
     return sorted(fids, key=lambda fid: centre[fid])
@@ -169,7 +176,7 @@ def signal_table(doc=None):
     noise.
 
     Returns {name: {carrier_hz, chip_rate_hz, code_length, code_period_s, modulation,
-                    boc_m, boc_n}}.
+                    boc_m, boc_n, time_multiplexed}}.
     """
     sigs = (doc if doc is not None else iface.golden().doc)["sections"]["signals"]
     out = {}
@@ -182,6 +189,7 @@ def signal_table(doc=None):
             "modulation": d["mod"],
             "boc_m": d["boc_m"],
             "boc_n": d["boc_n"],
+            "time_multiplexed": bool(d.get("time_multiplexed", False)),
         }
     if not out:
         raise SystemExit(

@@ -627,8 +627,8 @@ def parse_extra_signals(cfg, args, node, primary_chans):
         if not chans:
             # A narrowband signal can legitimately miss a node. A wideband chain should not (L5
             # spans 106 freq_ids, so a node holding none is a band-plan error), but L2C's
-            # covering set is six freq_ids, fewer than the 8-id comb stride, so some nodes own
-            # none of them. That is not an error: the fleet loop combines over the instances
+            # covering set is twelve freq_ids (+-1.02 MHz, time-multiplexed), fewer than the 16
+            # combs, so a GPU whose comb misses them owns none. That is not an error: the fleet loop combines over the instances
             # that report, and a PRN an instance never despreads is skipped by the combine. Any
             # chain is skipped with a note on stderr rather than an error; gen_fleet relays it
             # with the node's name.
@@ -788,8 +788,9 @@ def search_band_fids(cfg, node, name):
     chans = node_channels(cfg, node)
     dop = SEARCH_BAND_DOPPLER_HZ.get(name, float(cfg["signals"]["max_doppler_hz"]))
     carrier, chip = float(s["carrier_hz"]), float(s["chip_rate_hz"])
+    tm = s["time_multiplexed"]
     if name not in SEARCH_BAND_ZONE2:
-        return sorted(covering_channels(chans, carrier, chip, dop))
+        return sorted(covering_channels(chans, carrier, chip, dop, time_multiplexed=tm))
     step, k_lo, k_hi = SEARCH_BAND_ZONE2[name]
     n = cfg["fengine"]["fft_length"]
     z2 = second_zone(chans, n)
@@ -797,7 +798,7 @@ def search_band_fids(cfg, node, name):
         {
             n - i
             for k in range(k_lo, k_hi + 1)
-            for i in covering_channels(z2, carrier + k * step, chip, dop)
+            for i in covering_channels(z2, carrier + k * step, chip, dop, time_multiplexed=tm)
         }
     )
 

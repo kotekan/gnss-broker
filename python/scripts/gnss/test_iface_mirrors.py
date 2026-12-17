@@ -93,26 +93,41 @@ class TestBandPlan(unittest.TestCase):
             self.assertEqual(row["carrier_hz"], float(d["carrier_hz"]), name)
             self.assertEqual(row["modulation"], d["mod"], name)
 
-    def test_mirror_band_edges_are_the_cpps_except_time_multiplexed(self):
-        # gnssBandPlan.cpp gives a time-multiplexed signal (L2C CM/CL) twice the chip rate as
-        # its half-bandwidth; the mirror, and so the generator's covering sets, use the chip
-        # rate. Pinned here so a change on either side is seen.
+    def test_mirror_band_edges_are_the_cpps(self):
+        # Every descriptor, the time-multiplexed ones included (L2C CM/CL, L6D/L6E: twice the
+        # chip rate, as gnssBandPlan.cpp): the generator's covering sets are the band the
+        # stage despreads (#268; until 12-17 the mirror used the component's chip rate and
+        # the L2C and L6 chains covered half their lobe).
+        tm = [n for n in S["signals"] if S["signals"][n]["time_multiplexed"]]
+        self.assertTrue(tm, "no time-multiplexed descriptor in the golden")
         for name, row in chord_band_plan.signal_table().items():
             kw = {
                 "modulation": row["modulation"],
                 "boc_m": row["boc_m"],
                 "boc_n": row["boc_n"],
+                "time_multiplexed": row["time_multiplexed"],
             }
             half = chord_band_plan.half_bandwidth_hz(row["chip_rate_hz"], **kw)
             lo, hi = chord_band_plan.occupied_band(
                 row["carrier_hz"], row["chip_rate_hz"], 0.0, **kw
             )
-            doc = chord_band_plan.band_edges(name)
-            if S["signals"][name]["time_multiplexed"]:
-                self.assertEqual(half, row["chip_rate_hz"], name)
-                self.assertEqual(doc[0], 2 * row["chip_rate_hz"], name)
-            else:
-                self.assertEqual((half, lo, hi), doc, name)
+            self.assertEqual((half, lo, hi), chord_band_plan.band_edges(name), name)
+            self.assertEqual(row["time_multiplexed"], S["signals"][name]["time_multiplexed"], name)
+
+    def test_chain_cover_is_the_cpps_band(self):
+        # chain_covering_channels (what the generator uses) against the golden's occupied band
+        # on a fine synthetic comb: the extreme channels it keeps straddle the band's edges.
+        width = 1e3
+        for name, row in chord_band_plan.signal_table().items():
+            _, lo, hi = chord_band_plan.band_edges(name)
+            c = row["carrier_hz"]
+            chans = [(i, c + i * width, width) for i in range(-20000, 20001)]
+            got = chord_band_plan.chain_covering_channels(chans, row, 0.0)
+            centres = [c + i * width for i in got]
+            self.assertLess(min(centres) - 0.5 * width, lo, name)
+            self.assertGreater(min(centres) + 0.5 * width, lo, name)
+            self.assertGreater(max(centres) + 0.5 * width, hi, name)
+            self.assertLess(max(centres) - 0.5 * width, hi, name)
 
 
 class TestToolTables(unittest.TestCase):
