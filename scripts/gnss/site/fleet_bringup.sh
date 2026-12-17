@@ -5,7 +5,10 @@
 # nodes deliver data bootstraps on nothing, and a node whose shared models form under a wrong
 # clock pins them on noise until it restarts.
 #
-#   fleet_bringup.sh [--dry-run] [--repin-max N] BIN [NODE ...]
+#   fleet_bringup.sh [--dry-run] [--repin-max N] [--dtv-saved FILE] BIN [NODE ...]
+#
+#   NODE ... defaults to the fleet (config/gnss_fleet.py hosts). --dtv-saved names the file dtv touches
+#   once its DTV weights are saved (builds/cycle-<id>/DTV_SAVED); it is required while --repin-max > 0.
 #
 #   1. PREFLIGHT (stops before any change): on every node the binary resolves every library and
 #      links the node's newest DPDK ethdev, the stock kotekan.service is not active, port 12048
@@ -14,25 +17,30 @@
 #   2. gather + aggregator restart (fresh time base for the new F-engine start).
 #   3. node_up every node in parallel (GNSS_AS_USER), with one retry for the lib/dpdk race.
 #   4. wait until every node's n2project frame counter advances.
-#   5. frame0 sync (builds/gw1202/frame0.json), recv1 normal + started.
+#   5. frame0 sync (builds/gw1202/frame0.json), recv1 stopped (its pipeline not running; an idle
+#      recv1 still answers REST), then normal + started.
 #   6. broker restart in the first quiet window (transit_windows.py) at least 10 min after the
 #      aggregator restart; wait for its gps_l5 clock: a BOOTSTRAP, no re-roll, |bias| <= 50 Hz.
 #   7. after ~15 min of node uptime, fleet_health.py; any band whose shared models disagree
-#      (R < 0.95) gets every node restarted (re-pin) and is judged again, up to --repin-max.
+#      (R < 0.95) gets every node restarted (re-pin) and is judged again, up to --repin-max. Each
+#      re-pin first waits up to 30 min for dtv to touch --dtv-saved, and stops without it.
 #
 # Runs on fermata (it ssh-es to the nodes, the stack's host cx40, choco and cf06). Log: stdout.
 # GNSS_STACK_HOST names another stack host (the gnss VM before 12-15).
 set -u
-DRY=0; REPIN_MAX=1
+DRY=0; REPIN_MAX=1; DTV_SAVED=
 while [ $# -gt 0 ]; do case "$1" in
     --dry-run) DRY=1; shift ;;
     --repin-max) REPIN_MAX=$2; shift 2 ;;
+    --dtv-saved) DTV_SAVED=$2; shift 2 ;;
     *) break ;;
 esac; done
-BIN=${1:?usage: fleet_bringup.sh [--dry-run] [--repin-max N] BIN [NODE ...]}; shift
-NODES=${*:-cx19 cx27 cx42 cx43 cx44 cx47 cx51 cx52}
+BIN=${1:?usage: fleet_bringup.sh [--dry-run] [--repin-max N] [--dtv-saved FILE] BIN [NODE ...]}; shift
 K=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 PY=/home/kvand/gnss/venv/bin/python3
+NODES=$*
+[ -n "$NODES" ] || NODES=$($PY "$K/config/gnss_fleet.py" hosts) && [ -n "$NODES" ] ||
+    { echo "no fleet host list from $K/config/gnss_fleet.py; name the nodes" >&2; exit 1; }
 STACK=${GNSS_STACK_HOST:-cx40}   # gather, aggregator, broker, fleet_health
 say() { echo "$(date -u +%T) $*"; }
 die() { say "STOP: $*"; exit 1; }
@@ -41,6 +49,8 @@ now() { date -u +%s; }
 # -- 1. preflight ---------------------------------------------------------------------------
 say "preflight: $NODES on $BIN"
 [ -x "$BIN" ] || die "no binary $BIN"
+[ "$REPIN_MAX" = 0 ] || [ -n "$DTV_SAVED" ] || die "a re-pin restarts every node: name the file dtv touches after its saves (--dtv-saved FILE), or --repin-max 0"
+[ -z "$DTV_SAVED" ] || [ -d "$(dirname "$DTV_SAVED")" ] || die "--dtv-saved $DTV_SAVED: no such directory"
 cm=$(ssh -o ConnectTimeout=10 choco /usr/local/bin/choco nodes 2>&1) || die "cannot read choco"
 for n in $NODES; do
     r=$(ssh -o ConnectTimeout=8 "$n" "
@@ -102,8 +112,10 @@ ssh "$STACK" "timeout 120 $PY /home/kvand/gnss/gnss-broker/scripts/gnss/site/gw_
 # it (the manifest's n2-send note). A single restart can race the old listening sockets.
 ssh -o ConnectTimeout=10 choco '/usr/local/bin/choco stop recv/recv1' >/dev/null 2>&1
 end=$(( $(now) + 180 ))
-while curl -s -m 3 http://10.222.0.51:12048/status >/dev/null 2>&1; do
-    [ "$(now)" -lt $end ] || die "recv1 still answering 3 min after choco stop"
+# Stopped means its pipeline is not running: an idle recv1 (maintenance) still answers REST with
+# {"running": false}, which this wait used to read as not stopped (12-17 01:29Z).
+while curl -s -m 3 http://10.222.0.51:12048/status 2>/dev/null | grep -q '"running": true'; do
+    [ "$(now)" -lt $end ] || die "recv1 still running 3 min after choco stop"
     sleep 5
 done
 sleep 10
@@ -158,7 +170,13 @@ for i in $(seq 0 "$REPIN_MAX"); do
     bad=$(judge)
     [ -z "$bad" ] && { say "every band's shared models agree (R >= 0.95)"; break; }
     [ "$i" -lt "$REPIN_MAX" ] || die "models still disagree after $REPIN_MAX re-pin(s): $bad"
-    say "models pinned apart on: $bad -- re-pin restart of every node"; all_up
+    say "models pinned apart on: $bad -- re-pin restart of every node once dtv has saved: touch $DTV_SAVED"
+    t_req=$(now); end=$(( t_req + 1800 ))
+    until [ -e "$DTV_SAVED" ] && [ "$(stat -c %Y "$DTV_SAVED")" -ge "$t_req" ]; do
+        [ "$(now)" -lt $end ] || die "no fresh $DTV_SAVED 30 min after the re-pin was asked: no re-pin (bad: $bad)"
+        sleep 5
+    done
+    say "DTV_SAVED seen; re-pin"; all_up
 done
 ssh "$STACK" "$PY /home/kvand/gnss/gnss-broker/scripts/gnss/site/fleet_health.py --print --log /dev/null --status /tmp/fleet_bringup_health.json | tail -1"
 (cd "$K" && $PY config/gnss_fleet.py combs 2>&1 | tail -9)

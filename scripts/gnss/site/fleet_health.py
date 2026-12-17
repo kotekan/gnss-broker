@@ -18,6 +18,8 @@ incidents. Checks, each the symptom of a failure seen on 12-11:
   nodes   each node's kotekan running and its n2project frame counter advancing.
   choco   every cx node in development (nodes in --choco-skip excepted), recv1 normal and started.
   recv1   the newest subset acquisition's newest file written within --max-n2-age-s.
+
+--nodes defaults to the fleet (config/gnss_fleet.py hosts).
 """
 import argparse
 import glob
@@ -25,12 +27,14 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 import urllib.request
 
 import numpy as np
 
-NODES = "cx19,cx27,cx42,cx43,cx44,cx47,cx51,cx52"
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "config"))
+import gnss_fleet  # noqa: E402
 
 
 def get(url, timeout=5.0):
@@ -178,7 +182,9 @@ def check_choco(skip):
 
 
 def check_recv1(root, max_age):
-    acq = sorted(glob.glob(os.path.join(root, "acq_*")), key=os.path.getmtime)
+    # Newest by name (acq_YYYYMMDD_HHMMSS), not mtime: old acquisition dirs get touched (12-17:
+    # acq_20261101 at 02:01Z), and the newest by mtime was then a stale one, a false ALERT.
+    acq = sorted(glob.glob(os.path.join(root, "acq_*")))
     if not acq:
         return {"bad": True, "issue": "no acquisition"}
     files = glob.glob(os.path.join(acq[-1], ".partial", "*")) + glob.glob(os.path.join(acq[-1], "vis_*"))
@@ -189,7 +195,7 @@ def check_recv1(root, max_age):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--nodes", default=NODES)
+    ap.add_argument("--nodes", default=None, help="comma list (default: the fleet)")
     ap.add_argument("--choco-skip", default="", help="cx nodes not ours just now (comma list)")
     ap.add_argument("--min-r", type=float, default=0.95)
     ap.add_argument("--settle-frames", type=float, default=21600.0,
@@ -203,7 +209,14 @@ def main():
     ap.add_argument("--log", default="/var/tmp/gnss-logs/fleet_health.log")
     ap.add_argument("--print", action="store_true", help="also print the state")
     a = ap.parse_args()
-    nodes = [n for n in a.nodes.split(",") if n]
+    if a.nodes:
+        nodes = [n for n in a.nodes.split(",") if n]
+    else:
+        try:
+            nodes = gnss_fleet.hosts()
+        except Exception as e:
+            sys.exit("fleet_health: no fleet host list from config/gnss_fleet.py (%s: %s); "
+                     "pass --nodes" % (type(e).__name__, e))
     try:
         prev = json.load(open(a.status))
     except Exception:

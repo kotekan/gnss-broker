@@ -36,7 +36,6 @@ ANCHOR = re.compile(rb"time anchor: CHORD F-engine frame0 = (\d+)\.(\d+) s")
 CHUNK = 16 << 20  # the log is read backwards in chunks: memory stays at one chunk
 CONTROLLER = "http://crs-control:54321/get-frame0-time"
 GPS_ROLLOVER_S = 1024 * 7 * 86400  # the controller's frame0 is one GPS week rollover early
-NODES = "cx19,cx27,cx43,cx44,cx51,cx52"  # any one confirms; cx42/cx47 are lent out at times
 CONFIRM_S = 600  # the broker logs a new start ~4 min after it; later, a different start is a mismatch
 
 
@@ -86,6 +85,20 @@ def controller_frame0(url):
     return d["frame0_nano"] // 10**9 + GPS_ROLLOVER_S, d.get("start_ctime")
 
 
+def fleet_hosts():
+    """The fleet's hosts (config/gnss_fleet.py), or an exit saying why."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "config"))
+    try:
+        import gnss_fleet
+
+        return gnss_fleet.hosts()
+    except Exception as e:
+        sys.exit(
+            "gw_frame0_sync: no fleet host list from config/gnss_fleet.py (%s: %s); pass --nodes"
+            % (type(e).__name__, e)
+        )
+
+
 def node_runs_on(nodes, frame0_int):
     """The first node whose telescope/time0_ns is on this start, or None."""
     for n in nodes:
@@ -124,7 +137,12 @@ def main():
     ap.add_argument("--frame0", default="/home/kvand/gnss/builds/gw1202/frame0.json")
     ap.add_argument("--controller", default=CONTROLLER)
     ap.add_argument("--no-controller", action="store_true", help="the broker log only")
-    ap.add_argument("--nodes", default=NODES, help="nodes that confirm a controller start")
+    ap.add_argument(
+        "--nodes",
+        default=None,
+        help="nodes that confirm a controller start (default: the fleet, config/gnss_fleet.py; "
+        "any one confirms, so a node lent out does no harm)",
+    )
     a = ap.parse_args()
     ctl = None if a.no_controller else controller_frame0(a.controller)
     broker = broker_frame0(a.log, a.frame0)
@@ -135,7 +153,7 @@ def main():
     added = []
     node = None
     if ctl and ctl[0] not in by_int:
-        node = node_runs_on(a.nodes.split(","), ctl[0])
+        node = node_runs_on(a.nodes.split(",") if a.nodes else fleet_hosts(), ctl[0])
     if node:
         e = dict(
             frame0_int=ctl[0],
