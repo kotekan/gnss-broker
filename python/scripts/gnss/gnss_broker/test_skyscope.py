@@ -310,6 +310,55 @@ def test_bridge_rereads_soon():
         sky._now, sky._log, sky._log_rl = saved
 
 
+def test_expired_first_sky_takes_the_merge():
+    """#222: a cold start whose cached files are all expired predicts nothing; the hourly merge
+    that lands seconds later must reach the sky within one newer-file check (30 s), not at the
+    next 900 s re-parse. peak_n is 0, so the collapse guard never fires for this sky."""
+    from gnss_broker import sky
+    import gnss_brdc_supply as _supply
+
+    print("brdc_predict: an expired first sky takes a newer file within one 30-s check")
+    d = tempfile.mkdtemp(prefix="test_skyscope_222_")
+    old, merge = os.path.join(d, "daily.rnx"), os.path.join(d, "merge.rnx")
+    for f in (old, merge):
+        with open(f, "w") as fh:
+            fh.write("stub")
+    t = [1.0e6]
+    os.utime(old, (t[0] - 3600.0, t[0] - 3600.0))
+    os.utime(merge, (t[0] - 7200.0, t[0] - 7200.0))  # not yet written: older than the set
+
+    class _Files(_CountingEphMod):
+        def fetch_brdc(self, when=None, block=False):
+            self.fetches += 1
+            return [old, merge]
+
+    ge = _Files()
+    saved = (sky._now, sky._log, sky._log_rl, _supply.bkg_published)
+    sky._now = lambda: t[0]
+    sky._log = lambda msg: None
+    sky._log_rl = lambda key, msg, every_s=10.0: None
+    _supply.bkg_published = lambda now=None: 0.0
+    try:
+        state = {"mod": ge, "eph": None}
+        got = _predict(state, ge, "G", 1, [])  # every record > 4 h from toe: nothing kept
+        check(ge.parses == 1 and not got, "the first parse predicts nothing (%d)" % len(got))
+        t[0] += 25.0
+        os.utime(merge, (t[0], t[0]))  # the hourly merge lands
+        t[0] += 6.0
+        got = _predict(state, ge, "G", 1, range(1, 11))
+        check(
+            ge.parses == 2 and len(got) == 10,
+            "31 s later the newer file is parsed and the sky has its satellites "
+            "(parses %d, sats %d)" % (ge.parses, len(got)),
+        )
+        t[0] += 31.0
+        _predict(state, ge, "G", 1, range(1, 11))
+        check(ge.parses == 2, "with nothing newer it keeps the set (%d)" % ge.parses)
+    finally:
+        sky._now, sky._log, sky._log_rl, _supply.bkg_published = saved
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def test_one_refresh_per_store():
     import threading
     from gnss_broker import sky
@@ -1442,6 +1491,7 @@ def main():
     test_bridge_speaks()
     test_failed_refresh_backs_off()
     test_bridge_rereads_soon()
+    test_expired_first_sky_takes_the_merge()
     test_one_refresh_per_store()
     test_hourly_coverage()
     test_station_diversity()
