@@ -4408,7 +4408,8 @@ def test_sbas_l1_lobe():
 def test_upchan_n2_legs():
     """With production's upchan_n2_enabled the stock render carries the upchannelized N2 and its
     bufferSend legs to recv1; --n2-send keeps those legs exactly as stock renders them, and a
-    node config without --n2-send is refused (a dropped leg leaves its buffers filling)."""
+    node config without --n2-send drops the whole chain (a leg dropped alone would leave its
+    buffers filling)."""
     if kotekan_src.SRC is None or not os.path.exists(
         kotekan_src.src("config", "chord", "upchan_n2.j2")
     ):
@@ -4431,7 +4432,7 @@ def test_upchan_n2_legs():
         stock = g.render_stock_template(base)
         argv = ["--base", base, "--node", "cx19", "--telem-host", "gnss", "--cube-host", "cf06"]
         exc, out, _ = run_main(argv + ["--n2-send"])
-        exc2, _, _ = run_main(argv)
+        exc2, out2, _ = run_main(argv)
     finally:
         for n, f in real.items():
             setattr(g, n, f)
@@ -4442,9 +4443,10 @@ def test_upchan_n2_legs():
         exc is None and all(cfg.get(k) == stock[k] for k in legs),
         "--n2-send keeps them exactly as stock (%s)" % exc,
     )
+    left = [k for k in (yaml.safe_load(out2) if exc2 is None else {}) if "upchan_n2" in k]
     check(
-        exc2 is not None and "upchannelized N2" in exc2,
-        "without --n2-send the config is refused (%s)" % exc2,
+        exc2 is None and left == [] and len([k for k in stock if "upchan_n2" in k]) > 10,
+        "without --n2-send the whole upchan chain goes (%s, left %s)" % (exc2, left),
     )
 
 

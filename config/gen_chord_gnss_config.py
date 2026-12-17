@@ -6694,6 +6694,12 @@ def main():
     # --- Production's bufferSend legs: dropped unless --n2-send keeps them --------------------
     dropped = []
     n2_send_kept = []
+    if not args.n2_send:
+        # The upchannelized N2 (upchan_n2.j2) only feeds its legs to recv1: without them it
+        # goes whole (every block it adds carries upchan_n2 in its name; it changes no other).
+        for key in [k for k in out if "upchan_n2" in k]:
+            del out[key]
+            dropped.append(key)
     for key in list(out.keys()):
         if args.n2_send and key.startswith("buffer_send_n2"):
             # A leg not selected is deleted, not just left unaddressed: a bufferSend consumes
@@ -6753,16 +6759,10 @@ def main():
         if key.startswith("buffer_send_upchan_n2"):
             # The upchannelized N2 of 1300-1500 MHz (config/chord/upchan_n2.j2, rendered when
             # choco's vars set upchan_n2_enabled; on since 12-17). Every X-engine half is a GNSS
-            # node, so recv1 has that product only from these legs: kept exactly as the stock
-            # render has them (recv_ip, upchan_n2_port). Dropping one would leave its
-            # upchannelizer and N2Accumulate filling a buffer nobody drains, and that stalls the
-            # GPU's voltage chain, so a config without --n2-send is refused instead.
-            if not args.n2_send:
-                raise SystemExit(
-                    "%s: the base renders the upchannelized N2 (upchan_n2_enabled), whose legs "
-                    "only --n2-send keeps; without them its buffers fill and stall the GPU "
-                    "chain. Pass --n2-send, or render the base with upchan_n2_enabled false" % key
-                )
+            # node, so recv1 has that product only from these legs: with --n2-send kept exactly
+            # as the stock render has them (recv_ip, upchan_n2_port). Without --n2-send the
+            # whole chain was dropped above, since a leg dropped alone would leave its
+            # upchannelizer and N2Accumulate filling a buffer nobody drains.
             leg = out[key]
             if isinstance(leg, dict):
                 n2_send_kept.append(
