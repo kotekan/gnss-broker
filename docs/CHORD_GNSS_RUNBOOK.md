@@ -219,7 +219,10 @@ and the broker kept dead-reckoning every satellite's held code phase the whole t
 nodes returned, many were tens of chips off, and the broker slews a held phase back at 0.05
 chips per step, ~0.25 chips/min. Twenty minutes later E23 and E31 were still ~20 chips off on E5a,
 and the Galileo position solve was in the hundreds of metres. A restart re-seeds every satellite
-from the orbit model. Do it outside a transit freeze, then check broker.log for CHAIN DIED at T+60 s.
+from the orbit model. Do it outside a transit freeze, then check broker.log for CHAIN DIED and
+"block lookup FAILED" at T+60 s, over every start since the restart (a relaunch after a failed
+start is a second start): the second leaves that chain's signal-capability filter off until the
+next start (12-17 01:20:53Z). fleet_health.py's broker_start check reads it too.
 Since 2026-10-26 the broker does this itself when the WHOLE fleet was unreachable for at least
 --fleet-return-restart-s (1200 s): once half the nodes answer again (or 180 s after the first), and
 outside a transit, it logs `STOPPING THE BROKER ... (10-01 rule)` and exits 4 for systemd to

@@ -15,6 +15,8 @@ incidents. Checks, each the symptom of a failure seen on 12-11:
   clock   the broker's gps_l5 receiver clock, from the log tail: a held clock-frequency bias
           beyond --max-bias-hz, a forced re-bootstrap, or detections ignored as stale (the search's
           time base is not the receiver's: restart the aggregator).
+  broker_start  the newest broker start's signal-capability filters: a "block lookup FAILED"
+          after it leaves that chain's filter off until the next start.
   nodes   each node's kotekan running and its n2project frame counter advancing.
   choco   every cx node in development (nodes in --choco-skip excepted), recv1 normal and started.
   recv1   the newest subset acquisition's newest file written within --max-n2-age-s.
@@ -140,6 +142,30 @@ def check_clock(log, window_s, max_bias):
     return res
 
 
+def check_broker_start(log, prev):
+    """The newest broker start's signal-capability filters. "block lookup FAILED" after the newest
+    "starting N chain(s)" line turns that chain's filter off until the next start (12-17 01:20:53Z:
+    gps_l5 and glo_l3oc, "No module named 'skyfield'"). Every start in the log's tail is read, so
+    a failed start that a relaunch superseded within minutes still shows in "earlier"; a start
+    older than the tail keeps the previous run's verdict."""
+    starts = []  # [log time, [chains whose lookup failed]]
+    for l in tail(log, 30_000_000).splitlines():
+        if " chain(s): " in l and "] starting " in l:
+            m = re.match(r"\[broker \S+ (\S+)\]", l)
+            starts.append([m.group(1) if m else "?", []])
+        elif "block lookup FAILED" in l and starts:
+            m = re.search(r"signal-capability (\S+): block lookup FAILED", l)
+            starts[-1][1].append(m.group(1) if m else "?")
+    if not starts:
+        return dict(prev or {"bad": False}, carried=True)
+    return {
+        "start": starts[-1][0],
+        "capability_failed": starts[-1][1],
+        "earlier": [x for x in starts[:-1] if x[1]],
+        "bad": bool(starts[-1][1]),
+    }
+
+
 def check_nodes(nodes, prev):
     """Each node's state and frame count. A node that does not project (the control, cx19) has no
     n2project counter: its frames are the packet mask's sample count over the samples per frame
@@ -231,6 +257,7 @@ def main():
     for name, fn in (
         ("pin", lambda: check_pin(nodes, a.min_r, young)),
         ("clock", lambda: check_clock(a.broker_log, a.window_s, a.max_bias_hz)),
+        ("broker_start", lambda: check_broker_start(a.broker_log, prev.get("broker_start"))),
         ("choco", lambda: check_choco(set(a.choco_skip.split(",")))),
         ("recv1", lambda: check_recv1(a.n2_root, a.max_n2_age_s)),
     ):
@@ -245,7 +272,7 @@ def main():
         bad_now["pin " + band] = (r.get("bad"), "R %s warm %d" % (r["R"], r["warm"]))
     for n, r in (st.get("nodes") or {}).items():
         bad_now["node " + n] = (r.get("bad"), "running %s advancing %s" % (r.get("running"), r.get("advancing")))
-    for k in ("clock", "choco", "recv1"):
+    for k in ("clock", "broker_start", "choco", "recv1"):
         r = st.get(k) or {}
         bad_now[k] = (r.get("bad"), json.dumps({x: y for x, y in r.items() if x != "bad"})[:200])
     was = prev.get("bad") or {}
