@@ -12,23 +12,28 @@
 # mtimes and skips a file already there with the same size and mtime, so it is re-runnable and
 # a missed run is caught up by the next. It never deletes anything, here or on the node: /tmp
 # is emptied at a reboot, so the copy on cs00 is the record. Log: LOGDIR/<node>.log.
+#
+# SYNC_PRODUCT names another rawFileWrite product laid out the same way (/tmp/gnss/<product>/
+# <node>_gnss<g>_<product>_NNNNNNN.raw), e.g. lanemeas (lanemeas_sync.sh); default projmean.
 set -u
-SRC=${PROJMEAN_SRC:-/tmp/gnss/projmean}
-DST=${PROJMEAN_DST:-/mnt/cs00/data/kvand/projmean}
-LOGDIR=${PROJMEAN_LOGDIR:-/home/kvand/gnss/logs/projmean_sync}
+P=${SYNC_PRODUCT:-projmean}
+case "$P" in *[!a-z0-9_]*|"") echo "bad SYNC_PRODUCT '$P'" >&2; exit 2 ;; esac
+SRC=${PROJMEAN_SRC:-/tmp/gnss/$P}
+DST=${PROJMEAN_DST:-/mnt/cs00/data/kvand/$P}
+LOGDIR=${PROJMEAN_LOGDIR:-/home/kvand/gnss/logs/${P}_sync}
 MIN_AGE_MIN=${PROJMEAN_MIN_AGE_MIN:-10}
 BWLIMIT_KBPS=${PROJMEAN_BWLIMIT_KBPS:-50000}
 NODE=$(hostname -s)
 mkdir -p "$LOGDIR" || exit 1
 LOG=$LOGDIR/$NODE.log
-exec 9>"/tmp/projmean_sync.$(id -un).lock" || exit 1
+exec 9>"/tmp/${P}_sync.$(id -un).lock" || exit 1
 flock -n 9 || exit 0
 log() { echo "$(date -u +%FT%TZ) $*" >> "$LOG"; }
 [ -d "$SRC" ] || { log "no $SRC"; exit 0; }
 [ -d "$DST" ] || { log "no $DST (cs00 not mounted?)"; exit 1; }
 
-# One counter per instance stem (<node>_gnss0_projmean, <node>_gnss1_projmean).
-for zero in "$SRC"/*_projmean_0000000.raw; do
+# One counter per instance stem (<node>_gnss0_<product>, <node>_gnss1_<product>).
+for zero in "$SRC"/*_"$P"_0000000.raw; do
     [ -e "$zero" ] || continue
     stem=$(basename "$zero" _0000000.raw)
     epoch=epoch_$(date -u -d "@$(stat -c %Y "$zero")" +%Y%m%d)
@@ -48,7 +53,7 @@ for zero in "$SRC"/*_projmean_0000000.raw; do
 done
 # Records with no 0000000 (the counter's first file is gone): reported, not copied, because their
 # epoch is unknown.
-orph=$(find "$SRC" -maxdepth 1 -type f -name '*_projmean_*.raw' -printf '%f\n' |
+orph=$(find "$SRC" -maxdepth 1 -type f -name "*_${P}_*.raw" -printf '%f\n' |
     sed -E 's/_[0-9]{7}\.raw$//' | sort -u |
     while read s; do [ -e "$SRC/${s}_0000000.raw" ] || echo "$s"; done)
 [ -z "$orph" ] || log "no 0000000 record, not copied: $orph"
