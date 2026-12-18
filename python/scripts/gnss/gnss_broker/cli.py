@@ -2282,6 +2282,14 @@ def build_parser(description):
         "supervisor restarts it on the new epoch. Unset (default) = no anchor.",
     )
     ap.add_argument(
+        "--frame0-ledger",
+        default=None,
+        help="frame0 ledger JSON (e.g. /home/kvand/gnss/builds/gw1202/frame0.json). When set, "
+        "the process that latches the time anchor appends the F-engine start to it, exact "
+        "to the ns from telescope/time0_ns, unless an entry for that second exists "
+        "(gnss_broker/frame0_ledger.py). Off by default.",
+    )
+    ap.add_argument(
         "--dr-clock-chips",
         type=float,
         default=None,

@@ -843,13 +843,33 @@ def node_bases(base, endpoints):
     return out
 
 
+class Time0(float):
+    """Frame-0 UTC in s that also keeps the nodes' exact integer nanoseconds (`.ns`).
+
+    A double holds a 2026 Unix time only to 2**-22 s (238 ns), so time0_ns / 1e9 turns the
+    F-engine's .000003890 into .000003815. Arithmetic uses the float as before (the offset is
+    common to every satellite); the log line and the frame0 ledger use `.ns`."""
+
+    def __new__(cls, ns):
+        ns = int(ns)
+        self = float.__new__(cls, ns / 1e9)
+        self.ns = ns
+        return self
+
+    def exact(self):
+        """'<int>.<9-digit ns>', exact to the nanosecond."""
+        return "%d.%09d" % divmod(self.ns, 1000000000)
+
+
 def time0_from_any(bases, path, get):
-    """(frame-0 UTC in s, base that answered) from the first base whose `path` answers with a
-    nonzero time0_ns. Raises RuntimeError naming every failure when none does."""
+    """(frame-0 UTC in s as a Time0, base that answered) from the first base whose `path`
+    answers with a nonzero time0_ns. Raises RuntimeError naming every failure when none does."""
     errs = []
     for b in bases:
         try:
-            v = float(get("%s/%s" % (b, path.strip("/"))).get("time0_ns", 0.0)) / 1e9
+            raw = get("%s/%s" % (b, path.strip("/"))).get("time0_ns", 0)
+            # the nodes serve an integer; a float or string from an older server is still read
+            v = Time0(int(raw)) if not isinstance(raw, float) else Time0(round(raw))
         except Exception as e:  # a node being down is the normal outage case
             errs.append("%s: %s" % (b, e))
             continue
