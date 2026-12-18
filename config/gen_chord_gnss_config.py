@@ -4365,6 +4365,11 @@ def _aggregator_band_search(cfg, nodes, args, out, cores, spec, nth, pool=None):
     if getattr(args, "comb_worst_case", False):
         out["agg_%s_merge" % tag]["band_freq_ids"] = list(ids)
         out[key]["channel_ids_max"] = sum(chans)
+        if zone2:
+            # The taps name their channels by F-engine freq_id; the merge and the search take
+            # the second-zone ids, so each dequantize renames them.
+            for i in range(len(feeds)):
+                out["agg_%s_%d_deq" % (tag, i)]["mirror_freq_ids"] = cfg["fengine"]["fft_length"]
     out[key].update(SEARCH_BAND_STAGE.get(name, {}))
     out[key]["acquire_threads"] = nth
     out[key]["cpu_affinity"] = list(pool[-max(nth, 6) :])
