@@ -249,6 +249,18 @@ gnss_component() {
                    ${GNSS_MIRROR_CAPTURE:+--capture "$GNSS_MIRROR_CAPTURE"})
         ;;
 
+    badinrelay)
+        # The GNSS stages' own bad-input block (manifest gnss-bad-inputs-relay): every ~15 s,
+        # bffs's list (choco's /api/bffs) less the inputs flagged by power-outlier alone, posted
+        # to each node's /updatable_config/gnss_bad_inputs when it changes or a node holds another
+        # update_id. The stock /updatable_config/bad_inputs is choco's and never touched. If it
+        # dies the nodes keep the last list posted (a restarted node: no bffs flags, the manual
+        # list only). GNSS_BADIN_IGNORE: the ignored tests, comma-separated (default
+        # power-outlier).
+        GNSS_EXEC=("$GNSS_VENV/bin/python" -u "$GNSS_K/scripts/gnss/site/gnss_bad_inputs_relay.py"
+                   ${GNSS_BADIN_IGNORE:+--ignore "$GNSS_BADIN_IGNORE"})
+        ;;
+
     fengine)
         # The F-engine gain requests and the transit forecast, for choco and grafana: GET
         # /fengine_gains (the request), /transit_windows (the next 2 h of transits and quiet

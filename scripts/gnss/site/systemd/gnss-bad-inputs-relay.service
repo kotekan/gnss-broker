@@ -1,0 +1,26 @@
+[Unit]
+Description=CHORD GNSS bad-input relay (bffs's list less power-outlier-only flags, to the GNSS stages' block)
+Documentation=file:///home/kvand/gnss/gnss-broker/scripts/gnss/site/gnss_bad_inputs_relay.py
+# This host only: the user copies sit in the NFS-shared home (see gnss-stack.target). cx40 reads
+# choco's /api/bffs directly (fermata is redirected to a login).
+ConditionHost=|cx40
+ConditionHost=|cx40.*
+RequiresMountsFor=/home/kvand
+PartOf=gnss-stack.target
+
+[Service]
+Type=simple
+# cx40's node 1 without its isolated cpus (20-23,52-55: only threads kotekan pins itself run
+# there) and without 28-31,60-63 (lent to the site standalone, which has node 0).
+CPUAffinity=16-19 24-27 48-51 56-59
+# Through run_component.sh like every stack unit: argv and environment from one definition.
+ExecStart=/home/kvand/gnss/gnss-broker/scripts/gnss/site/run_component.sh badinrelay
+Restart=on-failure
+RestartSec=10
+MemoryAccounting=yes
+MemoryMax=256M
+StandardOutput=append:/var/tmp/gnss-logs/gnss_bad_inputs_relay.log
+StandardError=inherit
+
+[Install]
+WantedBy=gnss-stack.target

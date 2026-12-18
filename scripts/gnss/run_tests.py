@@ -84,6 +84,7 @@ FT = NO_GIL | {
 # The cron scripts' tests, under /usr/bin/python3 as cron runs them (with apt's yaml).
 SYS = {
     "scripts/gnss/site/test_bad_inputs_cron.py",
+    "scripts/gnss/site/test_gnss_bad_inputs_relay.py",
     "scripts/gnss/site/test_tle_refresh.py",
 }
 # Checks no test runs: module self-checks (a __main__ that exits non-zero on a failure), and
