@@ -2563,10 +2563,10 @@ def test_manual_mask_joins_bffs():
 
 
 def test_manual_mask_reaches_the_node_config():
-    """One node config with the mask and a bffs block: the stations leave out both, the
-    channel-noise inputs and the shared ref's zeros the mask's only (the assemblers follow
-    bffs's list at run time); updatable_config/bad_inputs, the science mask bffs owns, carries
-    bffs's list only."""
+    """One node config with the mask and a bffs block: the projection stations, the
+    channel-noise inputs and the shared ref's zeros leave out the mask's inputs only (the stages
+    follow bffs's list at run time); updatable_config/bad_inputs, the science mask bffs owns,
+    carries bffs's list only."""
     if kotekan_src.SRC is None:
         print("  [SKIP] node config: no kotekan tree to render the base from")
         return
@@ -2665,8 +2665,18 @@ def test_manual_mask_reaches_the_node_config():
     out_set = {5, 69} | _HY
     st = cfg["gnss_n2_project"]["proj_0"]["stations"]
     check(
-        st == sorted(set(range(128)) - {7} - out_set),
-        "the stations leave out bffs's and the mask's inputs (%d)" % len(st),
+        st == sorted(set(range(128)) - {7} - _HY),
+        "the stations leave out the mask's inputs only; bffs's are masked at run time (%d)"
+        % len(st),
+    )
+    check(
+        all(
+            cfg["gnss_n2_project"]["proj_%d" % g_].get("updatable_config")
+            == {"bad_inputs": "/updatable_config/bad_inputs"}
+            for g_ in (0, 1)
+        )
+        and cfg["updatable_config"]["bad_inputs"]["bad_inputs"] == [5, 69],
+        "the stages subscribe to the node's bad-input block, which holds bffs's list",
     )
     asm = cfg["gnss0_gps_l5_n2assemble"]
     proj = cfg["gnss_n2_project"]["proj_0"]

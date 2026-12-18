@@ -4528,15 +4528,21 @@ def bad_input_block(cfg, args):
 BAD_INPUTS_OUTAGE_FRACTION = 0.5
 
 
+def manual_bad_input_set(args):
+    """The inputs out for hardware reasons (config/gnss_bad_inputs.json, read once per run)."""
+    if not hasattr(args, "_manual_bad_inputs"):
+        args._manual_bad_inputs = gnss_arraymap.manual_bad_inputs()
+    return args._manual_bad_inputs
+
+
 def bad_input_set(cfg, args):
     """The inputs out of the GNSS branch's static element lists, as a set: bffs's flagged inputs
     (none when no source answered) and the inputs out for hardware reasons
-    (config/gnss_bad_inputs.json, read once per run). Both index the flat [pol][dish] input
-    axis, the same axis as the GNSS element axis (cube_order), so no translation. The element
-    sum needs no list (ElemCal gates a dead input on its own coherence), but the stations the
-    projection nulls on are a static list, and a flagged input there sits at full weight. The
-    record assemblers' channel-noise inputs and fleet reference follow the node's block at run
-    time and take only manual_bad_input_set from here."""
+    (manual_bad_input_set). Both index the flat [pol][dish] input axis, the same axis as the
+    GNSS element axis (cube_order), so no translation. Only warnings use the union now: the
+    projection stations, the record assemblers' channel-noise inputs and their fleet reference
+    take manual_bad_input_set at generation, and their stages follow the node's bad_inputs
+    block at run time."""
     bi = bad_input_block(cfg, args)
     bad = set(int(i) for i in bi[0]["bad_inputs"]) if bi else set()
     n = live_element_count(cfg["array"])
@@ -4552,16 +4558,10 @@ def bad_input_set(cfg, args):
     return bad | manual_bad_input_set(args)
 
 
-def manual_bad_input_set(args):
-    """The inputs out for hardware reasons (config/gnss_bad_inputs.json), read once per run. The
-    record assemblers take only these from generation; they follow bffs's list at run time."""
-    if not hasattr(args, "_manual_bad_inputs"):
-        args._manual_bad_inputs = gnss_arraymap.manual_bad_inputs()
-    return args._manual_bad_inputs
-
-
 def project_stations(spec, bad=()):
-    """--n2-project-stations ("0-6,8-127") as a sorted list, minus the flagged inputs."""
+    """--n2-project-stations ("0-6,8-127") as a sorted list, minus the inputs in `bad`. The
+    caller passes the manual list only: the list sizes every record of the projection, so it
+    must not follow bffs, whose flags GnssN2Project masks at run time."""
     st = []
     for part in str(spec).split(","):
         a, _, b = part.strip().partition("-")
@@ -6864,7 +6864,19 @@ def main():
     # N2Accumulate. One stage per GPU under gnss_n2_project, a gnss* key to the parity check;
     # its output copy replaces N2Accumulate's input, which stock_parity.py declares.
     if args.n2_project != "off":
-        _st = project_stations(args.n2_project_stations, bad_input_set(cfg, args))
+        _st = project_stations(args.n2_project_stations, manual_bad_input_set(args))
+        # bffs's flags reach the stage at run time, from the block bufferBadInputs reads.
+        _bi_sub = (
+            {"bad_inputs": "/updatable_config/bad_inputs"}
+            if "bad_inputs" in out.get("updatable_config", {})
+            else None
+        )
+        if _bi_sub is None:
+            print(
+                "  WARNING   the base has no /updatable_config/bad_inputs block: GnssN2Project "
+                "masks only config/gnss_bad_inputs.json's inputs",
+                file=sys.stderr,
+            )
         _pool0 = gnss_cores(cfg["runtime"], 0)
         _pool1 = gnss_cores(cfg["runtime"], 1)
         out["gnss_n2_project"] = {}
@@ -6899,6 +6911,7 @@ def main():
                 # self-reference that recurses the expression evaluator to a stack overflow).
                 "mode": args.n2_project,
                 "stations": list(_st),
+                **({"updatable_config": _bi_sub} if _bi_sub else {}),
                 "k_max": int(N2_PROJECT_K_MAX),
                 "tau_s": float(N2_PROJECT_TAU_S),
                 "frac_first_min": float(N2_PROJECT_FRAC_MIN),
