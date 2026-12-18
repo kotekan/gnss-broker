@@ -138,6 +138,12 @@ common:
     # projected channel, the lane projector averaged over the frames the accumulator took. Nodes with n2-project only.
     # Needs a binary with 93bc715f1 (builds/fleet-745aebb92-cu135); install at a node_up cycle only.
     proj-mean: true
+    # The GNSS stages' own bad-input block, /updatable_config/gnss_bad_inputs (initially no flags, the
+    # manual list still applies), instead of choco's /updatable_config/bad_inputs, which the stock stages
+    # keep: bffs's power-outlier test flaps and flags our strongest elements. Needs the relay running on
+    # cx40 (scripts/gnss/site/gnss_bad_inputs_relay.py, systemd/gnss-bad-inputs-relay.service), which
+    # posts bffs's list less the inputs flagged by power-outlier alone. Turn on at a node_up cycle only.
+    gnss-bad-inputs-relay: false
     # Data symbols streamed from the gx10's bladeRF receiver (scripts/gnss/site/nav_symbol_relay.py):
     # the chains named take them on <chain>inject/set_nav_symbols and wipe them from the replica
     # (gnssTrackChain.hpp); their brokers need dr-nav-symbols. B3I: the site streams D1 (NSYM sig 7)

@@ -2645,6 +2645,7 @@ def test_manual_mask_reaches_the_node_config():
         ]
         with stubbed(_HY):
             exc, out, err = run_main(argv)
+            exc_r, out_r, _ = run_main(argv + ["--gnss-bad-inputs-relay"])
             # --elem-dir-response: a chain not in the table, and a read-ahead without the fit
             i = argv.index("--elem-dir-response") + 1
             bad = [
@@ -2881,6 +2882,78 @@ def test_manual_mask_reaches_the_node_config():
     )
     check(
         "1 tracker elements are outside" in err, "the tracker warning counts only B04X",
+    )
+    _check_gnss_bad_inputs_relay(cfg, exc_r, out_r)
+
+
+def _bad_input_refs(cfg):
+    """{dotted path: value} of every string in the config naming a bad-input block."""
+    want = {g.STOCK_BAD_INPUTS, g.GNSS_BAD_INPUTS}
+    refs = {}
+
+    def walk(x, path):
+        if isinstance(x, dict):
+            for k, v in x.items():
+                walk(v, "%s.%s" % (path, k) if path else str(k))
+        elif isinstance(x, list):
+            for i, v in enumerate(x):
+                walk(v, "%s.%d" % (path, i))
+        elif isinstance(x, str) and x in want:
+            refs[path] = x
+
+    walk(cfg, "")
+    return refs
+
+
+def _check_gnss_bad_inputs_relay(cfg, exc_r, out_r):
+    """--gnss-bad-inputs-relay against the same node config without it: every GNSS stage's
+    subscription moves to the GNSS block, which starts with no flags; no stock stage moves, and
+    the stock half differs by that block alone, a declared deviation."""
+    sys.path.insert(0, os.path.join(ROOT, "scripts", "gnss"))
+    import stock_parity
+
+    check(exc_r is None, "the node config generates with --gnss-bad-inputs-relay (%s)" % exc_r)
+    if exc_r is not None:
+        return
+    cr = yaml.safe_load(out_r)
+    check(
+        cr["updatable_config"]["gnss_bad_inputs"]
+        == {
+            "bad_inputs": [],
+            "kotekan_update_endpoint": "json",
+            "start_time": 0.0,
+            "update_id": "gnss-init",
+        }
+        and isinstance(cr["updatable_config"]["gnss_bad_inputs"]["start_time"], float)
+        and cr["updatable_config"]["bad_inputs"] == cfg["updatable_config"]["bad_inputs"],
+        "the GNSS block starts empty (start_time a float), choco's block is unchanged",
+    )
+    check(
+        "gnss_bad_inputs" not in cfg["updatable_config"]
+        and not any(v == g.GNSS_BAD_INPUTS for v in _bad_input_refs(cfg).values()),
+        "without the flag there is no GNSS block and nothing names it",
+    )
+    off, on = _bad_input_refs(cfg), _bad_input_refs(cr)
+    gnss_off = {p for p, v in off.items() if p.startswith("gnss") and v == g.STOCK_BAD_INPUTS}
+    check(
+        {p for p, v in on.items() if v == g.GNSS_BAD_INPUTS} == gnss_off
+        and "gnss_n2_project.proj_0.updatable_config.bad_inputs" in gnss_off
+        and "gnss_n2_project.proj_1.updatable_config.bad_inputs" in gnss_off
+        and "gnss0_gps_l5_n2assemble.updatable_config.bad_inputs" in gnss_off,
+        "every GNSS stage's subscription, and only those, moves to the GNSS block (%d: %s)"
+        % (len(gnss_off), sorted(gnss_off)[:4]),
+    )
+    check(
+        {p: v for p, v in on.items() if not p.startswith("gnss")}
+        == {p: v for p, v in off.items() if not p.startswith("gnss")},
+        "no stock stage is repointed",
+    )
+    _, undeclared = stock_parity.classify(stock_parity.differences(cfg, cr))
+    diffs = stock_parity.differences(cfg, cr)
+    check(
+        [(k, p) for k, p, _ in diffs] == [("+", "updatable_config.gnss_bad_inputs")]
+        and not undeclared,
+        "the stock half differs by the GNSS block alone, a declared deviation (%s)" % diffs,
     )
 
 

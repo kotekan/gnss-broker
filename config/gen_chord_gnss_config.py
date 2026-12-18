@@ -2558,7 +2558,7 @@ def build_n2dual_branch(cfg, node, gpu, chan_idx, freq_ids, args, spds, chain=No
             ],
             "elem_inputs": live_elements(arr),
             "manual_bad_inputs": sorted(manual_bad_input_set(args)),
-            "updatable_config": {"bad_inputs": "/updatable_config/bad_inputs"},
+            "updatable_config": {"bad_inputs": gnss_bad_inputs_path(args)},
             **elem_shared_keys(args),
             **elem_shared_ref_keys(
                 args,
@@ -4702,6 +4702,29 @@ def bad_input_block(cfg, args):
 #: F-engine streaming zeros (10-25 01:46Z: 127 of 128 flagged) or a dead link.
 BAD_INPUTS_OUTAGE_FRACTION = 0.5
 
+#: The node's bad-input block, bffs's whole list as choco relays it; the stock stages read it.
+STOCK_BAD_INPUTS = "/updatable_config/bad_inputs"
+#: The GNSS stages' own block under --gnss-bad-inputs-relay: bffs's list less the inputs flagged
+#: only by tests the GNSS branch ignores (power-outlier), posted by
+#: scripts/gnss/site/gnss_bad_inputs_relay.py. Same shape as choco's block.
+GNSS_BAD_INPUTS = "/updatable_config/gnss_bad_inputs"
+
+
+def gnss_bad_inputs_path(args):
+    """The block every GNSS stage's updatable_config/bad_inputs points at."""
+    return GNSS_BAD_INPUTS if getattr(args, "gnss_bad_inputs_relay", False) else STOCK_BAD_INPUTS
+
+
+def gnss_bad_inputs_initial():
+    """The GNSS block a node starts on: no bffs flags (the manual list still applies) until the
+    relay posts. start_time is a float: configUpdater refuses an update whose types differ."""
+    return {
+        "bad_inputs": [],
+        "kotekan_update_endpoint": "json",
+        "start_time": 0.0,
+        "update_id": "gnss-init",
+    }
+
 
 def manual_bad_input_set(args):
     """The inputs out for hardware reasons (config/gnss_bad_inputs.json, read once per run)."""
@@ -5770,6 +5793,14 @@ def main():
         help="take the bad-input block (a node's updatable_config/bad_inputs, YAML or JSON) "
         "from FILE instead of bffs or the stock nodes. gen_fleet.py --check passes the block "
         "the config on disk carries, so the GNSS lists derived from it compare exactly.",
+    )
+    ap.add_argument(
+        "--gnss-bad-inputs-relay",
+        action="store_true",
+        help="point every GNSS stage's bad-input subscription at %s, a block of their own "
+        "(initially no flags) that scripts/gnss/site/gnss_bad_inputs_relay.py keeps on bffs's "
+        "list less the inputs flagged by power-outlier alone; the stock stages keep %s"
+        % (GNSS_BAD_INPUTS, STOCK_BAD_INPUTS),
     )
     ap.add_argument(
         "--n2-project-stations",
@@ -6919,6 +6950,17 @@ def main():
             file=sys.stderr,
         )
 
+    # --- The GNSS stages' own bad-input block (--gnss-bad-inputs-relay) ----------------------
+    # bffs's power-outlier test flaps and flags our strongest elements, so the GNSS stages follow
+    # a block of their own, which scripts/gnss/site/gnss_bad_inputs_relay.py keeps on bffs's list
+    # less the inputs flagged by power-outlier alone. The stock stages keep reading
+    # /updatable_config/bad_inputs. The node starts with no bffs flags (the manual list applies)
+    # until the relay posts.
+    if args.gnss_bad_inputs_relay:
+        out.setdefault("updatable_config", {})[
+            GNSS_BAD_INPUTS.rsplit("/", 1)[1]
+        ] = gnss_bad_inputs_initial()
+
     # --- Production's bufferSend legs: dropped unless --n2-send keeps them --------------------
     dropped = []
     n2_send_kept = []
@@ -7053,10 +7095,12 @@ def main():
     # its output copy replaces N2Accumulate's input, which stock_parity.py declares.
     if args.n2_project != "off":
         _st = project_stations(args.n2_project_stations, manual_bad_input_set(args))
-        # bffs's flags reach the stage at run time, from the block bufferBadInputs reads.
+        # bffs's flags reach the stage at run time, from the block bufferBadInputs reads, or
+        # under --gnss-bad-inputs-relay from the GNSS block (injected above, always present).
         _bi_sub = (
-            {"bad_inputs": "/updatable_config/bad_inputs"}
-            if "bad_inputs" in out.get("updatable_config", {})
+            {"bad_inputs": gnss_bad_inputs_path(args)}
+            if args.gnss_bad_inputs_relay
+            or "bad_inputs" in out.get("updatable_config", {})
             else None
         )
         if _bi_sub is None:
