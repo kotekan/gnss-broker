@@ -3989,10 +3989,17 @@ def _aggregator_feeds(out, feeds, cores, prefix, conjugate=True):
     union_ids = []
     in_buf_names = []
     in_channels = []
-    for i, (node, gpu, fids, listen_port) in enumerate(feeds):
-        n_chan = len(fids)
+    for i, feed in enumerate(feeds):
+        node, gpu, fids, listen_port = feed[:4]
+        # A --comb-worst-case feed (_wc_feeds) carries its frame's channel count: fids is then
+        # the whole band's, of which the GPU's frames hold the ones on its comb.
+        wc = len(feed) > 4
+        n_chan = feed[4] if wc else len(fids)
         pre = f"{prefix}{i}_"
-        union_ids.extend(fids)
+        if wc:
+            union_ids.extend(f for f in fids if f not in union_ids)
+        else:
+            union_ids.extend(fids)
         in_buf_names.append(f"{pre}f_buf")
         in_channels.append(n_chan)
         out.update(
@@ -4037,8 +4044,36 @@ def _aggregator_feeds(out, feeds, cores, prefix, conjugate=True):
                 },
             }
         )
+        if wc:
+            # The run-time discovery's knobs, as the node configs carry them
+            # (gnss_comb_worst_case.py): the channels over the band and the most on one comb.
+            out[f"{pre}deq"]["band_freq_ids"] = list(fids)
+            out[f"{pre}deq"]["max_chan"] = n_chan
 
     return union_ids, in_buf_names, in_channels
+
+
+def _wc_feeds(cfg, node, base, fids_fn):
+    """--comb-worst-case: the node's feeds for any comb, [(node, gpu, band fids, base + gpu,
+    max_chan)] for both GPUs. `fids_fn()` is the channels a node's feeds carry on its current
+    combs (freq_ids, each on the comb fid % 16); it is asked with the node on every residue, and
+    each GPU's feed is sized for the residue with the most and lists the whole band's. Empty
+    when no residue holds any."""
+    ent = cfg["nodes"][node]
+    saved = list(ent["gpu_offsets_mod16"])
+    per = {}
+    try:
+        for r in range(8):
+            ent["gpu_offsets_mod16"] = [r, r + 8]
+            for f in fids_fn():
+                per.setdefault(f % 16, set()).add(f)
+    finally:
+        ent["gpu_offsets_mod16"] = saved
+    if not per:
+        return []
+    band = sorted(set().union(*per.values()))
+    n = max(len(v) for v in per.values())
+    return [(node, gpu, band, base + gpu, n) for gpu in (0, 1)]
 
 
 def build_aggregator_instance(cfg, nodes, args, port, spds=8192):
@@ -4099,6 +4134,25 @@ def build_aggregator_instance(cfg, nodes, args, port, spds=8192):
     feeds = []
     for k, ent in enumerate(nodes):
         node, base = aggregator_node(ent, args.search_port_base + 2 * k)
+        if getattr(args, "comb_worst_case", False):
+            # One aggregator config for any comb: both GPUs of every node feed, each sized for
+            # the comb with the most covering channels; the merge and the search learn the
+            # channels from the frames (the nodes' srch_send carries them, as they do theirs).
+            wc = _wc_feeds(
+                cfg,
+                node,
+                base,
+                lambda node=node: covering_channels(
+                    node_channels(cfg, node),
+                    float(sig["carrier_hz"]),
+                    float(sig["chip_rate_hz"]),
+                    float(sig["max_doppler_hz"]),
+                ),
+            )
+            if not wc:
+                raise SystemExit(f"{node} holds no covering channels for {sig['primary']}")
+            feeds += wc
+            continue
         nchans = covering_channels(
             node_channels(cfg, node),
             float(sig["carrier_hz"]),
@@ -4115,7 +4169,7 @@ def build_aggregator_instance(cfg, nodes, args, port, spds=8192):
             feeds.append((node, gpu, pg[gpu], base + gpu))
 
     union_ids, in_buf_names, in_channels = _aggregator_feeds(out, feeds, cores, "agg")
-    n_union = len(union_ids)
+    n_union = sum(in_channels)
     out.update(
         {
             "agg_merged_buf": {
@@ -4145,6 +4199,7 @@ def build_aggregator_instance(cfg, nodes, args, port, spds=8192):
             ),
         }
     )
+    wc_keys = ["gps_search"]
     # The union surface grows as channels x stored lags, so the search runs ACQUIRE_THREADS
     # threads pinned to the pool's last max(ACQUIRE_THREADS, 6) cores; threads beyond the cores
     # in that set contend for them and buy nothing.
@@ -4200,6 +4255,13 @@ def build_aggregator_instance(cfg, nodes, args, port, spds=8192):
         if name in args.aggregator_nh_sync:
             out[key]["nh_search"] = False
             out[key]["nh_sync"] = True
+        wc_keys.append(key)
+    if getattr(args, "comb_worst_case", False):
+        # The merged comb's columns are the feeds' maxima; channel_ids lists the whole band's
+        # covering channels, and which columns hold which is read from the frames.
+        out["agg_merge"]["band_freq_ids"] = list(union_ids)
+        for key in wc_keys:
+            out[key]["channel_ids_max"] = n_union
     for spec in getattr(args, "aggregator_band_search", None) or []:
         _aggregator_band_search(cfg, nodes, args, out, cores, spec, nth, pool)
     unknown = set(args.aggregator_nh_sync) - {
@@ -4249,6 +4311,14 @@ def _aggregator_band_search(cfg, nodes, args, out, cores, spec, nth, pool=None):
     feeds = []
     for k, ent in enumerate(nodes):
         node, base = aggregator_node(ent, args.search_port_base + 2 * k)
+        if getattr(args, "comb_worst_case", False):
+            feeds += _wc_feeds(
+                cfg,
+                node,
+                base + SEARCH_BAND_PORT_OFFSET[name],
+                lambda node=node: search_band_fids(cfg, node, name),
+            )
+            continue
         pg = {}
         for fid in search_band_fids(cfg, node, name):
             pg.setdefault(gpu_of_channel(cfg, node, fid)[0], []).append(fid)
@@ -4269,7 +4339,7 @@ def _aggregator_band_search(cfg, nodes, args, out, cores, spec, nth, pool=None):
         "kotekan_buffer": "standard",
         "metadata_pool": "gnss_pool",
         "num_frames": BUFFER_DEPTH * 2,
-        "frame_size": f"samples_per_data_set * {len(ids)} * 8",
+        "frame_size": f"samples_per_data_set * {sum(chans)} * 8",
     }
     out["agg_%s_merge" % tag] = {
         "kotekan_stage": "GnssChanAlignMerge",
@@ -4291,6 +4361,9 @@ def _aggregator_band_search(cfg, nodes, args, out, cores, spec, nth, pool=None):
     )
     if zone2:
         out[key]["prn_freq_offset_hz"] = [k * zone2[0] for k in ks]
+    if getattr(args, "comb_worst_case", False):
+        out["agg_%s_merge" % tag]["band_freq_ids"] = list(ids)
+        out[key]["channel_ids_max"] = sum(chans)
     out[key].update(SEARCH_BAND_STAGE.get(name, {}))
     out[key]["acquire_threads"] = nth
     out[key]["cpu_affinity"] = list(pool[-max(nth, 6) :])
@@ -6618,9 +6691,11 @@ def main():
         else:
             sys.stdout.write(text)
         print(f"  AGGREGATOR instance over {args.aggregator_instance}", file=sys.stderr)
-        for i, (node, gpu, fids, listen_port) in enumerate(feeds):
+        for i, feed in enumerate(feeds):
+            node, gpu, fids, listen_port = feed[:4]
+            n_ch = feed[4] if len(feed) > 4 else len(fids)
             print(
-                f"  feed {i}: {node} gpu{gpu} {len(fids)} ch  <- port {listen_port}",
+                f"  feed {i}: {node} gpu{gpu} {n_ch} ch  <- port {listen_port}",
                 file=sys.stderr,
             )
         print(f"  union    {len(union_ids)} channels", file=sys.stderr)

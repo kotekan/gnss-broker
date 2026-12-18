@@ -4630,6 +4630,75 @@ def test_comb_worst_case():
     )
 
 
+def test_aggregator_comb_worst_case():
+    """--comb-worst-case on the aggregator: both GPUs of every node feed, each sized for the
+    comb with the most of the signal's channels and listing the whole band's; the merge and the
+    searches carry the band and the merged count. The config is the same whatever the node's
+    combs (cx19's and cx27's give the same body at one port)."""
+    agg = [
+        "--aggregator-band-search",
+        "BDS_B3I:58",
+        "--aggregator-extra-search",
+        "GAL_E5A_Q",
+        "--aggregator-cores",
+        "0,1,2,3,4,5",
+    ]
+
+    def gen(*nodes, wc=True):
+        rc, out, err = run_gen(
+            "--base", BASE, "--node", "cx19", "--aggregator-instance", *nodes, *agg,
+            *(["--comb-worst-case"] if wc else []),
+        )
+        check(rc == 0, "aggregator renders (%s)" % err[-300:] if rc else "aggregator renders")
+        return out
+
+    on = gen("cx19:11040", "cx27:11042")
+    cfg = yaml.safe_load(on)
+    deqs = sorted(k for k in cfg if re.match(r"^agg\d+_deq$", k))
+    feeds = [cfg[k] for k in deqs]
+    n = {f["max_chan"] for f in feeds}
+    check(
+        len(deqs) == 4
+        and len(n) == 1
+        and all(f["n_channels"] == f["max_chan"] for f in feeds)
+        and all(f["band_freq_ids"] == feeds[0]["band_freq_ids"] for f in feeds),
+        "four primary feeds (both GPUs of both nodes), each sized for the most on one comb "
+        "(%s) and listing the band's %d" % (sorted(n), len(feeds[0]["band_freq_ids"])),
+    )
+    ports = sorted(cfg[k.replace("_deq", "_recv")]["listen_port"] for k in deqs)
+    check(ports == [11040, 11041, 11042, 11043], "the feeds' ports are the slots' (%s)" % ports)
+    merge, srch = cfg["agg_merge"], cfg["gps_search"]
+    check(
+        merge["in_channels"] == [f["max_chan"] for f in feeds]
+        and merge["band_freq_ids"] == feeds[0]["band_freq_ids"]
+        and srch["channel_ids_max"] == sum(merge["in_channels"])
+        and cfg["gal_e5a_search"]["channel_ids_max"] == srch["channel_ids_max"]
+        and cfg["agg_merged_buf"]["frame_size"]
+        == "samples_per_data_set * %d * 8" % sum(merge["in_channels"]),
+        "the merge takes the maxima, the searches the band and the merged count",
+    )
+    b3 = cfg["bds_b3i_search"]
+    b3m = cfg["agg_bds_b3i_merge"]
+    check(
+        b3["channel_ids_max"] == sum(b3m["in_channels"]) and len(b3m["in_channels"]) == 4,
+        "the band search's feeds too (%s)" % b3m["in_channels"],
+    )
+
+    def body(t):
+        return "".join(ln for ln in t.splitlines(True) if not ln.startswith("#"))
+
+    check(
+        body(gen("cx27:11040")) == body(gen("cx19:11040")),
+        "the same config body for nodes on different combs",
+    )
+    off = yaml.safe_load(gen("cx19:11040", "cx27:11042", wc=False))
+    check(
+        "band_freq_ids" not in off["agg_merge"]
+        and "channel_ids_max" not in off["gps_search"],
+        "without the flag no discovery keys",
+    )
+
+
 def main():
     # The generator reads relative paths from the cwd and _rel() resolves every argv token
     # against it, so the in-process calls run from the repo root, as gen_fleet and run_gen do.

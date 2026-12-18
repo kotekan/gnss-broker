@@ -815,6 +815,16 @@ def build_parser(description):
         "row's own path.",
     )
     ap.add_argument(
+        "--comb-discovery",
+        action="store_true",
+        help="the nodes run one config for any comb (the fleet manifest's comb-worst-case; the "
+        "chains yaml's comb-discovery: true): every chain is listed on every GPU, and the "
+        "broker asks each instance's stages GET <stage>/comb which channels it holds "
+        "(gnss_broker/combs.py), keeping its tracker, combiner, assembler and n2 lists, the "
+        "status source's failover and the tap comb check to the instances that hold "
+        "channels. An instance not yet planned is kept, as without the flag.",
+    )
+    ap.add_argument(
         "--combiner",
         default="combiner",
         help="combiner endpoint (name or URL) whose /get_status is this chain's "

@@ -877,6 +877,16 @@ class Failover(object):
     def current(self):
         return self.candidates[self.i] if self.candidates else None
 
+    def set_candidates(self, candidates):
+        """Replace the prefixes (--comb-discovery: the instances that hold channels), staying
+        on the current one when it is still among them. No switch is reported: nothing failed."""
+        cur = self.current
+        cands = list(dict.fromkeys(c for c in candidates if c))
+        if not cands:
+            return
+        self.candidates = cands
+        self.i = cands.index(cur) if cur in cands else 0
+
     def get(self, verb, getter):
         if not self.candidates:
             raise RuntimeError("no endpoint configured")

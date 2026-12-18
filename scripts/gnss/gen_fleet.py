@@ -590,7 +590,16 @@ def check_instances(fleet, regen):
 
 def check_combs(fleet, hosts):
     """Lines for every host whose frames name other combs than the node table; a host that
-    does not answer is noted on stderr, not failed (a node down for work)."""
+    does not answer is noted on stderr, not failed (a node down for work).
+
+    Under the manifest's comb-worst-case no config is built for a comb, so a host whose combs
+    moved is no fault: the frames' combs are taken for the fleet's (Fleet.set_live_combs, and
+    gnss_fleet.COMBS_ENV for the generator runs), a host's move is noted on stderr, and a line
+    is returned only when the set of combs the fleet holds differs from the table's, which
+    would move a fleet-derived DLL spacing (dll-spacing-chips: fleet) the broker takes from the
+    table."""
+    if fleet.comb_worst_case():
+        return check_combs_wc(fleet)
     out = []
     for host, tab, live in gnss_fleet.comb_report(fleet, hosts):
         if live is None:
@@ -604,6 +613,40 @@ def check_combs(fleet, hosts):
                 % (host, tab, live)
             )
     return out
+
+
+def check_combs_wc(fleet, report=None):
+    """check_combs under comb-worst-case, over every fleet host (the DLL spacing is the fleet's,
+    whatever --node limits). `report` is comb_report's rows (a test's)."""
+    rows = (
+        gnss_fleet.comb_report(fleet, fleet.hosts) if report is None else report
+    )
+    live = {}
+    for host, tab, frames in rows:
+        if frames is None:
+            sys.stderr.write(
+                "combs: %s did not answer; the node table's %s stands for it\n" % (host, tab)
+            )
+            continue
+        live[host] = list(frames)
+        if frames != tab:
+            sys.stderr.write(
+                "combs: %s's frames say %s, the node table %s; the configs do not depend on it "
+                "(comb-worst-case), the table is stale (python3 config/gnss_fleet.py combs "
+                "--write)\n" % (host, frames, tab)
+            )
+    fleet.set_live_combs(live)
+    os.environ[gnss_fleet.COMBS_ENV] = json.dumps(live, sort_keys=True)
+    want = {c for h in fleet.hosts for c in fleet.site["nodes"][h]["gpu_offsets_mod16"]}
+    have = {c for h in fleet.hosts for c in fleet.offsets(h)}
+    if want != have:
+        return [
+            "the fleet's frames hold combs %s, the node table %s: a dll-spacing-chips: fleet "
+            "row's spacing follows the frames on the taps and the table in the broker "
+            "(python3 config/gnss_fleet.py combs --write, then regenerate)"
+            % (sorted(have), sorted(want))
+        ]
+    return []
 
 
 def aggregator_cmd(man, fleet, base_dir, negatable=()):
@@ -621,6 +664,8 @@ def aggregator_cmd(man, fleet, base_dir, negatable=()):
         + ["--aggregator-instance"]
         + feeds
         + flags_from(agg.pop("flags", None) or {}, negatable)
+        # One aggregator config for any comb, as the nodes' (comb-worst-case).
+        + (["--comb-worst-case"] if fleet.comb_worst_case() else [])
     )
     if agg:
         raise SystemExit("aggregator: unknown keys %s" % ", ".join(sorted(agg)))

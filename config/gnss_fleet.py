@@ -28,6 +28,12 @@ Derived from the list and nothing else:
     one value for the node taps (gen_chord_gnss_config.py) and the broker's trim law
     (load_chains).
 
+Under the manifest's `comb-worst-case` (one node config for any comb) every chain is derived on
+both GPUs of every node, the chains yaml's common block gets `comb-discovery: true` (the broker
+asks the stages which instances hold channels, gnss_broker/combs.py), and the combs the frames
+report (live_combs, gen_fleet.py's comb gate, COMBS_ENV for the generator runs) stand for the node
+table's in every channel derivation (chain_channels, dll_spacing).
+
     python3 config/gnss_fleet.py hosts            # the fleet's hosts, space-separated
     python3 config/gnss_fleet.py hosts --stock    # the stock reference hosts
     python3 config/gnss_fleet.py table            # slot, port, combs and chains per host
@@ -66,6 +72,15 @@ SITE_KEYS = (
     "fleet-lane-transfer-bright-db",
     "lane-plan-siblings",
 )
+#: The manifest flag (common: or a node's entry) for one node config for any comb
+#: (config/gnss_comb_worst_case.py).
+COMB_WC = "comb-worst-case"
+#: The chains-yaml common key expand_chains sets under COMB_WC: the broker's --comb-discovery.
+COMB_DISCOVERY = "comb-discovery"
+#: Under COMB_WC, the combs the frames report, {host: [c0, c1]} as JSON, for a generator run as
+#: a child of gen_fleet.py (which reads them once for the fleet): the fleet-derived DLL spacing
+#: then follows the frames, not the node table.
+COMBS_ENV = "GNSS_FLEET_COMBS"
 #: role values. A node without `role` is "gnss".
 ROLES = ("gnss", "off")
 #: The value that asks for a derived endpoint list in the chains yaml (and, in a chains-table
@@ -263,7 +278,7 @@ class Fleet:
                stock references
     """
 
-    def __init__(self, manifest=None, node_file=None):
+    def __init__(self, manifest=None, node_file=None, combs=None):
         self.manifest_path = manifest or MANIFEST
         self.node_file = node_file or NODE_FILE
         self.man = (
@@ -333,6 +348,45 @@ class Fleet:
             raise FleetError("%s: every node is role off" % self.manifest_path)
         self.stock = [h for h in self.site_hosts if h not in self.hosts]
         self.rest_port = int(self.site["runtime"]["rest_port"])
+        # Under COMB_WC: {host: [c0, c1]} the frames report (set_live_combs), which stand for the
+        # node table's in every channel derivation; a host without them keeps the table's.
+        self.live_combs = {}
+        if combs is None and self.comb_worst_case() and os.environ.get(COMBS_ENV):
+            import json
+
+            combs = json.loads(os.environ[COMBS_ENV])
+        if combs:
+            self.set_live_combs(combs)
+
+    def comb_worst_case(self, host=None):
+        """True when the manifest asks for one config for any comb (COMB_WC), in common: or,
+        for `host`, its own entry; with no host, in common: or any node's."""
+        if (self.man.get("common") or {}).get(COMB_WC) is True:
+            return True
+        nodes = self.man.get("nodes") or {}
+        want = [host] if host else list(nodes)
+        return any(((nodes.get(h) or {}).get(COMB_WC) is True) for h in want)
+
+    def set_live_combs(self, combs):
+        """Take {host: [c0, c1]} (the frames', live_combs()) for the hosts' combs. Only under
+        COMB_WC: without it the configs are built from the node table, and the table is what
+        every derivation must follow (gen_fleet.py's comb gate holds the two equal)."""
+        if not self.comb_worst_case():
+            return
+        self.live_combs = {
+            h: [int(c) for c in v] for h, v in (combs or {}).items() if v and len(v) == 2
+        }
+        if self.live_combs:
+            site = dict(self.site)
+            site["nodes"] = {
+                h: (
+                    dict(v, gpu_offsets_mod16=list(self.live_combs[h]))
+                    if isinstance(v, dict) and h in self.live_combs
+                    else v
+                )
+                for h, v in (self.site.get("nodes") or {}).items()
+            }
+            self._comb_site = site
 
     # ---- per host --------------------------------------------------------------------------
     def search_port_base(self, host):
@@ -349,7 +403,16 @@ class Fleet:
         return "http://%s:%d" % (host, self.rest_port)
 
     def offsets(self, host):
+        """The host's [GPU0, GPU1] combs: the node table's, or under COMB_WC the frames' where
+        they were read (set_live_combs)."""
+        if host in self.live_combs:
+            return list(self.live_combs[host])
         return list(self.site["nodes"][host]["gpu_offsets_mod16"])
+
+    def comb_site(self):
+        """The node table with the frames' combs in place of the table's (COMB_WC), else the
+        node table: what the channel derivations read."""
+        return getattr(self, "_comb_site", None) or self.site
 
     def hosted(self, host):
         """The stages whose rows one stage per GPU half hosts on this node, as the generator
@@ -418,9 +481,7 @@ class Fleet:
             return []
         # --comb-worst-case (common: comb-worst-case): every node builds every chain on both
         # GPUs, whatever its combs, and its stages find their channels at run time.
-        if (self.man.get("common") or {}).get("comb-worst-case") is True or (
-            ((self.man.get("nodes") or {}).get(host) or {}).get("comb-worst-case") is True
-        ):
+        if self.comb_worst_case(host):
             return [0, 1]
         offs = self.offsets(host)
         # A second-Nyquist-zone id (above fft_length / 2) is comb channel fft_length - id.
@@ -446,7 +507,8 @@ class Fleet:
 
         sig = self.site["signals"]
         doppler = float(sig["max_doppler_hz"])
-        chans = node_channels(self.site, host)
+        site = self.comb_site()
+        chans = node_channels(site, host)
         if row.primary:
             # As gen_chord_gnss_config.py: the node table's carrier and chip rate.
             cov = covering_channels(
@@ -458,7 +520,7 @@ class Fleet:
             ks = parse_slots(row.prns)[1]
             s = signal_table()[row.descriptor]
             cov = chain_covering_channels(
-                node_channels_for(self.site, host, s),
+                node_channels_for(site, host, s),
                 s,
                 doppler + 1e6 * float(getattr(row, "cover_margin_mhz", 0.0) or 0.0),
                 ks,
@@ -584,6 +646,10 @@ def expand_chains(cfg, fleet=None):
     if common.get(HOSTS_KEY) == FLEET:
         # None, so the broker gets no --node-hosts, when no node hosts a stage.
         common[HOSTS_KEY] = ",".join(fleet.host_bases()) or None
+    if fleet.comb_worst_case():
+        # Every chain is listed on every GPU; the broker asks the stages which hold channels
+        # (gnss_broker/combs.py). Only under the flag, so the expansion is unchanged without it.
+        common[COMB_DISCOVERY] = True
     for name, spec in chains.items():
         merged = dict(common)
         merged.update(spec)
@@ -688,6 +754,11 @@ def live_comb(host, port, science_band, timeout=4.0):
             return None
         out.append(fid % 16)
     return out
+
+
+def live_combs(fleet, hosts, timeout=4.0):
+    """{host: [c0, c1]} the frames report, for the hosts that answer (comb_report)."""
+    return {h: live for h, _, live in comb_report(fleet, hosts, timeout) if live}
 
 
 def comb_report(fleet, hosts, timeout=4.0):

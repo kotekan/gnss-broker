@@ -39,6 +39,7 @@ from gnss_broker.fleet import (
     dark_instances,
     fleet_spectrum_aligned,
     fit_spectrum_delay,
+    inst_key,
     poll_rf_stats,
 )
 
@@ -153,9 +154,24 @@ def instr_rf_stats(ctx):
                 fetch_drops=ctx.args.drop_stats,
                 live_elems=gnss_arraymap._live_ranges(gnss_arraymap.NODE_CONFIG),
             )
-            # Each tap's comb against the node table, which the configs were built from.
+            # Each tap's comb against the node table, which the configs were built from. Under
+            # --comb-discovery no config is built for a comb (the stages find theirs at run
+            # time), so there is no table to hold the frames to: each tap's comb is published
+            # as it is (rf "comb") and the stages' own (GET /comb) beside it.
+            if getattr(ctx.args, "comb_discovery", False):
+                _gc = ctx.combs.gpu_combs() if ctx.combs is not None else {}
+                for _url, _v in _rf.items():
+                    _k = (inst_key(_url) or "/").split("/")
+                    _st = (_gc.get(_k[0]) or {}).get(int(_k[1])) if _k[1] else None
+                    if _st is not None:
+                        _v["comb_stages"] = _st
             for _url, _m in sorted(
-                comb_mismatches(_rf, gnss_arraymap.node_combs()).items()
+                comb_mismatches(
+                    _rf,
+                    {}
+                    if getattr(ctx.args, "comb_discovery", False)
+                    else gnss_arraymap.node_combs(),
+                ).items()
             ):
                 _rf[_url]["comb_table"] = _m["table"]
                 _log_rl(

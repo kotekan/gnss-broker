@@ -985,6 +985,141 @@ def test_comb_worst_case_puts_every_chain_on_both_gpus():
     )
 
 
+def wc_fleet(hosts=None, combs=None):
+    """eight()'s nodes (or `hosts`) under common: comb-worst-case."""
+    man = manifest({h: {} for h in (hosts or SIX + ["cx47", "cx52"])})
+    man["common"]["comb-worst-case"] = True
+    return gf.Fleet(man, site(), combs=combs)
+
+
+def test_comb_worst_case_takes_the_frames_combs():
+    """Under the flag the frames' combs stand for the table's (set_live_combs); without it they
+    are ignored, as the configs are then built from the table."""
+    l2c = next(r for r in eight().chains if r.key == "gps_l2c")
+    base = eight()
+    # A permutation of the combs among the nodes: the fleet holds the same 16 residues.
+    perm = {h: COMBS[o] for h, o in zip(sorted(COMBS), sorted(COMBS)[1:] + sorted(COMBS)[:1])}
+    on = wc_fleet(combs=perm)
+    check(
+        on.offsets("cx19") == perm["cx19"] and on.offsets("cx19") != COMBS["cx19"],
+        "flag on: a host's combs are its frames' (%s)" % on.offsets("cx19"),
+    )
+    check(
+        on.chain_channels(l2c) == base.chain_channels(l2c)
+        and on.dll_spacing(l2c) == base.dll_spacing(l2c),
+        "the combs moved between nodes, the fleet's set kept: L2C's channels and spacing "
+        "unchanged (%s)" % on.dll_spacing(l2c),
+    )
+    off_ = gf.Fleet(manifest({h: {} for h in SIX + ["cx47", "cx52"]}), site(), combs=perm)
+    check(
+        off_.offsets("cx19") == COMBS["cx19"] and not off_.live_combs,
+        "flag off: the frames' combs are not taken",
+    )
+    # cx47 and cx52 off (their combs 1, 3, 9, 11 out of the fleet): L2C's channels have a gap.
+    six_on = wc_fleet(SIX)
+    got = None
+    try:
+        six_on.dll_spacing(l2c)
+    except gf.FleetError as e:
+        got = str(e)
+    check(
+        got and "not contiguous" in got,
+        "flag on, six nodes: the spacing follows the fleet's combs, a gap refused (%s)" % got,
+    )
+    # The frames move cx19 onto cx47's combs: L2C's channels follow them.
+    moved = wc_fleet(SIX, combs={"cx19": COMBS["cx47"]})
+    check(
+        moved.chain_channels(l2c) != six_on.chain_channels(l2c),
+        "flag on: a host's frames move the fleet's channels (%s -> %s)"
+        % (six_on.chain_channels(l2c), moved.chain_channels(l2c)),
+    )
+    real = os.environ.get(gf.COMBS_ENV)
+    os.environ[gf.COMBS_ENV] = '{"cx19": [3, 11]}'
+    try:
+        env_on = wc_fleet()
+        env_off = eight()
+    finally:
+        if real is None:
+            del os.environ[gf.COMBS_ENV]
+        else:
+            os.environ[gf.COMBS_ENV] = real
+    check(
+        env_on.offsets("cx19") == [3, 11] and env_off.offsets("cx19") == COMBS["cx19"],
+        "a generator child takes the frames' combs from %s under the flag only" % gf.COMBS_ENV,
+    )
+
+
+def test_comb_worst_case_expansion_asks_comb_discovery():
+    out_off = gf.expand_chains(chains_cfg(), six())
+    out_on = gf.expand_chains(chains_cfg(), wc_fleet(SIX))
+    check(
+        gf.COMB_DISCOVERY not in out_off["common"],
+        "flag off: the expansion carries no comb-discovery (the broker runs as before)",
+    )
+    check(
+        out_on["common"].get(gf.COMB_DISCOVERY) is True,
+        "flag on: common gets comb-discovery: true (the broker's --comb-discovery)",
+    )
+    t = out_on["chains"]["gps_l2c"]["trackers"].split(",")
+    check(
+        len(t) == 12 and out_on["chains"]["gps_l2c"]["combiner"] == "gnss0_gps_l2c_n2combine",
+        "flag on: L2C on both GPUs of all six, its combiner on rest-url's GPU 0 (%d, %s)"
+        % (len(t), out_on["chains"]["gps_l2c"]["combiner"]),
+    )
+
+
+def test_check_combs_under_comb_worst_case():
+    """Under the flag a node whose combs moved is a note, not a failure; the fleet's set of
+    combs moving is one (a fleet-derived DLL spacing would differ between taps and broker);
+    the frames' combs are handed to the generator runs."""
+    real, env = gf.comb_report, os.environ.get(gf.COMBS_ENV)
+    swapped = dict(COMBS, cx19=COMBS["cx27"], cx27=COMBS["cx19"])
+    try:
+        gf.comb_report = lambda fleet, hosts, timeout=4.0: [
+            (h, COMBS[h], swapped[h] if h != "cx42" else None) for h in hosts
+        ]
+        fl = wc_fleet()
+        probs = gen_fleet.check_combs(fl, ["cx19"])
+        handed = os.environ.get(gf.COMBS_ENV)
+        check(
+            probs == [] and fl.offsets("cx19") == COMBS["cx27"]
+            and fl.offsets("cx42") == COMBS["cx42"],
+            "two nodes swapped combs: no failure, the frames' taken, a silent node keeps the "
+            "table's (%s)" % probs,
+        )
+        check(
+            handed and '"cx19": [0, 8]' in handed and "cx42" not in handed,
+            "the frames' combs go to the generator runs (%s)" % handed,
+        )
+        gf.comb_report = lambda fleet, hosts, timeout=4.0: [
+            (h, COMBS[h], [3, 11] if h == "cx52" else COMBS[h]) for h in hosts
+        ]
+        probs = gen_fleet.check_combs(wc_fleet(), ["cx19"])
+        check(
+            len(probs) == 1 and "[1, 9]" not in probs[0] and "frames hold combs" in probs[0],
+            "the fleet's set of combs moved (cx52 on cx47's): one line (%s)" % probs,
+        )
+    finally:
+        gf.comb_report = real
+        if env is None:
+            os.environ.pop(gf.COMBS_ENV, None)
+        else:
+            os.environ[gf.COMBS_ENV] = env
+
+
+def test_aggregator_cmd_comb_worst_case():
+    fl = wc_fleet(SIX)
+    man = {"aggregator": {"base": "/b.yaml", "out": "agg.yaml"}}
+    cmd, _ = gen_fleet.aggregator_cmd(man, fl, "/tmp/x")
+    cmd_off, _ = gen_fleet.aggregator_cmd(
+        {"aggregator": {"base": "/b.yaml", "out": "agg.yaml"}}, six(), "/tmp/x"
+    )
+    check(
+        cmd[-1] == "--comb-worst-case" and "--comb-worst-case" not in cmd_off,
+        "the aggregator is generated for any comb under the flag only",
+    )
+
+
 def test_aggregator_cmd():
     fl = gf.Fleet(manifest({"cx19": {}, "cx42": {"role": "off"}, "cx43": {}}), site())
     man = {

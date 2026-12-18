@@ -35,6 +35,11 @@
        as before. DIR/current.json's "gate" holds each gated satellite's state and score.
   show One cycle, printed: per GPU what it serves and what it would receive. Nothing posted.
 
+Under the fleet manifest's comb-worst-case (one node config for any comb) the node table's
+combs are not read: each GPU's comb is asked of its projector, GET .../proj_<g>/comb (then its
+search tap's), every COMB_REFRESH_S, and its live channels are the config's live_freq_ids (the
+whole band then) on the combs it answers; a GPU not yet planned receives nothing until it is.
+
 Reads config/gnss_fleet_chord.yaml (fleet-lane-transfer), config/chord_gnss_node.yaml
 (gpu_offsets_mod16), the generated node configs (live_freq_ids, source, fleet_lanes) and the
 nodes' REST, nothing else: it never touches the control path. A node that stops answering
@@ -64,6 +69,7 @@ import fengine_steps  # noqa: E402
 import inst_phase_table  # noqa: E402
 import model_sources  # noqa: E402
 import protect_sources  # noqa: E402
+from gnss_broker import combs as stage_combs  # noqa: E402
 from gnss_broker import node_api  # noqa: E402
 
 FLEET = "config/gnss_fleet_chord.yaml"
@@ -75,6 +81,8 @@ OWNER = re.compile(r"^(/?gnss\d+_\w+)/lane/(\d+)$")
 LOG_EVERY_S = 60.0
 ERR_EVERY_S = 300.0
 PHASE_REPOST_S = 300.0  # an unchanged phase table is posted again this often
+COMB_REFRESH_S = 60.0  # comb-worst-case: a planned GPU's comb is asked again this often
+COMB_RETRY_S = 10.0  # ... and one not yet planned or not answering this often
 
 
 def log(msg):
@@ -208,13 +216,24 @@ class Gpu:
         self.model = bool(stage.get("lane_model", False))
         # its get_lanes reports the model sources' measurements (lane_model_measure_every)
         self.measures = False
-        live = stage.get("live_freq_ids", []) or []
-        self.live = sorted(int(f) for f in live if int(f) % 16 == offset)
+        self.all_live = [int(f) for f in (stage.get("live_freq_ids", []) or [])]
+        # offset None (comb-worst-case): no comb until the stages answer one (set_combs)
+        self.set_combs([] if offset is None else [offset])
+        self.comb_t = None  # when the comb was last asked (comb-worst-case)
         self.base = "http://%s:%d/gnss_n2_project/proj_%d" % (node, PORT, gpu)
+        self.comb_urls = [
+            self.base,
+            "http://%s:%d/gnss%d_srch_tap" % (node, PORT, gpu),
+        ]
         # By chain where the node's config hosts its assemblers (gnss_broker/node_api.py).
         self.inst_url = inst and node_api.url(
             "http://%s:%d/%s" % (node, PORT, inst), "get_lane_inst", hosts=hosts
         )
+
+    def set_combs(self, residues):
+        """The GPU's live channels: the config's live_freq_ids on these combs."""
+        self.combs = sorted(int(r) for r in residues)
+        self.live = sorted(f for f in self.all_live if f % 16 in self.combs)
 
     def wants(self, ranges):
         for lo, hi in ranges:
@@ -248,10 +267,12 @@ def inst_stage(cfg, gpu):
 
 
 def gpus(root, offsets, only_from=None, only_to=None):
+    """The projecting GPUs of the generated configs. `offsets` None (comb-worst-case): every
+    config's, with no comb until its stages answer one (Relay.refresh_combs)."""
     out = []
     for path in sorted(glob.glob(os.path.join(root, GEN % "cx*"))):
         node = re.sub(r".*chord_gnss_(cx\d+)_multi\.yaml$", r"\1", path)
-        if node not in offsets:
+        if offsets is not None and node not in offsets:
             continue
         cfg = yaml.safe_load(open(path)) or {}
         proj = cfg.get("gnss_n2_project", {}) or {}
@@ -260,7 +281,8 @@ def gpus(root, offsets, only_from=None, only_to=None):
             stage = proj.get("proj_%d" % g)
             if not isinstance(stage, dict):
                 continue
-            u = Gpu(node, g, stage, offsets[node][g], inst_stage(cfg, g), hosts)
+            off = None if offsets is None else offsets[node][g]
+            u = Gpu(node, g, stage, off, inst_stage(cfg, g), hosts)
             if only_from is not None and node not in only_from:
                 u.source = False
             if only_to is not None and node not in only_to:
@@ -317,7 +339,9 @@ class Relay:
         self.bright_db = float(
             (common or {}).get("fleet-lane-transfer-bright-db", 15.0)
         )
-        self.offsets = gpu_offsets(os.path.join(a.root, NODES))
+        # comb-worst-case: the combs are the stages' (refresh_combs), not the node table's.
+        self.discover = fleet.comb_worst_case()
+        self.offsets = None if self.discover else gpu_offsets(os.path.join(a.root, NODES))
         self.only_from = set(a.only_from.split(",")) if a.only_from else None
         self.only_to = set(a.only_to.split(",")) if a.only_to else None
         self.units = gpus(a.root, self.offsets, self.only_from, self.only_to)
@@ -417,6 +441,42 @@ class Relay:
             return u, {"error": "HTTP %d %s" % (e.code, msg)}
         except Exception as e:  # noqa: BLE001
             return u, {"error": repr(e)[:100]}
+
+    def ask_comb(self, u):
+        """(u, residue list) from the first of u's stages that answers planned, else (u, None)."""
+        for url in u.comb_urls:
+            r = stage_combs.fetch(
+                url, lambda q: http_json(q, timeout=self.a.timeout), chain=""
+            )
+            if r and r["planned"] and r["residue"]:
+                return u, r["residue"]
+        return u, None
+
+    def refresh_combs(self, now=None):
+        """comb-worst-case: ask each due GPU its comb and set its live channels from it. A GPU
+        that answers no planned comb keeps the one it had (none at start) and is asked again
+        after COMB_RETRY_S."""
+        if not getattr(self, "discover", False):
+            return
+        now = time.monotonic() if now is None else now
+        due = []
+        for u in self.units:
+            wait = COMB_REFRESH_S if u.combs else COMB_RETRY_S
+            if u.comb_t is None or now - u.comb_t >= wait:
+                due.append(u)
+        for u, res in self.pool.map(self.ask_comb, due):
+            u.comb_t = now
+            if res is None:
+                self.rl(
+                    ("comb", u.name),
+                    "comb %s: no planned comb yet (%s)"
+                    % (u.name, "keeps %s" % u.combs if u.combs else "receives nothing"),
+                    ERR_EVERY_S,
+                )
+                continue
+            if res != u.combs:
+                log("comb %s: %s -> %s" % (u.name, u.combs or "-", res))
+                u.set_combs(res)
 
     def collect(self):
         """Every source's lanes: {(chain, prn): (lane, source Gpu)}, the best coherence, and
@@ -661,6 +721,7 @@ class Relay:
 
     def cycle(self, post=True):
         t0 = time.monotonic()
+        self.refresh_combs(t0)
         best, src_status, powers = self.collect()
         bright = bright_lanes(best, powers, self.bright_db) if self.bright else set()
         inst = None

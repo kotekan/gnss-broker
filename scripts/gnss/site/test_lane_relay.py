@@ -558,6 +558,54 @@ def test_protect():
     check(r.make_protect(t_tr) is None, "without --protect nothing is made")
 
 
+def test_comb_worst_case_asks_the_projectors():
+    """Under comb-worst-case a GPU's live channels are its config's (the whole band) on the
+    comb its projector answers; none until it answers planned; the tap is asked when the
+    projector serves no comb; a rewiring is followed after COMB_REFRESH_S."""
+    stage = {"source": "carried", "fleet_lanes": True, "live_freq_ids": list(range(6000, 6064))}
+    a = lane_relay.Gpu("cx19", 0, stage, None, None)
+    b = lane_relay.Gpu("cx19", 1, stage, None, None)
+    check(a.live == [] and a.combs == [], "no comb until the stages answer: receives nothing")
+    served = {
+        a.base + "/comb": {"planned": True, "residue": [4], "chains": {}},
+        b.comb_urls[1] + "/comb": {"planned": False, "residue": [], "chains": {}},
+    }
+
+    def http_json(u, body=None, timeout=1.0):
+        if u not in served:
+            raise OSError("404")
+        return served[u]
+
+    relay = lane_relay.Relay.__new__(lane_relay.Relay)
+    relay.discover = True
+    relay.units = [a, b]
+    relay.a = types.SimpleNamespace(timeout=1.0)
+    relay.pool = concurrent.futures.ThreadPoolExecutor(1)
+    logged = []
+    relay.rl = lambda key, msg, every: logged.append((key, msg))
+    real = lane_relay.http_json
+    lane_relay.http_json = http_json
+    try:
+        relay.refresh_combs(0.0)
+        check(
+            a.combs == [4] and a.live == list(range(6004, 6064, 16)),
+            "the projector's comb sets the live channels (%s)" % a.live,
+        )
+        check(b.live == [] and logged, "an unplanned GPU receives nothing and is noted")
+        served[b.comb_urls[1] + "/comb"] = {"planned": True, "residue": [9], "chains": {}}
+        served[a.base + "/comb"] = {"planned": True, "residue": [5], "chains": {}}
+        relay.refresh_combs(11.0)
+        check(b.combs == [9] and a.combs == [4], "after the retry the tap's comb; a planned GPU waits")
+        relay.refresh_combs(61.0)
+        check(a.combs == [5], "after the refresh a rewiring is followed")
+    finally:
+        lane_relay.http_json = real
+    check(
+        lane_relay.Gpu("cx19", 0, stage, 4, None).live == list(range(6004, 6064, 16)),
+        "without the flag the table's comb, as before",
+    )
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

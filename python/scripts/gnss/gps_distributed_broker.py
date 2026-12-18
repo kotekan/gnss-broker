@@ -78,6 +78,7 @@ from gnss_broker.transport import (  # noqa: E402
     NodeDown,
 )
 from gnss_broker import node_api  # noqa: E402
+from gnss_broker import combs as _combs  # noqa: E402
 from gnss_broker import nodehealth  # noqa: E402
 from gnss_broker import sky as _sky  # noqa: E402
 from gnss_broker import telem as _telem  # noqa: E402
@@ -1572,6 +1573,7 @@ def main(argv=None, rx=None, publisher=None):
         saw=_saw,
         prnmap=_prnmap,
         trackers=trackers,
+        combs=_combs.shared(_get) if args.comb_discovery else None,
         joint_consume=joint_consume,
         dr_eph_mod=dr_eph_mod,
         dr_min_prn=dr_min_prn,
@@ -1604,6 +1606,25 @@ def main(argv=None, rx=None, publisher=None):
         mp_last_det=mp_last_det,
     )
 
+    # --comb-discovery: every chain is listed on every GPU (one node config for any comb); the
+    # instances whose GPU holds none of the chain's channels run idle, and the lists the stages
+    # read off the context are kept, in place, to the ones that hold channels (combs.py).
+    _live_lists = None
+    if args.comb_discovery:
+        _live_lists = _combs.LiveLists(
+            _ctx.combs,
+            {
+                "dll_combiners": dll_combiners,
+                "trackers": trackers,
+                "spectrum_endpoints": spectrum_endpoints,
+                "n2_combiners": n2_combiners,
+            },
+        )
+        _log(
+            "comb discovery: %d tracker(s) listed on every GPU; each is asked GET .../%s and "
+            "the idle ones leave the lists" % (len(trackers), _combs.STAGE_VERB)
+        )
+
     # The first cycle's clock: ctx.uptime_s counts from it, on the cycle clock (context.py).
     t_first = None
     site_seq = rx.site_req["seq"]  # the newest live site move this chain has adopted
@@ -1615,6 +1636,22 @@ def main(argv=None, rx=None, publisher=None):
         if t_first is None:
             t_first = t0
         _ctx.begin_cycle(t0=t0, uptime_s=t0 - t_first)
+        if _live_lists is not None:
+            _split = _live_lists.update()
+            if _split is not None:
+                _combiner_fo.set_candidates(
+                    ([combiner] if combiner in dll_combiners else []) + dll_combiners
+                )
+                _idle = sorted({u for v in _split.values() for u in v})
+                _log(
+                    "COMB: %d tracker(s), %d combiner(s) hold channels; idle (no channel on "
+                    "their GPU): %s"
+                    % (
+                        len(trackers),
+                        len(dll_combiners),
+                        ", ".join(_idle) if _idle else "none",
+                    )
+                )
         # A live site move (publish /set_site): adopt the receiver-wide target, once each.
         if rx.site_req["seq"] != site_seq:
             site_seq = rx.site_req["seq"]

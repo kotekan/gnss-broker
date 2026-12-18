@@ -142,6 +142,9 @@ class ChainContext(object):
         "fleet_hop_hist",
         # the warm search's rotation (searchhint._warm_hints)
         "warm",
+        # --comb-discovery: the process's combs.CombMap (which channels each instance holds, from
+        # its stages' GET /comb); None without the flag
+        "combs",
         # ---- per-cycle: written directly by the stage that computes them ---------------
         # Attributes rather than loop locals because a module-level stage can assign
         # `ctx.have_sig`, where it could not declare `nonlocal have_sig`.
