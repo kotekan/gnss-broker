@@ -30,7 +30,9 @@ exec 9>"/tmp/${P}_sync.$(id -un).lock" || exit 1
 flock -n 9 || exit 0
 log() { echo "$(date -u +%FT%TZ) $*" >> "$LOG"; }
 [ -d "$SRC" ] || { log "no $SRC"; exit 0; }
-[ -d "$DST" ] || { log "no $DST (cs00 not mounted?)"; exit 1; }
+# the product directory is made on first use; a missing parent means cs00 is not mounted
+[ -d "$(dirname "$DST")" ] || { log "no $(dirname "$DST") (cs00 not mounted?)"; exit 1; }
+[ -d "$DST" ] || { mkdir -p -m 775 "$DST" && log "made $DST"; } || { log "cannot make $DST"; exit 1; }
 
 # One counter per instance stem (<node>_gnss0_<product>, <node>_gnss1_<product>).
 for zero in "$SRC"/*_"$P"_0000000.raw; do
