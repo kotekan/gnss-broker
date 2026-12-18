@@ -56,6 +56,22 @@ CPP_DOUBLES = (
 # `kotekan --interfaces-json` from a build at the pinned commit. A sync adds the new golden's
 # entry here; an unrecorded golden fails test_digests_are_the_ones_kotekan_served.
 KOTEKAN_SERVED = {
+    # kotekan kv/gnss-comb-wp4 5295e487b (CPU build on fermata): section record.dir, the record
+    # buffer's directory, whose n_chan 0 marks an empty record; nothing else moves.
+    "fnv1a64:4f7a904014ba2564": {
+        "cube": "fnv1a64:9d8189ee49526cd3",
+        "enums": "fnv1a64:ce7f87e79a2838f6",
+        "gpu_chain": "fnv1a64:1f5f16e80dbb5c93",
+        "metadata": "fnv1a64:ff0b089558622884",
+        "record.chan": "fnv1a64:df5e8f24a8e017fe",
+        "record.cmb": "fnv1a64:e049ac69f9ee836a",
+        "record.dir": "fnv1a64:631ae2d430c712e9",
+        "record.elem": "fnv1a64:b61468c5a83782d3",
+        "record.row": "fnv1a64:4239fbac4c03e51d",
+        "rest": "fnv1a64:ba16f7da8ca7cf2d",
+        "signals": "fnv1a64:7999ac5211c48612",
+        "telem": "fnv1a64:4fc6ec77e47425b8",
+    },
     # kotekan kv/pol-tau-setter c4f5d421f (CPU build on fermata), released as kv/int28 861a8adf3 (+ chord 11ed171d6):
     # assembler REST family 2 (set_elem_pol_tau; get_elem_cal's pol_tau_s); nothing else moves.
     "fnv1a64:d89115bf1a1f572a": {

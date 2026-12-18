@@ -71,6 +71,7 @@ SECTIONS = (
     "metadata",
     "record.chan",
     "record.cmb",
+    "record.dir",
     "record.elem",
     "record.row",
     "rest",
