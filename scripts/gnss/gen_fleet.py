@@ -658,7 +658,12 @@ def aggregator_cmd(man, fleet, base_dir, negatable=()):
     base = agg.pop("base")
     base = base if os.path.isabs(base) else os.path.join(K, "config", base)
     out = os.path.join(base_dir, agg.pop("out"))
-    feeds = ["%s:%d" % (h, fleet.search_port_base(h)) for h in fleet.hosts]
+    # Under single-config every node sends to one port per band: the bare hosts, and the
+    # fleet's base port.
+    if fleet.single_config():
+        feeds = list(fleet.hosts)
+    else:
+        feeds = ["%s:%d" % (h, fleet.search_port_base(h)) for h in fleet.hosts]
     cmd = (
         [sys.executable, GEN, "--base", base, "--node", fleet.hosts[0]]
         + ["--aggregator-instance"]
@@ -666,6 +671,15 @@ def aggregator_cmd(man, fleet, base_dir, negatable=()):
         + flags_from(agg.pop("flags", None) or {}, negatable)
         # One aggregator config for any comb, as the nodes' (comb-worst-case).
         + (["--comb-worst-case"] if fleet.comb_worst_case() else [])
+        + (
+            [
+                "--single-config",
+                "--search-port-base",
+                str(gnss_fleet.SEARCH_PORT_BASE),
+            ]
+            if fleet.single_config()
+            else []
+        )
     )
     if agg:
         raise SystemExit("aggregator: unknown keys %s" % ", ".join(sorted(agg)))

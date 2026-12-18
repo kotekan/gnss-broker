@@ -60,9 +60,10 @@ def manifest(nodes, extra=None):
     # The tests place the W dumps per node (six(): cx51 alone); the repo's common may set them
     # for every node (12-18).
     man["common"].pop("pw-relay", None)
-    # The tests pin their own switches: comb-worst-case off unless a test turns it on (the repo's
-    # common has it on since 12-18).
+    # The tests pin their own switches: comb-worst-case and single-config off unless a test turns
+    # them on (the repo's common has them on since 12-18).
     man["common"]["comb-worst-case"] = False
+    man["common"]["single-config"] = False
     man.update(extra or {})
     return man
 
@@ -117,12 +118,19 @@ def test_slots_ports_and_roles():
         fl.gen_flags("cx42") == {} and "role" not in fl.gen_flags("cx19"),
         "role is not a generator flag",
     )
+    # The repo's manifest as it stands: under its single-config (12-18) every node sends to the
+    # base port; the slots, which the ports followed before, are kept either way.
     live = gf.Fleet(None, None)
+    want = (
+        [11040] * 6
+        if live.single_config()
+        else [11040, 11042, 11044, 11046, 11048, 11050]
+    )
     check(
         live.hosts[:6] == SIX
-        and [live.search_port_base(h) for h in SIX]
-        == [11040, 11042, 11044, 11046, 11048, 11050],
-        "the repo's first six nodes keep the ports they ran with before the list (%s)"
+        and [live.slots[h] for h in SIX] == list(range(6))
+        and [live.search_port_base(h) for h in SIX] == want,
+        "the repo's first six nodes keep their slots and ports (%s)"
         % [live.search_port_base(h) for h in live.hosts],
     )
 
@@ -1125,6 +1133,59 @@ def test_aggregator_cmd_comb_worst_case():
         cmd[-1] == "--comb-worst-case" and "--comb-worst-case" not in cmd_off,
         "the aggregator is generated for any comb under the flag only",
     )
+
+
+def test_single_config():
+    """common: single-config (with comb-worst-case): every node's search port is the fleet's
+    base, the aggregator is given the bare hosts with --single-config and that port; refused
+    without comb-worst-case and in a node's own entry."""
+    man = manifest({h: {} for h in SIX})
+    man["common"]["comb-worst-case"] = True
+    man["common"]["single-config"] = True
+    fl = gf.Fleet(man, site())
+    check(
+        fl.single_config()
+        and {fl.search_port_base(h) for h in SIX} == {gf.SEARCH_PORT_BASE},
+        "every node sends to the fleet's base port (%s)"
+        % sorted({fl.search_port_base(h) for h in SIX}),
+    )
+    cmd, _ = gen_fleet.aggregator_cmd(
+        {"aggregator": {"base": "/b.yaml", "out": "agg.yaml"}}, fl, "/tmp/x"
+    )
+    i = cmd.index("--aggregator-instance")
+    check(
+        cmd[i + 1 : i + 1 + len(SIX)] == SIX
+        and "--single-config" in cmd
+        and cmd[cmd.index("--search-port-base") + 1] == str(gf.SEARCH_PORT_BASE),
+        "the aggregator takes the bare hosts, --single-config and the base port (%s)"
+        % cmd[i + 1 :],
+    )
+    off = six()
+    cmd_off, _ = gen_fleet.aggregator_cmd(
+        {"aggregator": {"base": "/b.yaml", "out": "agg.yaml"}}, off, "/tmp/x"
+    )
+    check(
+        not off.single_config()
+        and "--single-config" not in cmd_off
+        and [off.search_port_base(h) for h in SIX[:2]] == [11040, 11042],
+        "without it the slots' ports, as before",
+    )
+    man2 = manifest({h: {} for h in SIX})
+    man2["common"]["single-config"] = True
+    try:
+        gf.Fleet(man2, site())
+        got = None
+    except gf.FleetError as e:
+        got = str(e)
+    check(got is not None and "comb-worst-case" in got, "refused without comb-worst-case (%s)" % got)
+    man3 = manifest({h: ({"single-config": True} if h == "cx19" else {}) for h in SIX})
+    man3["common"]["comb-worst-case"] = True
+    try:
+        gf.Fleet(man3, site())
+        got = None
+    except gf.FleetError as e:
+        got = str(e)
+    check(got is not None and "common:" in got, "refused in a node's entry (%s)" % got)
 
 
 def test_aggregator_cmd():

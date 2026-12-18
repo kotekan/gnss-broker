@@ -34,6 +34,11 @@ asks the stages which instances hold channels, gnss_broker/combs.py), and the co
 report (live_combs, gen_fleet.py's comb gate, COMBS_ENV for the generator runs) stand for the node
 table's in every channel derivation (chain_channels, dll_spacing).
 
+Under the manifest's `single-config` (common: only, with comb-worst-case) the node configs name
+no node, so one file serves all of them: every node's search-port-base is SEARCH_PORT_BASE (the
+aggregator takes one port per band and gives each connection a feed slot), and the aggregator
+is given the bare hosts.
+
     python3 config/gnss_fleet.py hosts            # the fleet's hosts, space-separated
     python3 config/gnss_fleet.py hosts --stock    # the stock reference hosts
     python3 config/gnss_fleet.py table            # slot, port, combs and chains per host
@@ -75,6 +80,9 @@ SITE_KEYS = (
 #: The manifest flag (common: or a node's entry) for one node config for any comb
 #: (config/gnss_comb_worst_case.py).
 COMB_WC = "comb-worst-case"
+#: The manifest flag (common: only, with COMB_WC) for node configs that name no node: one file
+#: for every node, one aggregator port per band (gen_chord_gnss_config.py --single-config).
+SINGLE_CONFIG = "single-config"
 #: The chains-yaml common key expand_chains sets under COMB_WC: the broker's --comb-discovery.
 COMB_DISCOVERY = "comb-discovery"
 #: Under COMB_WC, the combs the frames report, {host: [c0, c1]} as JSON, for a generator run as
@@ -340,12 +348,22 @@ class Fleet:
                     "in nodes: (%d + 2 x slot), so remove it"
                     % (self.manifest_path, host, SEARCH_PORT_BASE)
                 )
+            if SINGLE_CONFIG in spec:
+                raise FleetError(
+                    "%s: %s sets %s; it is fleet-wide (one aggregator port per band), so set "
+                    "it in common:" % (self.manifest_path, host, SINGLE_CONFIG)
+                )
             self.slots[host] = k
             self.roles[host] = role
             if role != "off":
                 self.hosts.append(host)
         if not self.hosts:
             raise FleetError("%s: every node is role off" % self.manifest_path)
+        if self.single_config() and (self.man.get("common") or {}).get(COMB_WC) is not True:
+            raise FleetError(
+                "%s: common sets %s without %s: a config built for one node's combs is that "
+                "node's" % (self.manifest_path, SINGLE_CONFIG, COMB_WC)
+            )
         self.stock = [h for h in self.site_hosts if h not in self.hosts]
         self.rest_port = int(self.site["runtime"]["rest_port"])
         # Under COMB_WC: {host: [c0, c1]} the frames report (set_live_combs), which stand for the
@@ -366,6 +384,11 @@ class Fleet:
         nodes = self.man.get("nodes") or {}
         want = [host] if host else list(nodes)
         return any(((nodes.get(h) or {}).get(COMB_WC) is True) for h in want)
+
+    def single_config(self):
+        """True when the manifest's common: asks for node configs that name no node
+        (SINGLE_CONFIG)."""
+        return (self.man.get("common") or {}).get(SINGLE_CONFIG) is True
 
     def set_live_combs(self, combs):
         """Take {host: [c0, c1]} (the frames', live_combs()) for the hosts' combs. Only under
@@ -390,6 +413,10 @@ class Fleet:
 
     # ---- per host --------------------------------------------------------------------------
     def search_port_base(self, host):
+        """The port the host's GPU 0 search tap sends to (GPU 1 on the next): SEARCH_PORT_BASE
+        + 2 x its slot, or under SINGLE_CONFIG SEARCH_PORT_BASE for every host and GPU."""
+        if self.single_config():
+            return SEARCH_PORT_BASE
         return SEARCH_PORT_BASE + 2 * self.slots[host]
 
     def gen_flags(self, host):

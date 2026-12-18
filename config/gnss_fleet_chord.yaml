@@ -113,6 +113,11 @@ common:
     # (not in the current binary: its check-config fails on such a config). ~30 s per node to
     # generate (17 renders).
     comb-worst-case: true    # KV 12-18: one config for every node; the stages find their comb at start
+    # Node configs that name no node (gen_chord_gnss_config.py --single-config): kotekan takes the
+    # telemetry inst, the lane plan's node and the raw-file prefixes from the short hostname, and
+    # every node's search taps send to one aggregator port per band, where one bufferRecv gives
+    # each connection a feed slot. Needs comb-worst-case and kotekan's kv/gnss-single-config.
+    single-config: true    # KV 12-18: one node config for all 8
     # BeiDou-3S M2-S (C58) on its own codes (beidou3sCode.hpp, measured from the sky 11-28): the root
     # key bds3s_prns, which every stage that builds a replica bank reads. C58 is in the prns of
     # bds_b2a (search-seeded), bds_b2b and bds_b3i (seeded from bds_b2a's track).
@@ -1267,12 +1272,13 @@ nodes:
     # (config/chord_gnss_node.yaml nodes:, which holds every host's combs).
     #
     # ORDER IS IDENTITY: a node's position is its slot, and the aggregator listens for slot k's
-    # GPU g on 11040 + 2k + g. Append a new node at the end. A node that leaves is not deleted
-    # but set `role: off` (e.g. `cx42: {role: off}`), so it keeps its slot and no other node's
-    # port moves; to bring it back, drop the role. Then: gen_fleet.py (writes the node configs
-    # and the aggregator's), restart the aggregator and the nodes, and the broker >= 10 min
-    # after the aggregator (#211). A host must already be in config/chord_gnss_node.yaml with
-    # its combs read from its taps.
+    # GPU g on 11040 + 2k + g (under common: single-config every node sends to 11040 and the
+    # aggregator gives each connection a feed slot). Append a new node at the end. A node that
+    # leaves is not deleted but set `role: off` (e.g. `cx42: {role: off}`), so it keeps its slot
+    # and no other node's port moves; to bring it back, drop the role. Then: gen_fleet.py (writes
+    # the node configs and the aggregator's), restart the aggregator and the nodes, and the
+    # broker >= 10 min after the aggregator (#211). A host must already be in
+    # config/chord_gnss_node.yaml with its combs read from its taps.
     #
     # No control node since 12-15 (KV, winter break). Since 12-18 (KV) every ordinary node runs the
     # same settings, all in common:; a node's own entry is for a non-standard setup only (a

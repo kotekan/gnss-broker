@@ -4585,7 +4585,8 @@ _FLEET_NODE_CONFIGS = {}
 
 def _fleet_node_config(node, extra=()):
     """`node`'s config as the repo's manifest generates it (gen_fleet --print-cmd, less its
-    --comb-worst-case: a caller that wants it passes it in `extra`), in process
+    --comb-worst-case and --single-config: a caller that wants them passes them in `extra`),
+    in process
     with the probes stubbed and this module's pinned combs: (parsed config, stderr, text).
     Memoized (a flag-on render is 17 renders): callers must not change what it returns."""
     key = (node, tuple(extra))
@@ -4603,9 +4604,9 @@ def _fleet_node_config_uncached(node, extra):
     argv = shlex.split(p.stdout.strip().splitlines()[0])[2:]
     i = argv.index("--out")
     del argv[i : i + 2]
-    # The callers pin the switch: the repo's manifest has comb-worst-case on since 12-18, and a
-    # caller that wants it passes --comb-worst-case in `extra`.
-    argv = [x for x in argv if x != "--comb-worst-case"]
+    # The callers pin the switches: the repo's manifest has comb-worst-case and single-config on
+    # since 12-18, and a caller that wants them passes them in `extra`.
+    argv = [x for x in argv if x not in ("--comb-worst-case", "--single-config")]
     real = {n: getattr(g, n) for n in _LIVE_NAMES}
     for n in _LIVE_NAMES:
         setattr(g, n, lambda *a, **k: None)
@@ -4902,6 +4903,134 @@ def test_aggregator_comb_worst_case():
         and "channel_ids_max" not in off["gps_search"],
         "without the flag no discovery keys",
     )
+
+
+def _body(t):
+    return "".join(ln for ln in t.splitlines(True) if not ln.startswith("#"))
+
+
+def test_single_config():
+    """--single-config (with --comb-worst-case): two nodes on different combs give the same
+    config body, which names neither; it is the comb-worst-case config with the telemetry inst
+    as inst_gpu, no lane_plan_node, the raw-file writers prefixing the short hostname (the same
+    names on disk) and every search send on its band's one port. Refused without
+    --comb-worst-case."""
+    rc, _, err = run_gen("--base", BASE, "--node", "cx19", "--single-config")
+    check(
+        rc != 0 and "requires --comb-worst-case" in err,
+        "refused without --comb-worst-case (%s)" % err.strip().splitlines()[-1:],
+    )
+    on = {
+        n: _fleet_node_config(n, ["--comb-worst-case", "--single-config"])
+        for n in ("cx27", "cx19")
+    }
+    t27, t19 = _body(on["cx27"][2]), _body(on["cx19"][2])
+    check(t27 == t19, "cx27 and cx19 (combs [0, 8] and [1, 9]) give the same body")
+    check(
+        not re.search(r"\bcx(19|27)\b", t27),
+        "the body names no node",
+    )
+    cfg = on["cx27"][0]
+    wc = copy.deepcopy(_fleet_node_config("cx27", ["--comb-worst-case"])[0])
+    sends = {
+        k: v["server_port"]
+        for k, v in cfg.items()
+        if isinstance(v, dict)
+        and v.get("kotekan_stage") == "bufferSend"
+        and re.match(r"gnss\d_srch", k)
+    }
+    want = {
+        k: 11040 + next(
+            (o for s_, o in g.SEARCH_BAND_PORT_OFFSET.items() if g.signal_tag(s_) in k), 0
+        )
+        for k in sends
+    }
+    check(
+        sends and sends == want,
+        "every search send on its band's port, whatever the GPU (%s)" % sorted(sends.items()),
+    )
+    for k in sends:
+        wc[k]["server_port"] = cfg[k]["server_port"]
+    g.single_config_out(wc, "cx27")
+    check(
+        wc == cfg,
+        "the comb-worst-case config with the node's name taken out, nothing else changed",
+    )
+    packs = [
+        v for v in cfg.values() if isinstance(v, dict) and v.get("kotekan_stage") == "GnssTelemPack"
+    ]
+    writers = [
+        v for v in cfg.values() if isinstance(v, dict) and v.get("kotekan_stage") == "rawFileWrite"
+    ]
+    check(
+        packs
+        and all("inst" not in v and v["inst_gpu"] in (0, 1) for v in packs)
+        and writers
+        and all(
+            v["prefix_hostname"] and v["short_hostname"] and v["file_name"].startswith("gnss")
+            for v in writers
+        )
+        and "lane_plan_node" not in t27,
+        "%d telemetry packs on inst_gpu, %d raw-file writers on the short hostname"
+        % (len(packs), len(writers)),
+    )
+    try:
+        g.single_config_out({"x": {"kotekan_stage": "Foo", "host": "cx27"}}, "cx27")
+        got = None
+    except SystemExit as e:
+        got = str(e)
+    check(got is not None and "x/host" in got, "a leaf naming the node is refused (%s)" % got)
+
+
+def test_aggregator_single_config():
+    """--single-config on the aggregator: one bufferRecv per band on its port (the primary's
+    on --search-port-base, a band's at its offset), whose bufs are the feeds' in_bufs in feed
+    order; the feeds' dequantize and the merge as without it. A NODE:BASE is refused."""
+    agg = [
+        "--aggregator-band-search", "BDS_B3I:58", "--aggregator-cores", "0,1,2,3,4,5",
+        "--comb-worst-case",
+    ]
+    rc, out, err = run_gen(
+        "--base", BASE, "--node", "cx19", "--aggregator-instance", "cx19", "cx27", *agg,
+        "--single-config",
+    )
+    check(rc == 0, "aggregator renders (%s)" % err[-300:] if rc else "aggregator renders")
+    cfg = yaml.safe_load(out)
+    recvs = sorted(
+        k for k, v in cfg.items() if isinstance(v, dict) and v.get("kotekan_stage") == "bufferRecv"
+    )
+    check(recvs == ["agg_bds_b3i_recv", "aggrecv"], "one bufferRecv per band (%s)" % recvs)
+    r, rb = cfg["aggrecv"], cfg["agg_bds_b3i_recv"]
+    check(
+        r["bufs"] == ["agg%d_in_buf" % i for i in range(4)]
+        and r["listen_port"] == 11040
+        and r["num_threads"] == 2
+        and r["drop_frames"] is True
+        and r["use_config_tracker"] is False
+        and r["cpu_affinity"] == [0]
+        and "buf" not in r,
+        "the primary's: four slots on 11040 (%s)" % r,
+    )
+    check(
+        rb["bufs"] == ["agg_bds_b3i_%d_in_buf" % i for i in range(4)]
+        and rb["listen_port"] == 11140,
+        "the band's: four slots on 11140 (%s, %s)" % (rb["bufs"], rb["listen_port"]),
+    )
+    rc0, out0, _ = run_gen(
+        "--base", BASE, "--node", "cx19", "--aggregator-instance", "cx19:11040",
+        "cx27:11042", *agg,
+    )
+    off = yaml.safe_load(out0)
+    for k in [k for k in off if re.match(r"^agg(_bds_b3i_)?\d+_recv$", k)]:
+        del off[k]
+    for k in ("aggrecv", "agg_bds_b3i_recv"):
+        cfg.pop(k)
+    check(rc0 == 0 and off == cfg, "the rest as without the flag")
+    rc2, _, err2 = run_gen(
+        "--base", BASE, "--node", "cx19", "--aggregator-instance", "cx19:11040", *agg,
+        "--single-config",
+    )
+    check(rc2 != 0 and "bare NODEs" in err2, "a NODE:BASE is refused")
 
 
 def main():

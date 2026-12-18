@@ -238,7 +238,7 @@ CUBE_PORT = 11070
 # The aggregator's band searches (--search-band on the nodes, --aggregator-band-search on the
 # aggregator): a node GPU's tap for SIGNAL sends to its search port plus SIGNAL's offset here, so
 # the two sides agree on the port by name, clear of the L5 feeds (11040 + 2 x slot), TELEM_PORT
-# and CUBE_PORT.
+# and CUBE_PORT. Under --single-config one port per band (search_send_port).
 SEARCH_BAND_PORT_OFFSET = {"BDS_B3I": 100, "GLO_L1OF": 200, "GW_1202": 300}
 # The --search-band signals from low Earth orbit: SIGNAL -> its largest sky Doppler, Hz, which
 # widens the tap's covering channels (search_band_fids) and the search's covering bins
@@ -421,6 +421,75 @@ def comb_worst_case_out(cfg, args):
         cfg, renders, combs, len(renders) - 1, DUAL_SYNTH_LANES, LANE_STEP
     )
     return comp.compose(), comp
+
+
+def single_config_out(out, node):
+    """--single-config: take the node's name out of its config `out` (in place), so one file
+    serves every node. kotekan reads each from the host instead (kv/gnss-single-config):
+
+      * GnssTelemPack's inst "<node>.<gpu>" -> inst_gpu <gpu> (the stage makes
+        "<short hostname>.<gpu>");
+      * GnssN2Project's lane_plan_node is dropped (the short hostname is its default);
+      * a rawFileWrite named "<node>_<rest>" -> file_name <rest> with prefix_hostname and
+        short_hostname, which writes the same "<node>_<rest>_NNNNNNN.<ext>".
+
+    Then refuses a config that still names the node anywhere outside the live bad-input block
+    (a per-node leaf this does not know would otherwise ship to every node). Returns `out`."""
+    pre = node + "_"
+
+    def walk(v, path):
+        if isinstance(v, dict):
+            stage = v.get("kotekan_stage")
+            if stage == "GnssTelemPack" and "inst" in v:
+                n, _, g = str(v["inst"]).rpartition(".")
+                if n != node or not g.isdigit():
+                    raise SystemExit(
+                        f"--single-config: {'/'.join(path)} inst {v['inst']!r} is not "
+                        f"{node}.<gpu>"
+                    )
+                del v["inst"]
+                v["inst_gpu"] = int(g)
+            if v.get("lane_plan_node") is not None:
+                if v["lane_plan_node"] != node:
+                    raise SystemExit(
+                        f"--single-config: {'/'.join(path)} lane_plan_node "
+                        f"{v['lane_plan_node']!r} is not {node}"
+                    )
+                del v["lane_plan_node"]
+            if stage == "rawFileWrite" and str(v.get("file_name", "")).startswith(pre):
+                v["file_name"] = v["file_name"][len(pre) :]
+                v["prefix_hostname"] = True
+                v["short_hostname"] = True
+            for k, x in v.items():
+                walk(x, path + [str(k)])
+        elif isinstance(v, list):
+            for i, x in enumerate(v):
+                walk(x, path + [str(i)])
+
+    walk(out, [])
+    hits = []
+
+    def find(v, path):
+        if path[-1:] == ["bad_inputs"]:
+            return
+        if isinstance(v, dict):
+            for k, x in v.items():
+                if re.search(r"\b%s\b" % re.escape(node), str(k)):
+                    hits.append("/".join(path + [str(k)]))
+                find(x, path + [str(k)])
+        elif isinstance(v, list):
+            for i, x in enumerate(v):
+                find(x, path + [str(i)])
+        elif isinstance(v, str) and re.search(r"\b%s\b" % re.escape(node), v):
+            hits.append("/".join(path) + " = " + v)
+
+    find(out, [])
+    if hits:
+        raise SystemExit(
+            f"--single-config: the config still names {node} at %d place(s): %s"
+            % (len(hits), "; ".join(hits[:8]))
+        )
+    return out
 
 
 def check_science_band(cfg, base):
@@ -855,7 +924,7 @@ def build_search_leg(cfg, node, gpu, chan_idx, args, freq_ids=None):
             "kotekan_stage": "bufferSend",
             "buf": f"{pre}srch_buf",
             "server_ip": args.search_host,
-            "server_port": args.search_port_base + gpu,
+            "server_port": search_send_port(args, gpu),
             # The search must never back-pressure the ingest: acquisition is a bootstrap
             # convenience, the science chain is not.
             "drop_frames": True,
@@ -879,6 +948,15 @@ def build_search_leg(cfg, node, gpu, chan_idx, args, freq_ids=None):
         },
     }
     return blocks, record_floats, n_elem
+
+
+def search_send_port(args, gpu, signal=None):
+    """The aggregator port a GPU's search tap sends to: --search-port-base (+
+    SEARCH_BAND_PORT_OFFSET[signal] for a --search-band tap) + gpu, or under --single-config
+    the band's one port, whatever the GPU (the aggregator's bufferRecv gives each connection a
+    slot)."""
+    port = args.search_port_base + (SEARCH_BAND_PORT_OFFSET[signal] if signal else 0)
+    return port if getattr(args, "single_config", False) else port + gpu
 
 
 def search_band_fids(cfg, node, name):
@@ -937,9 +1015,7 @@ def build_search_band_leg(cfg, gpu, chan_idx, args, signal):
             "kotekan_stage": "bufferSend",
             "buf": f"{pre}buf",
             "server_ip": args.search_host,
-            "server_port": args.search_port_base
-            + SEARCH_BAND_PORT_OFFSET[signal]
-            + gpu,
+            "server_port": search_send_port(args, gpu, signal),
             "drop_frames": True,
             **send_pacing(cfg, spds, spds * n_chan),
             "reconnect_time": 5,
@@ -3952,9 +4028,15 @@ def search_stage(
     }
 
 
-def aggregator_node(ent, default_base):
-    """An --aggregator-instance entry, NODE or NODE:BASE -> (node, base)."""
+def aggregator_node(ent, default_base, single_config=False):
+    """An --aggregator-instance entry, NODE or NODE:BASE -> (node, base). Under --single-config
+    every node sends to the band's one port, so a NODE:BASE is refused."""
     node, sep, base = str(ent).partition(":")
+    if sep and single_config:
+        raise SystemExit(
+            f"--aggregator-instance {ent}: under --single-config every node sends to one port "
+            "per band (--search-port-base), so give bare NODEs"
+        )
     if not sep:
         return node, default_base
     try:
@@ -3982,11 +4064,16 @@ def _pool_cores(args, attr, flag, cores):
     return pool
 
 
-def _aggregator_feeds(out, feeds, cores, prefix, conjugate=True):
+def _aggregator_feeds(out, feeds, cores, prefix, conjugate=True, slot_port=None):
     """One bufferRecv and dequantize per feed of `feeds` (node, gpu, freq_ids, port), named
     <prefix><i>_, into `out`. Returns the merge's inputs: the feeds' freq_ids concatenated in
     feed order, their float buffers and their channel counts. `conjugate` False is for feeds
-    read as second-Nyquist-zone channels (SEARCH_BAND_ZONE2)."""
+    read as second-Nyquist-zone channels (SEARCH_BAND_ZONE2).
+
+    With `slot_port` (--single-config) the feeds share one bufferRecv, <prefix>recv on that
+    port, whose `bufs` are the feeds' in_bufs in feed order: each connection takes the lowest
+    free slot, so which node GPU lands in which feed is the order they connect in, and every
+    feed must be alike (the same channels and size)."""
     union_ids = []
     in_buf_names = []
     in_channels = []
@@ -4017,16 +4104,6 @@ def _aggregator_feeds(out, feeds, cores, prefix, conjugate=True):
                     "num_frames": BUFFER_DEPTH * 2,
                     "frame_size": f"samples_per_data_set * {n_chan} * 8",  # cfloat32
                 },
-                f"{pre}recv": {
-                    "kotekan_stage": "bufferRecv",
-                    "buf": f"{pre}in_buf",
-                    "listen_port": listen_port,
-                    "num_threads": 1,
-                    "drop_frames": True,
-                    # Must match the sender: see srch_send in build_search_leg.
-                    "use_config_tracker": False,
-                    "cpu_affinity": [cores[i % len(cores)]],
-                },
                 f"{pre}deq": {
                     "kotekan_stage": "GnssChordDequantize",
                     "in_buf": f"{pre}in_buf",
@@ -4045,12 +4122,40 @@ def _aggregator_feeds(out, feeds, cores, prefix, conjugate=True):
                 },
             }
         )
+        if slot_port is None:
+            out[f"{pre}recv"] = {
+                "kotekan_stage": "bufferRecv",
+                "buf": f"{pre}in_buf",
+                "listen_port": listen_port,
+                "num_threads": 1,
+                "drop_frames": True,
+                # Must match the sender: see srch_send in build_search_leg.
+                "use_config_tracker": False,
+                "cpu_affinity": [cores[i % len(cores)]],
+            }
         if wc:
             # The run-time discovery's knobs, as the node configs carry them
             # (gnss_comb_worst_case.py): the channels over the band and the most on one comb.
             out[f"{pre}deq"]["band_freq_ids"] = list(fids)
             out[f"{pre}deq"]["max_chan"] = n_chan
 
+    if slot_port is not None and feeds:
+        alike = {(tuple(f[2]), f[4] if len(f) > 4 else len(f[2])) for f in feeds}
+        if len(alike) != 1:
+            raise SystemExit(
+                f"--single-config: the {prefix} feeds differ (%d kinds of channel list and "
+                "size), and a feed's slot is whichever connects first" % len(alike)
+            )
+        out[f"{prefix}recv"] = {
+            "kotekan_stage": "bufferRecv",
+            "bufs": [f"{prefix}{i}_in_buf" for i in range(len(feeds))],
+            "listen_port": slot_port,
+            "num_threads": 2,
+            "drop_frames": True,
+            # Must match the sender: see srch_send in build_search_leg.
+            "use_config_tracker": False,
+            "cpu_affinity": [cores[0]],
+        }
     return union_ids, in_buf_names, in_channels
 
 
@@ -4132,9 +4237,11 @@ def build_aggregator_instance(cfg, nodes, args, port, spds=8192):
     # One feed per (node, gpu), node-major, each with its listen port. The merge concatenates
     # columns in feed order, so union_ids is built in that order; the search takes it as
     # channel_ids and never assumes sortedness.
+    # --single-config: every feed of the band on one port, the nodes' (search_send_port).
+    single = getattr(args, "single_config", False)
     feeds = []
     for k, ent in enumerate(nodes):
-        node, base = aggregator_node(ent, args.search_port_base + 2 * k)
+        node, base = aggregator_node(ent, args.search_port_base + 2 * k, single)
         if getattr(args, "comb_worst_case", False):
             # One aggregator config for any comb: both GPUs of every node feed, each sized for
             # the comb with the most covering channels; the merge and the search learn the
@@ -4169,7 +4276,12 @@ def build_aggregator_instance(cfg, nodes, args, port, spds=8192):
         for gpu in sorted(pg):
             feeds.append((node, gpu, pg[gpu], base + gpu))
 
-    union_ids, in_buf_names, in_channels = _aggregator_feeds(out, feeds, cores, "agg")
+    slot_port = args.search_port_base if single else None
+    if single:
+        feeds = [f[:3] + (slot_port,) + tuple(f[4:]) for f in feeds]
+    union_ids, in_buf_names, in_channels = _aggregator_feeds(
+        out, feeds, cores, "agg", slot_port=slot_port
+    )
     n_union = sum(in_channels)
     out.update(
         {
@@ -4309,9 +4421,10 @@ def _aggregator_band_search(cfg, nodes, args, out, cores, spec, nth, pool=None):
         )
     s = signal_table()[name]
     tag = broker_chain_name(name)
+    single = getattr(args, "single_config", False)
     feeds = []
     for k, ent in enumerate(nodes):
-        node, base = aggregator_node(ent, args.search_port_base + 2 * k)
+        node, base = aggregator_node(ent, args.search_port_base + 2 * k, single)
         if getattr(args, "comb_worst_case", False):
             feeds += _wc_feeds(
                 cfg,
@@ -4329,8 +4442,11 @@ def _aggregator_band_search(cfg, nodes, args, out, cores, spec, nth, pool=None):
             )
     if not feeds:
         raise SystemExit(f"--aggregator-band-search {name}: no node holds its channels")
+    slot_port = args.search_port_base + SEARCH_BAND_PORT_OFFSET[name] if single else None
+    if single:
+        feeds = [f[:3] + (slot_port,) + tuple(f[4:]) for f in feeds]
     ids, bufs, chans = _aggregator_feeds(
-        out, feeds, cores, "agg_%s_" % tag, conjugate=not zone2
+        out, feeds, cores, "agg_%s_" % tag, conjugate=not zone2, slot_port=slot_port
     )
     if zone2:
         ids = [cfg["fengine"]["fft_length"] - fid for fid in ids]
@@ -5754,6 +5870,17 @@ def main():
         "Which channels a GPU holds is left to the stages to find at run time.",
     )
     ap.add_argument(
+        "--single-config",
+        action="store_true",
+        help="with --comb-worst-case, a node config that names no node, so one file serves "
+        "every node: the telemetry inst is <short host>.<gpu> (inst_gpu), the lane plan's "
+        "node is the short hostname, the raw-file writers prefix the short hostname (the "
+        "names on disk are unchanged), and the search sends go to one port per band, "
+        "--search-port-base (+ SEARCH_BAND_PORT_OFFSET), whatever the node and GPU. With "
+        "--aggregator-instance, one bufferRecv per band on that port, giving each connection "
+        "the lowest free of the band's feed slots.",
+    )
+    ap.add_argument(
         "--half-rec-buf",
         action="store_true",
         help="with --record-host, --combine-host and --telem-pack-host: one record buffer per "
@@ -6517,6 +6644,13 @@ def main():
             e for e in args.extra_signal if e.partition(":")[0] != "GPS_L2PW"
         ]
         print("  gps_l2pw: not built (no --pw-relay)", file=sys.stderr)
+    # A --comb-worst-case render (_render_combs) runs without --comb-worst-case and keeps
+    # --single-config, so its search ports are already the band's.
+    if args.single_config and not (args.comb_worst_case or _COMB_OVERRIDE is not None):
+        raise SystemExit(
+            "--single-config requires --comb-worst-case: a config built for one node's combs "
+            "is that node's"
+        )
     if args.psi_synth and not args.epl_from_prompt:
         raise SystemExit(
             "--psi-synth requires --epl-from-prompt: the fused synthesis packs two lanes per "
@@ -6712,7 +6846,13 @@ def main():
             f"# nodes {' '.join(args.aggregator_instance)}  signal {sig['primary']}  "
             f"rest port {port}\n"
             f"# union comb: {len(union_ids)} channels {min(union_ids)}..{max(union_ids)}\n"
-            "# The off-node acquisition search: one search of the signal above, plus one\n"
+            + (
+                f"# single-config: one bufferRecv per band, from port {args.search_port_base}"
+                " (+ the band's offset); a feed's slot is the order its sender connects in\n"
+                if args.single_config
+                else ""
+            )
+            + "# The off-node acquisition search: one search of the signal above, plus one\n"
             "# per --aggregator-extra-search, over the union of these nodes' combs, aligned\n"
             "# on the F-engine's global sample counter. A NODE:BASE above has its GPU g feed\n"
             "# on BASE + g, the port that node's config sends to.\n"
@@ -7680,6 +7820,13 @@ def main():
                 % (len(_wc.kept), ", ".join(sorted(_wc.kept)[:8])),
                 file=sys.stderr,
             )
+    if args.single_config and _COMB_OVERRIDE is None:
+        single_config_out(out, args.node)
+        hdr.insert(
+            4,
+            "# single-config: names no node; the same file serves every node (kotekan "
+            "takes the short hostname)",
+        )
     bind_gnss_buffers_numa(out)
     text = (
         "\n".join(hdr)
