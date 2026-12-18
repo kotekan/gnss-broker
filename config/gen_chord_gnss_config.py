@@ -1035,6 +1035,11 @@ def live_element_ranges(arr):
     return r
 
 
+def live_elements(arr):
+    """The live elements' frame inputs, in the assembler's element order."""
+    return [e for lo, hi in live_element_ranges(arr) for e in range(lo, hi + 1)]
+
+
 def live_element_count(arr):
     return sum(hi - lo + 1 for lo, hi in live_element_ranges(arr))
 
@@ -1990,7 +1995,7 @@ def elem_shared_ref_keys(args, band, steer, n_elem, bad=()):
     snapshot) for the shared model's phase pin; nothing unless --elem-shared-ref-mode is live
     and --elem-sum-shared is on, so a fleet without it is byte-identical. The snapshot is of the
     steered instrument, so it is refused unless it was taken against the epoch these positions
-    came from. The flagged inputs' entries go in as 0: the pin's offset is scale-free
+    came from. The entries of the elements in `bad` go in as 0: the pin's offset is scale-free
     (gnssSharedPin.hpp), so a zero entry weighs nothing."""
     mode = getattr(args, "elem_shared_ref_mode", "off") or "off"
     if mode == "off" or not getattr(args, "elem_sum_shared", False):
@@ -2443,14 +2448,16 @@ def build_n2dual_branch(cfg, node, gpu, chan_idx, freq_ids, args, spds, chain=No
             "elem_sum_tau_s": ELEM_SUM_TAU_S,
             # Channels weighted by 1/rms of their own measured power, not by the F-engine
             # digital gain, with the power averaged over the frame inputs this stage sums (the
-            # live elements, the set live_element_tiles gathers).
+            # live elements, the set live_element_tiles gathers) less the hardware mask.
+            # bffs's flagged inputs leave this list and the fleet reference at run time: the
+            # stage follows the node's bad-input block.
             "chan_noise_norm": True,
             "chan_noise_norm_elems": [
-                e
-                for lo, hi in live_element_ranges(arr)
-                for e in range(lo, hi + 1)
-                if e not in bad_input_set(cfg, args)
+                e for e in live_elements(arr) if e not in manual_bad_input_set(args)
             ],
+            "elem_inputs": live_elements(arr),
+            "manual_bad_inputs": sorted(manual_bad_input_set(args)),
+            "updatable_config": {"bad_inputs": "/updatable_config/bad_inputs"},
             **elem_shared_keys(args),
             **elem_shared_ref_keys(
                 args,
@@ -2458,7 +2465,11 @@ def build_n2dual_branch(cfg, node, gpu, chan_idx, freq_ids, args, spds, chain=No
                 row.shared_ref_band,
                 steer,
                 n_live,
-                bad_input_set(cfg, args),
+                {
+                    e
+                    for e, i in enumerate(live_elements(arr))
+                    if i in manual_bad_input_set(args)
+                },
             ),
             **lane_chain_keys(elem_proj_keys(args), args, V["chain"]),
             **lane_chain_keys(elem_dir_response_keys(args, row.key), args, V["chain"]),
@@ -4523,23 +4534,30 @@ def bad_input_set(cfg, args):
     (config/gnss_bad_inputs.json, read once per run). Both index the flat [pol][dish] input
     axis, the same axis as the GNSS element axis (cube_order), so no translation. The element
     sum needs no list (ElemCal gates a dead input on its own coherence), but the stations the
-    projection nulls on, the inputs the channel noise is averaged over and the fleet
-    reference's entries are static lists, and a flagged input there sits at full weight."""
+    projection nulls on are a static list, and a flagged input there sits at full weight. The
+    record assemblers' channel-noise inputs and fleet reference follow the node's block at run
+    time and take only manual_bad_input_set from here."""
     bi = bad_input_block(cfg, args)
     bad = set(int(i) for i in bi[0]["bad_inputs"]) if bi else set()
     n = live_element_count(cfg["array"])
     if len(bad) > BAD_INPUTS_OUTAGE_FRACTION * n:
-        # Applied, it would empty the stations, the channel-noise inputs and the shared ref
-        # for as long as the config is run, long after the data came back.
+        # Applied, it would empty the stations for as long as the config is run, long after
+        # the data came back.
         raise SystemExit(
             f"the bad-input list ({bi[0].get('update_id')}, from {bi[1]}) flags {len(bad)} of "
             f"{n} inputs: an outage (no data), not bad feeds. The GNSS branch's element lists "
             "would be left empty, so nothing is generated. Regenerate when the data is back "
             "and bffs has unflagged the feeds, or pass --bad-inputs-from with a good block."
         )
+    return bad | manual_bad_input_set(args)
+
+
+def manual_bad_input_set(args):
+    """The inputs out for hardware reasons (config/gnss_bad_inputs.json), read once per run. The
+    record assemblers take only these from generation; they follow bffs's list at run time."""
     if not hasattr(args, "_manual_bad_inputs"):
         args._manual_bad_inputs = gnss_arraymap.manual_bad_inputs()
-    return bad | args._manual_bad_inputs
+    return args._manual_bad_inputs
 
 
 def project_stations(spec, bad=()):
@@ -6685,7 +6703,7 @@ def main():
         out.setdefault("updatable_config", {})["bad_inputs"] = _blk
         print(
             "  bad inputs %d flagged, %s from %s; with config/gnss_bad_inputs.json, out of "
-            "the GNSS stations, channel-noise inputs and shared ref: %s"
+            "the GNSS stations: %s"
             % (
                 len(_blk["bad_inputs"]),
                 _blk["update_id"],

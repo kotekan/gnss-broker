@@ -8,8 +8,7 @@ arbitrary while its shape is the fleet's. The consensus must form from such a ba
 and still leave out a model whose shape it does not describe. On a band that is already pinned the
 reference keeps the pinned instances' phase, and an instance off that phase is listed, not dropped.
 
-A posted reference carries the zeros the instance's generated config holds, so a re-post does
-not put an input the generator took out back at full weight.
+A reference is posted whole: the instance holds its own bad inputs' entries at 0.
 
 A band that has assemblers and no entry in the reference (a new chain) is one whose instances
 each hold their own pin. The watch takes its first reference from the fleet consensus once the
@@ -276,8 +275,8 @@ class FakeNode:
         return _R(json.dumps({"mode": "live", "staged": {}}).encode())
 
 
-class TestPostZeros(unittest.TestCase):
-    """Every POST zeroes the entries the instance's generated config holds at 0."""
+class TestPostWhole(unittest.TestCase):
+    """Every POST carries the reference whole, whatever the generated config holds at 0."""
 
     REF = [[0.1, 0.2], [0.3, 0.4], [0.5, 0.6], [0.7, 0.8]]
 
@@ -305,10 +304,6 @@ class TestPostZeros(unittest.TestCase):
         esr.GEN, esr.urllib.request.urlopen = self.real
         shutil.rmtree(self.d)
 
-    def test_config_zeros(self):
-        self.assertEqual(esr.config_zeros("cx51", "gnss0_n2assemble"), {1, 3})
-        self.assertEqual(esr.config_zeros("cx51", "gnss1_e5a_n2assemble"), set())
-
     def test_rows_of_a_record_host(self):
         """The same from the rows of gnss<g>_records, rewritten in place of the stages."""
         path = esr.GEN % "cx51"
@@ -331,8 +326,7 @@ class TestPostZeros(unittest.TestCase):
             esr.endpoints(),
             [("cx51", "gnss0_n2assemble"), ("cx51", "gnss1_e5a_n2assemble")],
         )
-        self.assertEqual(esr.config_zeros("cx51", "gnss0_n2assemble"), {1, 3})
-        self.assertEqual(esr.config_zeros("cx51", "gnss1_e5a_n2assemble"), set())
+        self.assertEqual(len(esr.assemblers("cx51")["gnss0_n2assemble"]), 8)
 
     def test_a_record_host_is_asked_by_chain(self):
         """A row of gnss<g>_records named by its chain is asked at its host, by chain; the body
@@ -360,24 +354,20 @@ class TestPostZeros(unittest.TestCase):
             url, "http://node-a:12048/gnss0_records/set_elem_sum_shared_ref"
         )
         self.assertEqual(body["chain"], "gps_l5")
-        self.assertEqual(body["body"]["ref"], [[0.0, 0.0]] * 4)
+        self.assertEqual(body["body"]["ref"], self.REF)
 
-    def test_post_applies_the_configs_zeros(self):
+    def test_post_sends_the_whole_reference(self):
         with contextlib.redirect_stdout(io.StringIO()):
             esr.post(argparse.Namespace(file=self.snap, mode="live"))
         got = {url.split("/")[3]: body for url, body in self.node.posts}
-        self.assertEqual(
-            got["gnss0_n2assemble"]["ref"],
-            [[0.1, 0.2], [0.0, 0.0], [0.5, 0.6], [0.0, 0.0]],
-        )
+        self.assertEqual(got["gnss0_n2assemble"]["ref"], self.REF)
         self.assertEqual(got["gnss0_n2assemble"]["mode"], "live")
-        # a config without a reference has no zeros to apply
         self.assertEqual(got["gnss1_e5a_n2assemble"]["ref"], self.REF)
 
-    def test_watch_posts_apply_them_too(self):
+    def test_watch_posts_send_it_whole_too(self):
         ok, _ = esr.post_note("cx51", "gnss0_n2assemble", self.REF, "live", "test")
         self.assertTrue(ok)
-        self.assertEqual(self.node.posts[0][1]["ref"][1], [0.0, 0.0])
+        self.assertEqual(self.node.posts[0][1]["ref"], self.REF)
 
 
 class TestWatchFirstTake(unittest.TestCase):

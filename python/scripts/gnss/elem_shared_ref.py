@@ -12,8 +12,8 @@
                       for, each entry with the F-engine start it was made under (--frame0; ""
                       leaves that out). The generator copies each band's entry into that band's
                       assemblers (--elem-shared-ref).
-  post FILE           POST every band's reference to its instances (--mode), zeroed where
-                      each instance's generated config holds it at 0 (as every POST here is).
+  post FILE           POST every band's reference, whole, to its instances (--mode); each
+                      instance zeroes its own bad inputs' entries (as for every POST here).
                       --mode shape also makes the instances combine with the reference's shape
                       instead of their own models (FILE with one band switches only that band).
   relabel IN OUT --epoch KEY [--swap I:J,...]
@@ -398,21 +398,11 @@ def load_ref(path):
     return snap
 
 
-def config_zeros(node, stage):
-    """The elements one assembler's generated config holds at 0 in elem_sum_shared_ref: the
-    inputs the generator took out (bffs's flagged inputs, config/gnss_bad_inputs.json). Empty
-    if the config carries no reference."""
-    v = [float(x) for x in assemblers(node).get(stage, [])]
-    return {e for e in range(len(v) // 2) if v[2 * e] == 0.0 and v[2 * e + 1] == 0.0}
-
-
 def post_one(node, stage, body):
-    """POST one assembler's reference, zeroed where its generated config holds it at 0 (the
-    generator is the one place those zeros come from; posted whole, the reference would put the
-    inputs it took out back at full weight); returns its reply."""
-    zeros = config_zeros(node, stage)
-    ref = [[0.0, 0.0] if e in zeros else x for e, x in enumerate(body["ref"])]
-    url, body = request(node, stage, "set_elem_sum_shared_ref", dict(body, ref=ref))
+    """POST one assembler's reference, whole: the assembler holds the entries of its bad inputs
+    (config/gnss_bad_inputs.json's and the node's bad-input list) at 0 itself; returns its
+    reply."""
+    url, body = request(node, stage, "set_elem_sum_shared_ref", body)
     req = urllib.request.Request(
         url,
         data=json.dumps(body).encode(),

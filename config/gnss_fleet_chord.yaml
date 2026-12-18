@@ -588,10 +588,10 @@ common:
     # similarity 0.0-0.36), each instance fell back to its own pin, and the cross-node coherence
     # of the fleet sums collapsed (xcoh -0.06 on B2a, whose trims flapped). Ten bands, all 16
     # instances, similarity medians 0.70-0.99; posted live at 17:28:55Z. Taken against the
-    # rows-ah120 epoch, so G01/G02 and row H's Y pol are as that epoch has them; bffs's flagged
-    # inputs and config/gnss_bad_inputs.json's are zeroed on top at generation. Relabelled
-    # unchanged to the per-dish positions' key (elem_shared_ref.py relabel). After any F-engine
-    # restart, expect to re-take it.
+    # rows-ah120 epoch, so G01/G02 and row H's Y pol are as that epoch has them;
+    # config/gnss_bad_inputs.json's inputs are zeroed on top at generation, bffs's flagged inputs
+    # by the assemblers at run time. Relabelled unchanged to the per-dish positions' key
+    # (elem_shared_ref.py relabel). After any F-engine restart, expect to re-take it.
     # Re-taken 2026-11-13 00:08Z after the chord-merge cycle: the 150-1600 MHz band's gains of
     # 11-11 had left the 10-25 shapes describing the models at similarity 0.5-0.8 (B2a pol0
     # 0.53), so every restart started on it and the cron re-posted its own re-takes for up to

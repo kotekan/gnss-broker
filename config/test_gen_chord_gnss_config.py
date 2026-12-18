@@ -2325,9 +2325,8 @@ def test_core_pools_clear_production():
 
 
 def test_bad_inputs_reach_the_gnss_branch():
-    """bffs's flagged inputs leave the GNSS branch's static lists: the projection stations, the
-    channel-noise inputs and the fleet reference's entries (zeroed, length kept); one fetch per
-    run, kept on args."""
+    """bffs's flagged inputs leave the projection stations, and elem_shared_ref_keys zeroes the
+    entries it is given (length kept); one fetch per run, kept on args."""
     block = {"bad_inputs": [5, 69, 120], "start_time": 1.0, "update_id": "t"}
     real = (g.choco_bad_inputs, g.live_bad_inputs, g.gnss_arraymap.manual_bad_inputs)
     calls = []
@@ -2564,9 +2563,10 @@ def test_manual_mask_joins_bffs():
 
 
 def test_manual_mask_reaches_the_node_config():
-    """One node config with the mask and a bffs block: the stations, the channel-noise inputs
-    and the shared ref's zeros leave out both; updatable_config/bad_inputs, the science mask
-    bffs owns, carries bffs's list only."""
+    """One node config with the mask and a bffs block: the stations leave out both, the
+    channel-noise inputs and the shared ref's zeros the mask's only (the assemblers follow
+    bffs's list at run time); updatable_config/bad_inputs, the science mask bffs owns, carries
+    bffs's list only."""
     if kotekan_src.SRC is None:
         print("  [SKIP] node config: no kotekan tree to render the base from")
         return
@@ -2854,13 +2854,16 @@ def test_manual_mask_reaches_the_node_config():
         "--dtv-subtract-freq-ids leaves the GNSS N2 projection's live channels alone",
     )
     check(
-        asm["chan_noise_norm_elems"] == sorted(set(range(128)) - out_set),
-        "the channel-noise inputs leave them out",
+        asm["chan_noise_norm_elems"] == sorted(set(range(128)) - _HY)
+        and asm["manual_bad_inputs"] == sorted(_HY)
+        and asm["elem_inputs"] == list(range(128))
+        and asm["updatable_config"]["bad_inputs"] == "/updatable_config/bad_inputs",
+        "the channel-noise inputs leave out the mask's; bffs's are the stage's at run time",
     )
     r = asm["elem_sum_shared_ref"]
     check(
-        {e for e in range(128) if r[2 * e] == r[2 * e + 1] == 0.0} == out_set,
-        "the shared ref's entries for them are zero",
+        {e for e in range(128) if r[2 * e] == r[2 * e + 1] == 0.0} == _HY,
+        "the shared ref's entries for the mask's inputs are zero, bffs's kept",
     )
     check(
         cfg["updatable_config"]["bad_inputs"]["bad_inputs"] == [5, 69],
