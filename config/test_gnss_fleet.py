@@ -57,6 +57,9 @@ def manifest(nodes, extra=None):
     with open(gf.MANIFEST) as fh:
         man = yaml.safe_load(fh)
     man["nodes"] = nodes
+    # The tests place the W dumps per node (six(): cx51 alone); the repo's common may set them
+    # for every node (12-18).
+    man["common"].pop("pw-relay", None)
     man.update(extra or {})
     return man
 
@@ -937,6 +940,20 @@ def test_check_combs():
         and "[4, 12]" in probs[0],
         "a moved comb fails, a node that does not answer only notes (%s)" % probs,
     )
+
+
+def test_pw_relay_in_common_builds_l2pw_on_every_node():
+    man = manifest({h: {} for h in SIX})
+    check(eight().instances("gps_l2pw") and all(
+        h == "cx51" for h, _ in six().instances("gps_l2pw")
+    ), "a node's own pw-relay builds gps_l2pw there alone")
+    check(
+        not gf.Fleet(man, site()).instances("gps_l2pw"),
+        "no pw-relay anywhere: no gps_l2pw",
+    )
+    man["common"]["pw-relay"] = "10.225.1.40"
+    hosts = {h for h, _ in gf.Fleet(man, site()).instances("gps_l2pw")}
+    check(hosts == set(SIX), "pw-relay in common builds gps_l2pw on every node (%s)" % sorted(hosts))
 
 
 def test_aggregator_cmd():

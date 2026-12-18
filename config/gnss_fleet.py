@@ -409,11 +409,12 @@ class Fleet:
         return out
 
     def _chain_gpus(self, host, row):
-        # gps_l2pw is built only on a node that takes the W dumps (its pw-relay), as the
-        # generator builds it (gen_chord_gnss_config.py --pw-relay).
+        # gps_l2pw is built only on a node that takes the W dumps (its pw-relay, in common: or
+        # the node's own entry), as the generator builds it (gen_chord_gnss_config.py --pw-relay).
         if row.descriptor == "GPS_L2PW" and not (
-            (self.man.get("nodes") or {}).get(host) or {}
-        ).get("pw-relay"):
+            ((self.man.get("nodes") or {}).get(host) or {}).get("pw-relay")
+            or (self.man.get("common") or {}).get("pw-relay")
+        ):
             return []
         offs = self.offsets(host)
         # A second-Nyquist-zone id (above fft_length / 2) is comb channel fft_length - id.
