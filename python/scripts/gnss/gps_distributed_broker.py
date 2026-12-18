@@ -79,6 +79,7 @@ from gnss_broker.transport import (  # noqa: E402
 )
 from gnss_broker import node_api  # noqa: E402
 from gnss_broker import combs as _combs  # noqa: E402
+from gnss_broker import frame0_ledger as _frame0_ledger  # noqa: E402
 from gnss_broker import nodehealth  # noqa: E402
 from gnss_broker import sky as _sky  # noqa: E402
 from gnss_broker import telem as _telem  # noqa: E402
@@ -1899,12 +1900,33 @@ def main(argv=None, rx=None, publisher=None):
                     _nh.note_anchor(_ctx.utc0_sample0)
                 if _ctx.utc0_sample0:
                     _log(
-                        "time anchor: CHORD F-engine frame0 = %.9f s (GPS-disciplined%s)"
+                        "time anchor: CHORD F-engine frame0 = %s s (GPS-disciplined%s)"
                         % (
-                            _ctx.utc0_sample0,
+                            (
+                                _ctx.utc0_sample0.exact()
+                                if hasattr(_ctx.utc0_sample0, "exact")
+                                else "%.9f" % _ctx.utc0_sample0
+                            ),
                             "; from %s" % _t0_src[0] if _t0_src[0] else "; shared",
                         )
                     )
+                    if (
+                        getattr(args, "frame0_ledger", None)
+                        and _t0_src[0]
+                        and hasattr(_ctx.utc0_sample0, "ns")
+                    ):
+                        # off the startup path: the ledger is on NFS
+                        threading.Thread(
+                            target=_frame0_ledger.record,
+                            args=(
+                                args.frame0_ledger,
+                                _ctx.utc0_sample0.ns,
+                                "from %s" % _t0_src[0],
+                                _log,
+                            ),
+                            name="frame0-ledger",
+                            daemon=True,
+                        ).start()
             except Exception as e:
                 # every cycle until a node answers; once a minute while the fleet is dark
                 if _nh is not None and _nh.dark_since is not None:

@@ -285,7 +285,9 @@ class Receiver(object):
             return None
         with self._lock:
             if not self._anchor:
-                self._anchor, self._anchor_src = float(v), chain
+                # a Time0 keeps its exact nanoseconds (the log and the frame0 ledger use them)
+                self._anchor = v if hasattr(v, "ns") else float(v)
+                self._anchor_src = chain
                 self._restore_clock_mod()
                 return self._anchor
             if abs(self._anchor - float(v)) > 1e-3:
@@ -688,7 +690,13 @@ class Receiver(object):
             return (
                 "receiver: anchor=%s (%s), brdc=%d store(s), code from %s, dr from %s"
                 % (
-                    "%.9f" % self._anchor if self._anchor else "none",
+                    (
+                        self._anchor.exact()
+                        if hasattr(self._anchor, "exact")
+                        else "%.9f" % self._anchor
+                    )
+                    if self._anchor
+                    else "none",
                     self._anchor_src or "-",
                     len(self._brdc),
                     sorted(c for _, c in self._code) or "-",
