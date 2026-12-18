@@ -380,6 +380,10 @@ common:
     # (within 3 deg of the boresight, 15 min before to 10 min after). ~6.7 MB per GPU per
     # frame, ~10 GB per node per window under <record_dir>/lanedump.
     lane-dump-period-s: 2
+    # Measured lanes (GnssN2Project.hpp): each transfer the in-channel update measured, again
+    # after 0.25 deg of motion or 60 s, for the beam maps. ~1 kB a record; a few GB per node
+    # per day under <record_dir>/lanemeas.
+    lane-meas: true
     # DTV subtraction (cudaDtvSubtract, #226), one target per transmitter,
     # NAME:FREQ_IDS:LAG_MIN:N_LAG:SOURCES. ATSC 24 and 30 take three sources per channel over lags
     # -16..+47 hops (the stage's widest window): the wider lags take the long echoes, the third
