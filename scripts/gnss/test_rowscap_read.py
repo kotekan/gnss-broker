@@ -66,9 +66,11 @@ def config():
     return cfg, rows, fg
 
 
-def ctl_block(row, seq0, slots):
-    """One row's control block: slots {slot: prn} run in every record."""
-    nch = len(row["channels"])
+def ctl_block(row, seq0, slots, nch=None):
+    """One row's control block: slots {slot: prn} run in every record; nch channels, by
+    default the row's."""
+    if nch is None:
+        nch = len(row["channels"])
     b = bytearray(row["ctl_bytes"])
     h = np.zeros(1, V.HDR)
     h["n_rec"], h["n_prn"], h["n_chan"], h["seq0"], h["utc0"], h["lanes_per_slot"] = (
@@ -155,6 +157,88 @@ def test_planted_values():
     )
 
 
+BAND = list(range(6000, 6090))  # comb 3 carries 6003 .. 6083: 6 of max_chan 7
+
+
+def band_config():
+    """Band rows (--comb-worst-case): channels the whole band, max_chan places each."""
+    rows, ctl = [], 0
+    for i, chain in enumerate(("gps_l5", "gal_e5a", "bds_b2a")):
+        cb = V.ctl_frame_bytes(N_PRN, 7)
+        rows.append(
+            dict(
+                name="gnss0_" + chain,
+                chain=chain,
+                chain_id=i + 1,
+                row=i,
+                channels=BAND,
+                max_chan=7,
+                lane_base=64 * i,
+                lanes=64,
+                fg_offset=7 * i,
+                ctl_offset=ctl,
+                ctl_bytes=cb,
+                n_prn=N_PRN,
+            )
+        )
+        ctl += cb
+    cfg = {
+        "gnss0_n2dual": {"gnss_rows": rows},
+        "gnss0_rows_tiles_buf": {"frame_size": N_REC * 21 * N_TILE * 2048},
+        "gnss0_rows_ctl_buf": {"frame_size": ctl},
+    }
+    return cfg, rows
+
+
+def test_band_rows():
+    cfg, rows = band_config()
+    row = rows[1]
+    n = 6
+    with tempfile.TemporaryDirectory() as d:
+        tiles = np.zeros((N_REC, 21, N_TILE, 16, 16, 2), "<i4")
+        gi = R.NUM_ELEMENTS + LANES * 3  # slot 3's P lane, antenna 5
+        mix_k = ((gi >> 4) - R.NUM_ELEMENTS // 16) * NLIVE16
+        off = mix_k * 512 + 32 * (gi & 15) + 2 * 5
+        for c in range(7):
+            tiles[1, row["fg_offset"] + c].reshape(-1)[off] = 100 + c
+        with open(os.path.join(d, "cxNN_gnss0_rowstiles_0000000.raw"), "wb") as ft:
+            ft.write(struct.pack("<I", 0) + tiles.tobytes())
+        with open(os.path.join(d, "cxNN_gnss0_rowsctl_0000000.raw"), "wb") as fc:
+            fc.write(
+                struct.pack("<I", 0)
+                + b"".join(
+                    ctl_block(x, 10**12, {3: 11}, nch=0 if i == 2 else n)
+                    for i, x in enumerate(rows)
+                )
+            )
+        o = R.read_chain(d, "cxNN", 0, cfg, "gal_e5a", comb=3)
+        vm = o["vis_mixed"]
+        check(
+            vm.shape == (N_REC, n, N_PRN, 4, 128),
+            "a band row reads the n channels its control block names (%s)"
+            % (vm.shape,),
+        )
+        check(
+            vm[1, :, 3, 1, 5].real.tolist() == [100 + c for c in range(n)],
+            "at the max_chan stride, and the padding place is not read",
+        )
+        check(
+            o["freq_id"].tolist() == [6003 + 16 * k for k in range(n)],
+            "the comb names them, ascending",
+        )
+        check(
+            R.read_chain(d, "cxNN", 0, cfg, "gal_e5a")["freq_id"].tolist() == [-1] * n,
+            "without a comb they are unnamed",
+        )
+        try:
+            R.read_chain(d, "cxNN", 0, cfg, "bds_b2a", comb=3)
+            idle = False
+        except SystemExit as e:
+            idle = "no channel on this comb" in str(e)
+        check(idle, "a row with no channel on the comb is refused, not read as data")
+
+
 if __name__ == "__main__":
     test_planted_values()
+    test_band_rows()
     print("rowscap_read: all ok")

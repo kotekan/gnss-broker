@@ -712,7 +712,9 @@ class TestHooks(Fleet):
         tc = telem.TelemClient()
 
         def frame(inst, chain="gps_l5"):
-            return types.SimpleNamespace(chain=chain, inst=inst, rx=0.0, seq=1, win=5)
+            return types.SimpleNamespace(
+                chain=chain, inst=inst, rx=0.0, seq=1, win=5, present=1
+            )
 
         tc._store_frame(frame("cx19.0"))
         self.assertEqual((tc.frames, tc.iface_dropped), (1, 0))

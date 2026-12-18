@@ -146,7 +146,7 @@ def decode_ctl(buf):
         "<f8",
         ROWS * n_prn * MAX_REC * n_chan,
         48 + 8 * MAX_REC + PRNCTL.itemsize * MAX_REC * n_prn,
-    ).reshape(-1, n_chan)
+    ).reshape(ROWS * n_prn * MAX_REC, n_chan)
     return h, win, ctl, energy
 
 

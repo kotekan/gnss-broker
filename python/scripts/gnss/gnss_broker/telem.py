@@ -362,6 +362,9 @@ class TelemClient(object):
         # kept by _store_frame so stats() does not walk the ring under its lock.
         self._inst = {}
         self.gaps = 0
+        # Frames with no record present: an idle chain's, whose band the sender's comb misses
+        # (gnssTelem.hpp). Counted and sequenced, never stored.
+        self.empty = 0
         # Frames from senders the interface watcher fences (enforce mode only; see
         # transport.iface_fenced_sender), dropped before they are stored.
         self.iface_dropped = 0
@@ -609,6 +612,10 @@ class TelemClient(object):
             if prev is not None and f.seq > prev + 1:
                 self.gaps += f.seq - prev - 1
             self._seen_seq[key] = f.seq
+            # An idle chain opens no window and is no instance of the chain.
+            if not f.present:
+                self.empty += 1
+                return
             ring = self._store.get(f.chain)
             if ring is None:
                 ring = self._store[f.chain] = collections.OrderedDict()
@@ -798,6 +805,7 @@ class TelemClient(object):
                 "connected": self.connected,
                 "frames": self.frames,
                 "gaps": self.gaps,
+                "empty": self.empty,
                 "bad": self.bad,
                 "far_behind": self.far_behind,
                 "epoch_resets": self.epoch_resets,
@@ -839,7 +847,7 @@ def shared_client(host, port, depth=256):
 
 
 def parse_endpoint(s, default_port=11161):
-    """"host:port" / "host" / ":port" -> (host, port). Empty or None -> None."""
+    """ "host:port" / "host" / ":port" -> (host, port). Empty or None -> None."""
     if not s:
         return None
     s = s.strip()

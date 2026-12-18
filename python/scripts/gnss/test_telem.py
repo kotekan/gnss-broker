@@ -118,6 +118,9 @@ def _make_frame(
     present=None,
     rows=None,
     utc0=0.0,
+    n_chan=5,
+    max_chan=None,
+    chan_ids=None,
 ):
     """Build one wire frame in Python -- for the behavioural tests only.
 
@@ -128,9 +131,12 @@ def _make_frame(
     if present is None:
         present = (1 << n_rec) - 1
     wstart0 = win * n_rec * hops_per_record * fft_len
-    n_chan = 5
-    chan_ids = [5972 + 16 * k for k in range(n_chan)] + [0] * (telem._MAX_CHAN - n_chan)
-    row_total = telem._ROW_FLOATS + n_chan * telem._CHAN_FLOATS
+    if max_chan is None:
+        max_chan = n_chan
+    if chan_ids is None:
+        chan_ids = [5972 + 16 * k for k in range(n_chan)]
+    chan_ids = list(chan_ids) + [0] * (telem._MAX_CHAN - n_chan)
+    row_total = telem._ROW_FLOATS + max_chan * telem._CHAN_FLOATS
     hdr = telem._HDR.pack(
         telem._MAGIC,
         telem._VERSION,
@@ -146,7 +152,7 @@ def _make_frame(
         wstart0,
         utc0,
         present,
-        n_chan,
+        max_chan,
         row_total,
         chain.encode(),
         inst.encode(),
@@ -539,6 +545,69 @@ class TestWindowRing(unittest.TestCase):
         )  # the last in-order window fed
 
 
+class TestCombDiscovery(unittest.TestCase):
+    """B'. Frames of one shared config on every node (comb discovery): each chain's rows are
+    sized for the band's max_chan, the comb names the first n_chan columns, a chain whose band
+    the comb misses sends frames with no record, and nodes on different combs carry different
+    freq_ids for one chain."""
+
+    def _parse(self, c, raw):
+        c._parse_and_store(raw, 0.0)
+
+    def test_columns_past_n_chan_are_padding_at_the_max_chan_stride(self):
+        c = telem.TelemClient(depth=8)
+        self._parse(c, _make_frame(win=10, n_chan=2, max_chan=7, chan_ids=[5975, 5991]))
+        self.assertEqual(c.bad, 0)
+        f = c.frame_set("gps_l5", 10)["cx19.0"]
+        self.assertEqual((f.n_chan, f.max_chan), (2, 7))
+        self.assertEqual(f.row_total, telem._ROW_FLOATS + 7 * telem._CHAN_FLOATS)
+        self.assertEqual(f.prns(), [1, 2, 3, 4])
+        # The last PRN's row is found at the max_chan stride: A = 1 + p in the fixture.
+        row = f.row(3, 4)
+        self.assertEqual(row[telem.REC_P_RE] / row[telem.REC_P_ENERGY], 4.0)
+        self.assertEqual([x[0] for x in f.comb_epl(3, 4)], [5975, 5991])
+
+    def test_a_frame_with_no_record_is_counted_not_stored(self):
+        c = telem.TelemClient(depth=8)
+        self._parse(c, _make_frame(win=10, seq=0, n_chan=2, max_chan=7))
+        self._parse(c, _make_frame(win=11, seq=1, n_chan=0, max_chan=7, present=0))
+        self._parse(
+            c, _make_frame(inst="cx42.0", win=11, n_chan=0, max_chan=7, present=0)
+        )
+        self._parse(c, _make_frame(win=12, seq=2, n_chan=2, max_chan=7))
+        self.assertEqual((c.bad, c.empty, c.gaps), (0, 2, 0))
+        self.assertEqual(c.windows("gps_l5", lag=0), [10, 12])
+        self.assertEqual(sorted(c.sender_windows("gps_l5")), ["cx19.0"])
+        self.assertEqual(c.stats()["chains"]["gps_l5"]["instances"], 1)
+        self.assertEqual(c.stats()["empty"], 2)
+
+    def test_an_idle_chain_holds_no_window(self):
+        c = telem.TelemClient(depth=8)
+        self._parse(c, _make_frame(chain="gps_l1ca", n_chan=0, max_chan=1, present=0))
+        self.assertEqual((c.bad, c.empty, c.chains()), (0, 1, []))
+
+    def test_instances_on_different_combs_keep_their_own_labels(self):
+        from gnss_broker import combdll
+
+        c = telem.TelemClient(depth=8)
+        a, b = [5972, 5988], [5975, 5991, 6007]
+        self._parse(
+            c, _make_frame(inst="cx19.0", win=10, n_chan=2, max_chan=7, chan_ids=a)
+        )
+        self._parse(
+            c, _make_frame(inst="cx42.1", win=10, n_chan=3, max_chan=7, chan_ids=b)
+        )
+        fs = c.frame_set("gps_l5", 10)
+        self.assertEqual(fs["cx19.0"].chan_ids, a)
+        self.assertEqual(fs["cx42.1"].chan_ids, b)
+        taps = combdll.lobe_taps(c, "gps_l5", [10])
+        for t in taps.values():
+            self.assertEqual(sorted(t["chan"]), sorted(a + b))
+            self.assertFalse(t["chan_dup"])
+            self.assertEqual(t["n_chan"], 5.0)
+            self.assertEqual(t["n_inst"], 2)
+
+
 class TestQuietGatherDoesNotReconnect(unittest.TestCase):
     """C. Silence is not a broken link.
 
@@ -836,9 +905,9 @@ class TestStatsAreTheRingScan(unittest.TestCase):
             chain = rng.choice(sorted(head))
             what = rng.random()
             if step == 400:
-                dead[
-                    ("gps_l5", "cx42.0")
-                ] = True  # stale, then evicted window by window
+                dead[("gps_l5", "cx42.0")] = (
+                    True  # stale, then evicted window by window
+                )
             if step in (700, 1100):
                 # an F-engine re-base: the whole chain far below everything held, for good
                 head[chain] = rng.randrange(10, 100)
@@ -1123,7 +1192,7 @@ class TestReceiveBufferIsPinned(unittest.TestCase):
             depth=8,
             retry_s=0.05,
             read_timeout_s=1.0,
-            **kw
+            **kw,
         )
         c.start()
         deadline = time.time() + 5.0

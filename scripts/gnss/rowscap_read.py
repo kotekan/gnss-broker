@@ -25,6 +25,11 @@ of one 10.49 ms record per comb channel: lane L = lanes_per_slot * slot + k of a
     prn[R, slot], run[R, slot], f_nco, fcar, cp_seed[R, slot]
     slot[slot]          the slot index of each kept column
     freq_id[chan]       absolute channel ids (the row's channel_ids), elem[elem] = 0..n_live-1
+A band row (one with max_chan, gen_chord_gnss_config.py --comb-worst-case) holds max_chan places
+on the channel axis, of which the first n, the control block's n_chan, carry the channels its
+comb has, ascending by freq_id; its channels list the whole band, so --comb (freq_id % 16 of
+the GPU's channels) names them, and without it freq_id is -1. A row with no channel on the comb
+has nothing to read.
 R counts records (4 per frame). viscap_read.decode() does the tile arithmetic; this adds the
 shared arrays' addressing.
 """
@@ -76,6 +81,18 @@ def channel_ids(cfg, row_name):
     return np.array(hit[0], np.int64)
 
 
+def width(row):
+    """A row's places on the tiles' channel axis: max_chan for a band row, else its channels."""
+    return int(row.get("max_chan", len(row["channels"])))
+
+
+def band_channels(row, comb):
+    """The freq_ids a band row's comb carries, in plan_row order; None without a comb."""
+    if comb is None:
+        return None
+    return sorted(int(c) for c in row["channels"] if int(c) % 16 == comb)
+
+
 def frames_of(path, frame_bytes):
     """Yield the frames of one rawFileWrite file as memoryviews."""
     data = np.memmap(path, np.uint8, "r")
@@ -94,9 +111,9 @@ def series(d, node, gpu, kind):
     return sorted(glob.glob(os.path.join(d, "%s_gnss%d_%s_*.raw" % (node, gpu, kind))))
 
 
-def read_chain(d, node, gpu, cfg, chain, files=None, max_frames=0):
+def read_chain(d, node, gpu, cfg, chain, files=None, max_frames=0, comb=None):
     """The chain's decoded records over a slice of the files: viscap_read.decode()'s dict plus
-    freq_id, utc0, lanes."""
+    freq_id, utc0, lanes. comb names a band row's channels (module note)."""
     rows, tb, cb = find_rows(cfg, gpu)
     sel = [r for r in rows if r["chain"] == chain or r["name"] == chain]
     if not sel:
@@ -105,8 +122,9 @@ def read_chain(d, node, gpu, cfg, chain, files=None, max_frames=0):
             % (chain, gpu, ", ".join(r["chain"] for r in rows))
         )
     r = sel[0]
-    fg_total = sum(len(x["channels"]) for x in rows)
-    n_chan, fg0 = len(r["channels"]), int(r["fg_offset"])
+    fg_total = sum(width(x) for x in rows)
+    band = "max_chan" in r
+    n_chan, fg0 = None if band else len(r["channels"]), int(r["fg_offset"])
     tiles_f, ctl_f = series(d, node, gpu, "rowstiles"), series(d, node, gpu, "rowsctl")
     if files is not None:
         tiles_f, ctl_f = tiles_f[files], ctl_f[files]
@@ -121,6 +139,17 @@ def read_chain(d, node, gpu, cfg, chain, files=None, max_frames=0):
             )
             h, win, ctl, energy = V.decode_ctl(blk.tobytes())
             n_rec = int(h["n_rec"])
+            if n_chan is None:
+                n_chan = int(h["n_chan"])
+                if n_chan == 0:
+                    sys.exit(
+                        "%s has no channel on this comb: nothing to read" % r["name"]
+                    )
+                if n_chan > width(r):
+                    sys.exit(
+                        "control block of %s says %d channels, more than its max_chan %d"
+                        % (r["name"], n_chan, width(r))
+                    )
             if int(h["n_chan"]) != n_chan or int(h["n_prn"]) != int(r["n_prn"]):
                 sys.exit(
                     "control block of %s says %d channels, %d slots; the config %d, %d"
@@ -160,7 +189,16 @@ def read_chain(d, node, gpu, cfg, chain, files=None, max_frames=0):
         divide="ignore", invalid="ignore"
     ):  # the quantiser scale of an idle slot
         out = V.decode(frames, nlive16 * 16, 2048, False, False, int(r["lanes"]), 0)
-    out["freq_id"] = channel_ids(cfg, r["name"])
+    if not band:
+        out["freq_id"] = channel_ids(cfg, r["name"])
+    else:
+        fids = band_channels(r, comb)
+        if fids is not None and len(fids) != n_chan:
+            sys.exit(
+                "comb %d gives %s %d channels, its control block %d"
+                % (comb, r["name"], len(fids), n_chan)
+            )
+        out["freq_id"] = np.array(fids if fids is not None else [-1] * n_chan, np.int64)
     out["utc0"], out["lanes"] = utc0, lanes
     return out
 
@@ -180,6 +218,12 @@ def main():
         "--files", default="", help="a:b slice of the file series (default all)"
     )
     ap.add_argument("--max-frames", type=int, default=0)
+    ap.add_argument(
+        "--comb",
+        type=int,
+        default=None,
+        help="freq_id %% 16 of the GPU's channels: names a band row's channels",
+    )
     ap.add_argument("--out", default="")
     ap.add_argument(
         "--info",
@@ -205,7 +249,7 @@ def main():
                     r["row"],
                     r["chain"],
                     r["chain_id"],
-                    len(r["channels"]),
+                    width(r),
                     r["fg_offset"],
                     r["n_prn"],
                     r["ctl_offset"],
@@ -216,7 +260,7 @@ def main():
     if a.files:
         lo, hi = (int(x) if x else None for x in a.files.split(":"))
         sl = slice(lo, hi)
-    o = read_chain(a.dir, a.node, a.gpu, cfg, a.chain, sl, a.max_frames)
+    o = read_chain(a.dir, a.node, a.gpu, cfg, a.chain, sl, a.max_frames, a.comb)
     run = o["run"].astype(bool)
     keep = np.where(run.any(0))[0]
     row = o["vis_mixed"][:, :, keep, 1, :].astype(np.complex64)  # row 1 = the P lane
