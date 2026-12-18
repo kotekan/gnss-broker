@@ -4507,6 +4507,129 @@ def test_upchan_n2_legs():
     )
 
 
+def _fleet_node_config(node, extra=()):
+    """`node`'s config as the repo's manifest generates it (gen_fleet --print-cmd), in process
+    with the probes stubbed and this module's pinned combs: (parsed config, stderr)."""
+    p = subprocess.run(
+        [sys.executable, os.path.join(ROOT, "scripts", "gnss", "gen_fleet.py"),
+         "config/gnss_fleet_chord.yaml", "--print-cmd", "--node", node],
+        capture_output=True, text=True, cwd=ROOT, check=True,
+    )
+    argv = shlex.split(p.stdout.strip().splitlines()[0])[2:]
+    i = argv.index("--out")
+    del argv[i : i + 2]
+    real = {n: getattr(g, n) for n in _LIVE_NAMES}
+    for n in _LIVE_NAMES:
+        setattr(g, n, lambda *a, **k: None)
+    try:
+        exc, out, err = run_main(argv + list(extra))
+    finally:
+        for n, f in real.items():
+            setattr(g, n, f)
+    if exc is not None:
+        raise AssertionError("%s: %s\n%s" % (node, exc, err[-2000:]))
+    return yaml.safe_load(out), err, out
+
+
+def _frame_sizes(cfg):
+    return {
+        k: v["frame_size"]
+        for k, v in cfg.items()
+        if isinstance(v, dict) and "kotekan_buffer" in v and "frame_size" in v
+    }
+
+
+def test_comb_worst_case():
+    """--comb-worst-case (gnss_comb_worst_case.py): flag off, a GPU whose comb misses the narrow
+    chains builds fewer and the lists are the comb's; flag on, two nodes on different combs build
+    every chain on both GPUs with the same frame sizes and layouts, each chain's max_chan its
+    most channels over the 16 residues, its rows laid out from those maxima, and lane ranges of
+    chains that share a channel anywhere in the band disjoint."""
+    n_chains = len(gnss_chain_table.load())
+    off, _, off_text = _fleet_node_config("cx27")  # combs [0, 8]: 8 misses L1 C/A and L2C
+    rows_off = [len(off["gnss%d_n2dual" % k]["gnss_rows"]) for k in (0, 1)]
+    check(
+        min(rows_off) < n_chains
+        and "band_freq_ids" not in off_text
+        and "comb-worst-case" not in off_text,
+        "flag off: cx27 on [0, 8] builds %s chains of %d, no worst-case keys"
+        % (rows_off, n_chains),
+    )
+    on = {n: _fleet_node_config(n, ["--comb-worst-case"]) for n in ("cx27", "cx19")}
+    a, b = on["cx27"][0], on["cx19"][0]
+    rows = {
+        (n, k): c["gnss%d_n2dual" % k]["gnss_rows"]
+        for n, (c, _, _) in on.items()
+        for k in (0, 1)
+    }
+    check(
+        all(len(r) == n_chains for r in rows.values()),
+        "flag on: every node builds all %d chains on both GPUs (%s)"
+        % (n_chains, {k: len(r) for k, r in rows.items()}),
+    )
+    fa, fb = _frame_sizes(a), _frame_sizes(b)
+    check(
+        fa == fb,
+        "flag on: cx27 [0, 8] and cx19 [4, 14] have the same buffers and frame sizes "
+        "(%d buffers; differ: %s)"
+        % (len(fa), sorted(k for k in set(fa) | set(fb) if fa.get(k) != fb.get(k))[:6]),
+    )
+    check(
+        all(rows[("cx27", k)] == rows[("cx19", k)] for k in (0, 1))
+        and all(
+            a["gnss%d_records" % k]["chains"][c].get(x) == b["gnss%d_records" % k]["chains"][c].get(x)
+            for k in (0, 1)
+            for c in a["gnss%d_records" % k]["chains"]
+            for x in ("gnss_row", "rec_row", "fg_total", "band_freq_ids", "max_chan")
+        ),
+        "flag on: the two nodes' gnss_rows, rec_rows and band lists are identical",
+    )
+    n = int(node_cfg()["fengine"]["fft_length"])
+    bad = []
+    for k in (0, 1):
+        recs = a["gnss%d_records" % k]["chains"]
+        fg = 0
+        for r in rows[("cx27", k)]:
+            band = recs[r["name"]]["band_freq_ids"]
+            phys = [n - f if f > n // 2 else f for f in band]
+            want = max(sum(1 for f in phys if f % 16 == res) for res in range(16))
+            if r["max_chan"] != want or recs[r["name"]]["max_chan"] != want:
+                bad.append((r["name"], "max_chan", r["max_chan"], want))
+            if r["fg_offset"] != fg:
+                bad.append((r["name"], "fg_offset", r["fg_offset"], fg))
+            fg += r["max_chan"]
+            if recs[r["name"]]["fg_total"] is None:
+                bad.append((r["name"], "fg_total"))
+        if {c["fg_total"] for c in recs.values()} != {fg}:
+            bad.append(("gnss%d" % k, "fg_total", fg))
+        rr = [recs[r["name"]]["rec_row"] for r in rows[("cx27", k)]]
+        offs, frame = g.rec_offsets([x["bytes"] for x in rr])
+        if [x["offset"] for x in rr] != offs or a["gnss%d_rec_buf" % k]["frame_size"] != frame:
+            bad.append(("gnss%d" % k, "rec_rows"))
+        if any(x["n_chan"] != recs[r["name"]]["max_chan"] for x, r in zip(rr, rows[("cx27", k)])):
+            bad.append(("gnss%d" % k, "rec_row n_chan"))
+        rs = rows[("cx27", k)]
+        for i, p in enumerate(rs):
+            for q in rs[:i]:
+                if (
+                    set(p["channels"]) & set(q["channels"])
+                    and p["lane_base"] < q["lane_base"] + q["lanes"]
+                    and q["lane_base"] < p["lane_base"] + p["lanes"]
+                ):
+                    bad.append((p["name"], q["name"], "lanes overlap"))
+        if max(r["lane_base"] + r["lanes"] for r in rs) > g.DUAL_SYNTH_LANES:
+            bad.append(("gnss%d" % k, "lanes", g.DUAL_SYNTH_LANES))
+    check(not bad, "flag on: max_chan, fg_offset, fg_total, rec_rows and lanes hold (%s)" % bad[:4])
+    tap = a["gnss0_srch_tap"]
+    check(
+        tap["chan_ids_max"] < len(tap["chan_ids"])
+        and a["gnss0_srch_buf"]["frame_size"]
+        == "samples_per_data_set * %d * 1" % tap["chan_ids_max"],
+        "flag on: the search tap lists the whole band (%d) and is sized for its most on one "
+        "GPU (%d)" % (len(tap["chan_ids"]), tap["chan_ids_max"]),
+    )
+
+
 def main():
     # The generator reads relative paths from the cwd and _rel() resolves every argv token
     # against it, so the in-process calls run from the repo root, as gen_fleet and run_gen do.

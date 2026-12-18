@@ -416,6 +416,12 @@ class Fleet:
             or (self.man.get("common") or {}).get("pw-relay")
         ):
             return []
+        # --comb-worst-case (common: comb-worst-case): every node builds every chain on both
+        # GPUs, whatever its combs, and its stages find their channels at run time.
+        if (self.man.get("common") or {}).get("comb-worst-case") is True or (
+            ((self.man.get("nodes") or {}).get(host) or {}).get("comb-worst-case") is True
+        ):
+            return [0, 1]
         offs = self.offsets(host)
         # A second-Nyquist-zone id (above fft_length / 2) is comb channel fft_length - id.
         n = int(self.site["fengine"]["fft_length"])

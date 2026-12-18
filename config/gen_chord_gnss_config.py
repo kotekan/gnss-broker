@@ -320,6 +320,107 @@ N2_PROJECT_SOLVE_EVERY = 4
 
 # Per-GPU chain vars, filled by build_n2dual_branch; merge_n2dual_gpu reads the sink core.
 GPU_VARS = {}
+# --comb-worst-case: the [gpu0, gpu1] combs a render takes in place of the node table's.
+_COMB_OVERRIDE = None
+#: The probes a --comb-worst-case run asks once for all its renders.
+_PROBES = (
+    "choco_eop_table",
+    "live_eop_table",
+    "choco_bad_inputs",
+    "live_bad_inputs",
+    "live_frame0_utc",
+)
+
+
+def _render_combs(argv, combs):
+    """The node config main() renders from argv with the GPUs on `combs`, parsed."""
+    global _COMB_OVERRIDE
+    import contextlib
+    import io
+
+    saved_argv, saved_vars = sys.argv, {k: list(v) for k, v in GPU_VARS.items()}
+    sys.argv = [sys.argv[0]] + list(argv)
+    _COMB_OVERRIDE = list(combs)
+    GPU_VARS.clear()
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            main()
+    except SystemExit as e:
+        raise SystemExit(
+            f"--comb-worst-case: the render on combs {combs} failed: {e.code}\n"
+            + err.getvalue()[-2000:]
+        )
+    finally:
+        sys.argv, _COMB_OVERRIDE = saved_argv, None
+        GPU_VARS.clear()
+        GPU_VARS.update(saved_vars)
+    text = out.getvalue()
+    body = "".join(ln for ln in text.splitlines(True) if not ln.startswith("#"))
+    return yaml.load(body, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+
+
+def comb_worst_case_out(cfg, args):
+    """--comb-worst-case: the node config composed from its renders on every comb residue of
+    each GPU (config/gnss_comb_worst_case.py), with the counts sized to the worst residue and
+    the channel lists over the whole band. Returns (config, composer)."""
+    import gnss_comb_worst_case as wc
+
+    argv = []
+    it = iter(sys.argv[1:])
+    for a in it:
+        if a == "--comb-worst-case":
+            continue
+        if a == "--out":
+            next(it, None)
+            continue
+        if a.startswith("--out="):
+            continue
+        argv.append(a)
+    # 16 renders: residue r on GPU0 with r + 8 on GPU1 and the reverse, so each GPU takes every
+    # residue once. The probes answer once for all of them.
+    real = {n: globals()[n] for n in _PROBES}
+    memo = {}
+
+    def once(n):
+        def f(*a, **k):
+            if n not in memo:
+                memo[n] = real[n](*a, **k)
+            return memo[n]
+
+        return f
+
+    for n in _PROBES:
+        globals()[n] = once(n)
+    try:
+        combs = [[r, r + 8] for r in range(8)] + [[r + 8, r] for r in range(8)]
+        renders = [_render_combs(argv, c) for c in combs]
+
+        # The skeleton: a comb on which both GPUs build every chain any residue builds, for the
+        # leaves that differ by comb and are not sizes or channels (the cores of a chain set).
+        def n_chains(c, g):
+            return sum(1 for k in c if re.match(r"gnss%d_.+_cube_buf$" % g, k))
+
+        most = [max(n_chains(c, g) for c in renders) for g in (0, 1)]
+        full = [
+            sorted({c[g] for c, x in zip(combs, renders) if n_chains(x, g) == most[g]})
+            for g in (0, 1)
+        ]
+        pair = next(((a, b) for a in full[0] for b in full[1] if a != b), None)
+        if pair is None:
+            raise SystemExit(
+                "--comb-worst-case: no comb builds every chain on both GPUs (GPU0 on "
+                f"{full[0]}, GPU1 on {full[1]})"
+            )
+        combs.append(list(pair))
+        renders.append(_render_combs(argv, pair))
+    finally:
+        for n in _PROBES:
+            globals()[n] = real[n]
+    comp = wc.Composer(
+        cfg, renders, combs, len(renders) - 1, DUAL_SYNTH_LANES, LANE_STEP
+    )
+    return comp.compose(), comp
 
 
 def check_science_band(cfg, base):
@@ -5542,6 +5643,15 @@ def main():
         "per chain. The frames are the chains' own; the half sends one TCP stream.",
     )
     ap.add_argument(
+        "--comb-worst-case",
+        action="store_true",
+        help="one config for any comb: every chain on both GPUs, every comb-dependent size at "
+        "its maximum over the 16 comb residues, every channel list over the whole band "
+        "(local index lists as the freq_ids they hold) and each chain's band_freq_ids and "
+        "max_chan, composed from a render per residue (config/gnss_comb_worst_case.py). "
+        "Which channels a GPU holds is left to the stages to find at run time.",
+    )
+    ap.add_argument(
         "--half-rec-buf",
         action="store_true",
         help="with --record-host, --combine-host and --telem-pack-host: one record buffer per "
@@ -6388,6 +6498,8 @@ def main():
         cfg = yaml.safe_load(fh)
     if args.node not in node_names(cfg):
         raise SystemExit(f"unknown node {args.node}")
+    if _COMB_OVERRIDE is not None:
+        cfg["nodes"][args.node]["gpu_offsets_mod16"] = list(_COMB_OVERRIDE)
     check_telem_windows()
     apply_chain_descriptors(args)
     check_descriptors(cfg, args)
@@ -7430,6 +7542,19 @@ def main():
     )
     if args.bds3s_prns:
         out["bds3s_prns"] = args.bds3s_prns
+    if args.comb_worst_case:
+        out, _wc = comb_worst_case_out(cfg, args)
+        hdr.insert(
+            4,
+            "# comb-worst-case: sized for any comb (max over the 16 residues); channel "
+            "lists are the whole band",
+        )
+        if _wc.kept:
+            print(
+                "  comb-worst-case: %d comb-dependent leaves taken from the skeleton comb: %s"
+                % (len(_wc.kept), ", ".join(sorted(_wc.kept)[:8])),
+                file=sys.stderr,
+            )
     bind_gnss_buffers_numa(out)
     text = (
         "\n".join(hdr)

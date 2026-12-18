@@ -106,6 +106,13 @@ aggregator:
         slots-config: true
 
 common:
+    # One config for any comb (config/gnss_comb_worst_case.py): every chain on both GPUs of every
+    # node, every comb-dependent size at its maximum over the 16 comb residues, every channel
+    # list over the whole band, each chain's band_freq_ids and max_chan; the fleet derivation
+    # then puts every chain on both GPUs. Needs stages that find their channels at run time
+    # (not in the current binary: its check-config fails on such a config). ~30 s per node to
+    # generate (17 renders).
+    comb-worst-case: false
     # BeiDou-3S M2-S (C58) on its own codes (beidou3sCode.hpp, measured from the sky 11-28): the root
     # key bds3s_prns, which every stage that builds a replica bank reads. C58 is in the prns of
     # bds_b2a (search-seeded), bds_b2b and bds_b3i (seeded from bds_b2a's track).

@@ -956,6 +956,35 @@ def test_pw_relay_in_common_builds_l2pw_on_every_node():
     check(hosts == set(SIX), "pw-relay in common builds gps_l2pw on every node (%s)" % sorted(hosts))
 
 
+def test_comb_worst_case_puts_every_chain_on_both_gpus():
+    """common: comb-worst-case: every chain is derived on both GPUs of every node, whatever the
+    combs; without it the covering rule leaves the narrow chains off some GPUs, as before."""
+    s = site()
+    s["nodes"]["cx44"]["gpu_offsets_mod16"] = [4, 5]  # combs L2C's channels miss
+    man = manifest({h: {} for h in SIX})
+    man["common"]["pw-relay"] = "10.225.1.40"
+    off = gf.Fleet(man, s)
+    check(
+        "gps_l2c" not in gen_fleet.derived_instances(off, "cx44"),
+        "flag off: cx44 on [4, 5] is derived without L2C",
+    )
+    man["common"]["comb-worst-case"] = True
+    on = gf.Fleet(man, s)
+    bad = sorted(
+        (h, c)
+        for h in SIX
+        for c, gpus in (
+            (c, gen_fleet.derived_instances(on, h).get(c)) for c in on.tracker_signals()
+        )
+        if gpus != {0, 1}
+    )
+    check(
+        not bad,
+        "flag on: all %d chains on both GPUs of every node (missing %s)"
+        % (len(on.tracker_signals()), bad[:4]),
+    )
+
+
 def test_aggregator_cmd():
     fl = gf.Fleet(manifest({"cx19": {}, "cx42": {"role": "off"}, "cx43": {}}), site())
     man = {
