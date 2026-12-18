@@ -2882,7 +2882,8 @@ def mirror_form(blocks, merged, injects, corr, pres, gpu, args, node, cfg):
     row's fg_total follows), and it gets cudaGnssMirrorInject (returned, for the commands
     after the injectors) and GnssMirrorLanes (lib/stages/gnss/GnssMirrorLanes.hpp) on the
     first record row's core. Returns (command, freq_ids), or (None, []) when no channel of
-    the band is on this GPU."""
+    the band is on this GPU. Under --comb-worst-case each render's row is on its comb, and the
+    composer gives it by its band (config/gnss_comb_worst_case.py)."""
     lo, hi = args.mirror_freq_ids
     off = cfg["nodes"][node]["gpu_offsets_mod16"][gpu]
     pairs = gpu_pairs_for(

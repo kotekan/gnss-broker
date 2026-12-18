@@ -21,7 +21,12 @@ the site's current combs) and composes one config from the renders (compose()):
     (fg_offset, ctl_offset, lane_base) and rec_row (offset, bytes, n_chan = max_chan), the
     half's fg_total, the rows' tiles and control frames and the record frame;
   * per chain, the knobs the run-time discovery reads: band_freq_ids (the chain's channels over
-    the whole band) and max_chan (its most channels on one GPU over the 16 residues).
+    the whole band) and max_chan (its most channels on one GPU over the 16 residues);
+  * the mirror row (--mirror-relay, the generator's mirror_form) given by its band like a
+    chain's: its gnss_rows entry, and the copies of it its cudaGnssMirrorInject command and
+    GnssMirrorLanes stage carry, are the rebuilt row (channels the band's freq_ids, max_chan its
+    most on one GPU); GnssMirrorLanes gets band_freq_ids and the half's fg_total, and the
+    command's gnss_synth_channels (with _max) is the correlator's gnss_local_channels.
 
 The output is the same for any comb (config/test_gen_chord_gnss_config.py checks it), so every
 node's config differs from another's only in what names the node (its name, its ports).
@@ -175,7 +180,12 @@ class Composer:
     def item_id(x):
         for k in ITEM_IDS:
             if k in x:
-                return (k, repr(x[k]))
+                v = x[k]
+                # A command carrying its row whole (cudaGnssMirrorInject) is that row's on every
+                # comb, whatever channels the row holds on one.
+                if isinstance(v, dict) and "name" in v:
+                    v = v["name"]
+                return (k, repr(v))
         return None
 
     def merge_items(self, path, items):
@@ -222,7 +232,26 @@ class Composer:
                     m = re.match(r"(gnss%d_.+)_n2assemble$" % g, k)
                     if m and isinstance(v, dict) and "channel_ids" in v:
                         out[m.group(1)] = max(out.get(m.group(1), 0), len(v["channel_ids"]))
+        # A row that is no chain's (the mirror row): its most channels in the half's gnss_rows.
+        rows = {}
+        for c in self.renders:
+            for g in (0, 1):
+                for row in (c.get("gnss%d_n2dual" % g) or {}).get("gnss_rows") or []:
+                    rows[row["name"]] = max(rows.get(row["name"], 0), len(row["channels"]))
+        for k, n in rows.items():
+            out.setdefault(k, n)
         return out
+
+    @staticmethod
+    def _walk(x):
+        """Every dict in x, x's own first."""
+        if isinstance(x, dict):
+            yield x
+            for v in x.values():
+                yield from Composer._walk(v)
+        elif isinstance(x, list):
+            for v in x:
+                yield from Composer._walk(v)
 
     def recompute_layouts(self, out):
         mc = self.max_chan()
@@ -278,6 +307,18 @@ class Composer:
                     if k in by_name:
                         a["gnss_row"] = copy.deepcopy(by_name[k])
                         a["fg_total"] = fg
+                # Whatever carries a row of the half whole (the mirror row's
+                # cudaGnssMirrorInject and GnssMirrorLanes): the rebuilt row; a stage on the
+                # half's tiles: its fg_total; GnssMirrorLanes: the row's band.
+                tiles = "gnss%d_rows_tiles_buf" % g
+                for d in self._walk(out):
+                    r = d.get("gnss_row")
+                    if isinstance(r, dict) and r.get("name") in by_name:
+                        d["gnss_row"] = copy.deepcopy(by_name[r["name"]])
+                        if d.get("tiles_buf") == tiles and "fg_total" in d:
+                            d["fg_total"] = fg
+                        if d.get("kotekan_stage") == "GnssMirrorLanes":
+                            d["band_freq_ids"] = list(d["gnss_row"]["channels"])
             # The half's record buffer: each row at its maximum, in gnss_rows order.
             rb = out.get("gnss%d_rec_buf" % g)
             hosts = [
@@ -291,6 +332,8 @@ class Composer:
                     for k, a in h.items():
                         if "rec_row" in a:
                             by.setdefault(k, a["rec_row"])
+                # The mirror row has no record row.
+                names = [k for k in names if k in by]
                 rr = [by[k] for k in names]
                 for k, x in zip(names, rr):
                     x["n_chan"] = mc[k] if x["n_chan"] else 0

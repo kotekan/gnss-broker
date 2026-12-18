@@ -4507,9 +4507,20 @@ def test_upchan_n2_legs():
     )
 
 
+_FLEET_NODE_CONFIGS = {}
+
+
 def _fleet_node_config(node, extra=()):
     """`node`'s config as the repo's manifest generates it (gen_fleet --print-cmd), in process
-    with the probes stubbed and this module's pinned combs: (parsed config, stderr)."""
+    with the probes stubbed and this module's pinned combs: (parsed config, stderr, text).
+    Memoized (a flag-on render is 17 renders): callers must not change what it returns."""
+    key = (node, tuple(extra))
+    if key not in _FLEET_NODE_CONFIGS:
+        _FLEET_NODE_CONFIGS[key] = _fleet_node_config_uncached(node, extra)
+    return _FLEET_NODE_CONFIGS[key]
+
+
+def _fleet_node_config_uncached(node, extra):
     p = subprocess.run(
         [sys.executable, os.path.join(ROOT, "scripts", "gnss", "gen_fleet.py"),
          "config/gnss_fleet_chord.yaml", "--print-cmd", "--node", node],
@@ -4627,6 +4638,123 @@ def test_comb_worst_case():
         == "samples_per_data_set * %d * 1" % tap["chan_ids_max"],
         "flag on: the search tap lists the whole band (%d) and is sized for its most on one "
         "GPU (%d)" % (len(tap["chan_ids"]), tap["chan_ids_max"]),
+    )
+
+
+def _synth_axes(cfg):
+    """Per GPU half: the correlator's (gnss_local_channels, _max) and each command's that plans
+    the synth axis on its own ((name, gnss_synth_channels, _max))."""
+    out = {}
+    for k in (0, 1):
+        cmds = cfg["gnss%d_n2dual" % k]["commands"]
+        corr = [c for c in cmds if c.get("name") == "cudaCorrelatorDual"]
+        out[k] = (
+            [(c.get("gnss_local_channels"), c.get("gnss_local_channels_max")) for c in corr],
+            [
+                (c["name"], c["gnss_synth_channels"], c.get("gnss_synth_channels_max"))
+                for c in cmds
+                if "gnss_synth_channels" in c
+            ],
+        )
+    return out
+
+
+def test_comb_worst_case_synth_axis():
+    """--comb-worst-case on every fleet node: the injectors (cudaGnssInject, and the mirror's
+    cudaGnssMirrorInject where built) and cudaCorrelatorDual each plan the synth array's channel
+    axis from their own lists at run time, so every injector's gnss_synth_channels and
+    gnss_synth_channels_max must equal the correlator's gnss_local_channels and
+    gnss_local_channels_max, on both GPUs of every node."""
+    bad = []
+    hosts = gnss_fleet.hosts()
+    for node in hosts:
+        cfg = _fleet_node_config(node, ["--comb-worst-case"])[0]
+        for k, (corr, injs) in _synth_axes(cfg).items():
+            if len(corr) != 1 or not injs or corr[0][1] is None:
+                bad.append((node, k, "one correlator with gnss_local_channels_max", len(corr)))
+                continue
+            for name, chans, mx in injs:
+                if chans != corr[0][0] or mx != corr[0][1]:
+                    bad.append((node, k, name, len(chans), mx, len(corr[0][0]), corr[0][1]))
+    check(
+        len(hosts) == 8 and not bad,
+        "flag on: on every node (%d) the injectors' synth axis is the correlator's (%s)"
+        % (len(hosts), bad[:4]),
+    )
+
+
+def test_comb_worst_case_mirror():
+    """--comb-worst-case with --mirror-relay: the mirror row is given by its band like the
+    chains' rows (channels the whole --mirror-freq-ids band, max_chan its most channels on one
+    comb residue, ctl_bytes for that many, after the chains' rows), and the copies of it its
+    cudaGnssMirrorInject command and GnssMirrorLanes stage carry are that row; GnssMirrorLanes
+    has the band and the half's fg_total, the command a gnss_synth_channels_max and the
+    correlator's synth axis. Two nodes on different combs get the same."""
+    lo, hi = 6233, 6338  # --mirror-freq-ids' default
+    band = list(range(lo, hi + 1))
+    want_max = max(sum(1 for f in band if f % 16 == r) for r in range(16))
+    extra = ["--mirror-relay", "10.225.1.40", "--comb-worst-case"]
+    on = {n: _fleet_node_config(n, extra)[0] for n in ("cx27", "cx19")}
+    bad = []
+    for node, c in on.items():
+        axes = _synth_axes(c)
+        for k in (0, 1):
+            rows = c["gnss%d_n2dual" % k]["gnss_rows"]
+            m = rows[-1]
+            name = "gnss%d_gps_l2py" % k
+            fg = sum(r["max_chan"] for r in rows)
+            if m["name"] != name or any(r["chain"] == "gps_l2py" for r in rows[:-1]):
+                bad.append((node, k, "mirror row not last", m["name"]))
+                continue
+            if not all("max_chan" in r for r in rows):
+                bad.append((node, k, "a row not given by its band"))
+            if m["channels"] != band or m["max_chan"] != want_max:
+                bad.append((node, k, "band", len(m["channels"]), m["max_chan"], want_max))
+            ctl = (
+                48
+                + 8 * 16
+                + g.prnctl_bytes() * 16 * g.MIRROR_N_PRN
+                + 8 * 4 * g.MIRROR_N_PRN * 16 * want_max
+            )
+            if m["ctl_bytes"] != ctl or m["fg_offset"] != fg - want_max:
+                bad.append((node, k, "ctl_bytes/fg_offset", m["ctl_bytes"], ctl, m["fg_offset"]))
+            if m["ctl_offset"] + m["ctl_bytes"] != c["gnss%d_rows_ctl_buf" % k]["frame_size"]:
+                bad.append((node, k, "ctl frame"))
+            cmds = [
+                x for x in c["gnss%d_n2dual" % k]["commands"]
+                if x.get("name") == "cudaGnssMirrorInject"
+            ]
+            if len(cmds) != 1 or cmds[0]["gnss_row"] != m:
+                bad.append((node, k, "inject row", len(cmds)))
+            lanes = c[name + "_lanes"]
+            if (
+                lanes["gnss_row"] != m
+                or lanes.get("band_freq_ids") != band
+                or lanes["fg_total"] != fg
+            ):
+                bad.append((node, k, "GnssMirrorLanes", lanes.get("fg_total"), fg))
+            corr, injs = axes[k]
+            mir = [x for x in injs if x[0] == "cudaGnssMirrorInject"]
+            if (
+                len(mir) != 1
+                or mir[0][2] is None
+                or (mir[0][1], mir[0][2]) != corr[0]
+                or not set(band) <= set(corr[0][0])
+            ):
+                bad.append((node, k, "mirror synth axis"))
+    a, b = on["cx27"], on["cx19"]
+    for k in (0, 1):
+        if a["gnss%d_n2dual" % k]["gnss_rows"] != b["gnss%d_n2dual" % k]["gnss_rows"]:
+            bad.append(("cx27/cx19", k, "gnss_rows differ"))
+        la, lb = a["gnss%d_gps_l2py_lanes" % k], b["gnss%d_gps_l2py_lanes" % k]
+        if any(la[x] != lb[x] for x in ("gnss_row", "band_freq_ids", "fg_total")):
+            bad.append(("cx27/cx19", k, "GnssMirrorLanes differ"))
+    if _frame_sizes(a) != _frame_sizes(b):
+        bad.append(("cx27/cx19", "frame sizes differ"))
+    check(
+        not bad,
+        "flag on with the mirror: its row by its band (max_chan %d), its command and lanes stage "
+        "carry it, same on cx27 and cx19 (%s)" % (want_max, bad[:4]),
     )
 
 
