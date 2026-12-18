@@ -931,6 +931,7 @@ class TestFrames(unittest.TestCase):
         self.assertTrue(math.isfinite(pub[1]["cycles"]))
         # One missing record is bridged (max_gap_rec), so the arc is the one begun at window 100.
         self.assertEqual(lines, [])
+        self.assertEqual(fl.sats[1].hop0, 100 * 4 * HPR)
    
 
 class FullCycleAndAbsolute(unittest.TestCase):
