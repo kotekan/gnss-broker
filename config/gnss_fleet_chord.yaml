@@ -607,7 +607,7 @@ common:
     # relabel --swap 52:56,...,119:123): the moved elements' entries follow their dishes. A
     # moved element's board input changed, so its entries are a starting point; take a new
     # snapshot once the models have settled under the epoch.
-    elem-shared-ref: config/elem_shared_ref_20261216_ghrecable.json
+    elem-shared-ref: config/elem_shared_ref_20261218_choco.json
     elem-shared-ref-mode: live
     # cx40's 100G address (the nodes' 25G subnet), where the search aggregator, the telemetry
     # gather and the broker run. 127.0.0.1, the generator default, would point every node at
