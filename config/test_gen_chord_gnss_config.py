@@ -3491,6 +3491,50 @@ def test_n2_project_lane_inchannel_deflate():
     )
 
 
+def test_lane_meas():
+    """--lane-meas: both GPUs' stages write lane_meas_buf, a whole number of records after the
+    header, into a rawFileWrite under <record_dir>/lanemeas; refused without the in-channel
+    update; absent, no key or stage is written."""
+    if kotekan_src.SRC is None:
+        print("  [SKIP] node config: no kotekan tree to render the base from")
+        return
+    on = ["--n2-project-source", "lanes", "--proj-mean", "--fleet-lanes", "--n2-project-noise-model",
+          "--n2-project-lane-inchannel"]
+    exc, cfg = _lane_transfer_node(flags=on + ["--lane-meas", "--lane-meas-move", "0.002"])
+    check(exc is None, "the node config generates (%s)" % exc)
+    if exc is not None:
+        return
+    for g in (0, 1):
+        p = cfg["gnss_n2_project"]["proj_%d" % g]
+        n = len(p["stations"])
+        head = 64 + (4 * n + 7) // 8 * 8
+        buf = cfg.get(p.get("lane_meas_buf"), {})
+        sink = cfg.get("gnss%d_lanemeas_sink" % g, {})
+        check(
+            p.get("lane_meas_move") == 0.002
+            and p.get("lane_meas_max_age_s") == 60.0
+            and buf.get("frame_size", 0) > head
+            and (buf["frame_size"] - head) % (160 + 8 * n) == 0
+            and sink.get("kotekan_stage") == "rawFileWrite"
+            and sink.get("in_buf") == p["lane_meas_buf"]
+            and sink.get("base_dir", "").endswith("/lanemeas"),
+            "--lane-meas: gpu%d's GnssN2Project writes lane_meas_buf into a rawFileWrite" % g,
+        )
+    exc, cfg = _lane_transfer_node(flags=on)
+    check(
+        exc is None
+        and not any(k.startswith("lane_meas") for g in (0, 1)
+                    for k in cfg["gnss_n2_project"]["proj_%d" % g])
+        and not any(k.endswith("_lanemeas_sink") for k in cfg),
+        "without the flag no lane_meas key or sink is written",
+    )
+    exc, _ = _lane_transfer_node(flags=on[:-1] + ["--lane-meas"])
+    check(
+        exc is not None and "--lane-meas needs --n2-project-lane-inchannel" in exc,
+        "--lane-meas without the in-channel update refused (%s)" % exc,
+    )
+
+
 def test_rows_subtract_form():
     """--rows-subtract 0 adds to GPU 0 alone a GnssN2RowsSubtract on its live blocks, lane basis
     and shared rows, its record buffer and a writer, with each row's channel ids from the

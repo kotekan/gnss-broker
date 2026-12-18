@@ -5859,6 +5859,28 @@ def main():
         "dump and written under <record_dir>/lanedump. 0 (default) = no dump",
     )
     ap.add_argument(
+        "--lane-meas",
+        action="store_true",
+        help="GnssN2Project records each transfer the in-channel update measured, as measured "
+        "(lane_meas_buf), a lane again when it has moved --lane-meas-move or after "
+        "--lane-meas-max-age-s, written under <record_dir>/lanemeas. Needs "
+        "--n2-project-lane-inchannel",
+    )
+    ap.add_argument(
+        "--lane-meas-move",
+        type=float,
+        default=4.4e-3,
+        metavar="RAD",
+        help="a lane's direction change between records (default %(default)s rad)",
+    )
+    ap.add_argument(
+        "--lane-meas-max-age-s",
+        type=float,
+        default=60.0,
+        metavar="S",
+        help="the longest time between records of a lane, and of a frame (default %(default)s)",
+    )
+    ap.add_argument(
         "--lane-dump-max-cand",
         type=int,
         default=96,
@@ -7074,6 +7096,34 @@ def main():
                     "  gpu%d: lane dump over %d channels, %.1f MB/frame every %.1f s\n"
                     % (_gpu, _nch, (64 + _nch * _slot) / 1e6, args.lane_dump_period_s)
                 )
+            if args.lane_meas and _nch:
+                if not args.n2_project_lane_inchannel:
+                    raise SystemExit("--lane-meas needs --n2-project-lane-inchannel")
+                # The measured lanes (GnssN2Project.hpp): 512 records a frame to the sink core.
+                _lm_buf = "gnss%d_lanemeas_buf" % _gpu
+                out[_lm_buf] = {
+                    "kotekan_buffer": "standard",
+                    "num_frames": 8,
+                    "frame_size": 64
+                    + (4 * len(_st) + 7) // 8 * 8
+                    + 512 * (160 + 8 * len(_st)),
+                }
+                _stage["lane_meas_buf"] = _lm_buf
+                _stage["lane_meas_move"] = float(args.lane_meas_move)
+                _stage["lane_meas_max_age_s"] = float(args.lane_meas_max_age_s)
+                out["gnss%d_lanemeas_sink" % _gpu] = {
+                    "kotekan_stage": "rawFileWrite",
+                    "in_buf": _lm_buf,
+                    "base_dir": (args.record_dir or cfg["runtime"]["record_dir"])
+                    + "/lanemeas",
+                    "file_name": "%s_gnss%d_lanemeas" % (args.node, _gpu),
+                    "file_ext": "raw",
+                    "prefix_hostname": False,
+                    "num_frames_per_file": 60,
+                    "continue_numbering": True,
+                    "create_base_dir": True,
+                    "cpu_affinity": [_pool[(_gpu + 7) % len(_pool)]],
+                }
             if args.proj_mean and _nch:
                 # The basis record (GnssN2Project.hpp) 1:1 with the correlation frames, and
                 # N2Accumulate's mean projector per bin (N2Accumulate.hpp), to the sink core.
