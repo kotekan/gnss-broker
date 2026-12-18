@@ -60,6 +60,9 @@ def manifest(nodes, extra=None):
     # The tests place the W dumps per node (six(): cx51 alone); the repo's common may set them
     # for every node (12-18).
     man["common"].pop("pw-relay", None)
+    # The tests pin their own switches: comb-worst-case off unless a test turns it on (the repo's
+    # common has it on since 12-18).
+    man["common"]["comb-worst-case"] = False
     man.update(extra or {})
     return man
 
@@ -290,6 +293,10 @@ def test_repo_chains_follow_the_fleet():
     fl = eight()
     probs = gen_fleet.check_chains(fl)
     check(probs == [], "the repo's chains yaml follows the fleet (%s)" % probs)
+    # The repo's manifest as it stands, its switches whatever they are (comb-worst-case on, 12-18).
+    with open(gf.MANIFEST) as fh:
+        probs = gen_fleet.check_chains(gf.Fleet(yaml.safe_load(fh)))
+    check(probs == [], "the repo's chains yaml follows the repo's own manifest (%s)" % probs)
     with tempfile.TemporaryDirectory() as d:
         cfg = chains_cfg()
         cfg["chains"]["gps_l5"][

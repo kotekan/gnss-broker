@@ -4584,7 +4584,8 @@ _FLEET_NODE_CONFIGS = {}
 
 
 def _fleet_node_config(node, extra=()):
-    """`node`'s config as the repo's manifest generates it (gen_fleet --print-cmd), in process
+    """`node`'s config as the repo's manifest generates it (gen_fleet --print-cmd, less its
+    --comb-worst-case: a caller that wants it passes it in `extra`), in process
     with the probes stubbed and this module's pinned combs: (parsed config, stderr, text).
     Memoized (a flag-on render is 17 renders): callers must not change what it returns."""
     key = (node, tuple(extra))
@@ -4602,6 +4603,9 @@ def _fleet_node_config_uncached(node, extra):
     argv = shlex.split(p.stdout.strip().splitlines()[0])[2:]
     i = argv.index("--out")
     del argv[i : i + 2]
+    # The callers pin the switch: the repo's manifest has comb-worst-case on since 12-18, and a
+    # caller that wants it passes --comb-worst-case in `extra`.
+    argv = [x for x in argv if x != "--comb-worst-case"]
     real = {n: getattr(g, n) for n in _LIVE_NAMES}
     for n in _LIVE_NAMES:
         setattr(g, n, lambda *a, **k: None)

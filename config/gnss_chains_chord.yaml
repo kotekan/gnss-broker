@@ -59,6 +59,9 @@ common:
     # 10 min, so collect every 6 h: four stops a day, and the cycles left meanwhile are a few MB.
     gc-interval-s: 21600
     time0-endpoint: telescope/time0_ns
+    # The broker appends each new F-engine start to the frame0 ledger, exact to the ns (KV 12-18;
+    # replaces the cx40 gnss-frame0-sync timer). CHORD broker only.
+    frame0-ledger: /home/kvand/gnss/builds/gw1202/frame0.json
     hops-per-sec: 195312.5         # F-engine record geometry, not a signal property
   # The boresight is read from the nodes' running config (telescope.dish_coelev_deg) at start
   # and every 10 minutes (--boresight telescope, the default); every transit guard keys on it.

@@ -112,7 +112,7 @@ common:
     # then puts every chain on both GPUs. Needs stages that find their channels at run time
     # (not in the current binary: its check-config fails on such a config). ~30 s per node to
     # generate (17 renders).
-    comb-worst-case: false
+    comb-worst-case: true    # KV 12-18: one config for every node; the stages find their comb at start
     # BeiDou-3S M2-S (C58) on its own codes (beidou3sCode.hpp, measured from the sky 11-28): the root
     # key bds3s_prns, which every stage that builds a replica bank reads. C58 is in the prns of
     # bds_b2a (search-seeded), bds_b2b and bds_b3i (seeded from bds_b2a's track).
@@ -143,7 +143,7 @@ common:
     # keep: bffs's power-outlier test flaps and flags our strongest elements. Needs the relay running on
     # cx40 (scripts/gnss/site/gnss_bad_inputs_relay.py, systemd/gnss-bad-inputs-relay.service), which
     # posts bffs's list less the inputs flagged by power-outlier alone. Turn on at a node_up cycle only.
-    gnss-bad-inputs-relay: false
+    gnss-bad-inputs-relay: true    # KV 12-18: ignore power-outlier-only flags
     # Data symbols streamed from the gx10's bladeRF receiver (scripts/gnss/site/nav_symbol_relay.py):
     # the chains named take them on <chain>inject/set_nav_symbols and wipe them from the replica
     # (gnssTrackChain.hpp); their brokers need dr-nav-symbols. B3I: the site streams D1 (NSYM sig 7)
