@@ -338,6 +338,60 @@ class TestClosureRepair(unittest.TestCase):
             shutil.rmtree(d, ignore_errors=True)
 
 
+class TestPerSat(unittest.TestCase):
+    """--per-sat: a later pair forms only the hops an earlier one does not hold."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        write_band(self.d, "gal_e5a", n=800)
+        write_band(self.d, "gal_e6", n=800)
+        write_band(self.d, "gal_e1c", n=400)
+
+    def tearDown(self):
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def _arcs(self, *extra):
+        out = os.path.join(self.d, "tec")
+        argv = [
+            "gnss_tec_chord.py",
+            "--obs-dir",
+            self.d,
+            "--day",
+            DAY,
+            "--since-h",
+            "1e6",
+        ]
+        argv += ["--pair", "gal_e5a:gal_e1c", "--pair", "gal_e5a:gal_e6", "--no-plot"]
+        argv += ["--out", out] + list(extra)
+        old = sys.argv
+        sys.argv = argv
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                gtc.main()
+        finally:
+            sys.argv = old
+        with open(out + "_arcs.json") as fh:
+            return {s["pair"]: s["n"] for s in json.load(fh)}
+
+    def test_independent(self):
+        self.assertEqual(
+            self._arcs(), {"gal_e5a x gal_e1c": 400, "gal_e5a x gal_e6": 800}
+        )
+
+    def test_per_sat(self):
+        self.assertEqual(
+            self._arcs("--per-sat"),
+            {"gal_e5a x gal_e1c": 400, "gal_e5a x gal_e6": 400},
+        )
+
+    def test_best_list_is_ordered_per_system(self):
+        first = {}
+        for p in gtc.BEST_PAIRS:
+            first.setdefault(gtc.SYSOF[p.split("_")[0]], p)
+        self.assertEqual(first["G"], "gps_l5:gps_l1ca")
+        self.assertEqual(first["E"], "gal_e5a:gal_e1c")
+
+
 class TestPromptGate(unittest.TestCase):
     """#270: a data chain with no bit source is also admitted on its prompt C/N0."""
 

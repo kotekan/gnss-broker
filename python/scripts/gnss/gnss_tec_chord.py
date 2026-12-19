@@ -113,6 +113,24 @@ SYSOF = {"gps": "G", "gal": "E", "bds": "C", "glo": "R"}
 # its own pair of carriers (freq_hz), or L3OC x L2OC (0.0202, the K slots only): pass
 # --pair glo_l2of:glo_l1of (lower frequency first, as the others) or --pair glo_l3oc:glo_l2oc.
 DEFAULT_PAIRS = ["gal_e5a:gal_e1c", "bds_b2a:bds_b3i", "gps_l5:gps_l2c"]
+# The default since 2026-12-19 (KV): the best pair each satellite has, per satellite and
+# epoch (--per-sat). In each system, in this order, a pair takes the grid hops of a satellite
+# that no pair before it holds in a kept arc. Against DRAO on 2026-12-17/18 (shape rms TECU at
+# el >= 30): E5a x E1C 0.19-0.28; L5 x L1 C/A 0.26-0.29, but L5 is on GPS IIF and III only,
+# and L2C x L1 C/A (0.40) adds the IIR-M satellites; L2OF x L1OF 0.29 where the reference
+# receiver supplies the bits; L3OC x L2OC 1.9-2.4, the last resort. BeiDou (no truth at DRAO):
+# B2a x B1I is BeiDou-3 only, B3I x B1I (1-s noise 0.012 TECU) adds BeiDou-2. E5a x E6 for a
+# Galileo satellite without an E1C arc. Each arc's "pair" in _arcs.json says which it is.
+BEST_PAIRS = [
+    "gal_e5a:gal_e1c",
+    "gal_e5a:gal_e6",
+    "gps_l5:gps_l1ca",
+    "gps_l2c:gps_l1ca",
+    "bds_b2a:bds_b1i",
+    "bds_b3i:bds_b1i",
+    "glo_l2of:glo_l1of",
+    "glo_l3oc:glo_l2oc",
+]
 # Data chains folded on the squares with no bit source (fleetadr): their coherent C/N0 is taken
 # across unwiped bits and reads ~27 dB under the prompt, so the cn0_kcoh gate alone drops a
 # lit satellite. On 2026-12-18 02-13Z, above 10 deg, it dropped 7.6 % of gps_l1ca rows and
@@ -439,7 +457,21 @@ def main():
         default=[],
         help="band pair A_BAND:B_BAND by chain name (e.g. gal_e5a:gal_e6), repeatable; "
         "each band's <obs-dir>/<band>_<day>.jsonl must exist. Any --pair replaces the "
-        "default list (%s)" % ", ".join(DEFAULT_PAIRS),
+        "best-pair-per-satellite list (%s, with --per-sat)" % ", ".join(BEST_PAIRS),
+    )
+    ap.add_argument(
+        "--per-sat",
+        action="store_true",
+        help="take the pairs in the order given as a preference: in each system, a pair "
+        "keeps only the grid hops of a satellite that no earlier pair holds in a kept arc "
+        "(on by default with the default list; with --pair, every pair is formed "
+        "independently unless this is given)",
+    )
+    ap.add_argument(
+        "--legacy-default",
+        action="store_true",
+        help="the pre-2026-12-19 default list (%s), every pair independent"
+        % ", ".join(DEFAULT_PAIRS),
     )
     ap.add_argument("--since-h", type=float, default=6.0)
     ap.add_argument(
@@ -539,7 +571,15 @@ def main():
 
     day = args.day or time.strftime("%Y%m%d", time.gmtime())
     since = time.time() - args.since_h * 3600.0
-    pairs = [p.split(":") for p in (args.pair or DEFAULT_PAIRS)]
+    if args.pair:
+        plist, per_sat = args.pair, args.per_sat
+    elif args.legacy_default:
+        plist, per_sat = DEFAULT_PAIRS, args.per_sat
+    else:
+        plist, per_sat = BEST_PAIRS, True
+    pairs = [p.split(":") for p in plist]
+    # --per-sat: (sys, prn) -> grid hops held in a kept arc of an earlier pair
+    claimed = collections.defaultdict(set)
     max_gap_hops = int(args.max_gap_s * GRID_HOPS / GRID_SECONDS)
     rbands = {x.strip() for x in args.repair_bands.split(",") if x.strip()}
 
@@ -614,6 +654,12 @@ def main():
         boundaries, short = collections.Counter(), collections.Counter()
         repaired = collections.Counter()
         for prn in sorted(set(A) & set(B)):
+            A, B = data[a], data[b]
+            cl = claimed.get((sysid, prn)) if per_sat else None
+            if cl:
+                # This satellite's hops that an earlier pair holds are not formed again.
+                A = {prn: {h: v for h, v in A[prn].items() if h not in cl}}
+                B = {prn: {h: v for h, v in B[prn].items() if h not in cl}}
             # Each satellite's own carriers: an FDMA satellite's wavelengths and lever move
             # with its k (up to 0.4 % at L1OF's k = +8), and its Doppler cycles are its own.
             fa_p, fb_p = freq_hz(a, prn), freq_hz(b, prn)
@@ -708,6 +754,8 @@ def main():
                         )
                     )
                 boundaries[w] += 1
+                if per_sat:
+                    claimed[(sysid, prn)].update(seg)
                 summary.append(
                     {
                         "pair": "%s x %s" % (a, b),
