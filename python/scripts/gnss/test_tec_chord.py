@@ -338,5 +338,59 @@ class TestClosureRepair(unittest.TestCase):
             shutil.rmtree(d, ignore_errors=True)
 
 
+class TestPromptGate(unittest.TestCase):
+    """#270: a data chain with no bit source is also admitted on its prompt C/N0."""
+
+    ROWS = [
+        # (cn0_kcoh, cn0_prompt, fleet_present): lit, kcoh low across the bits
+        (5.0, 43.0, True),
+        # kcoh passes on its own
+        (20.0, None, False),
+        # prompt too weak
+        (5.0, 30.0, True),
+        # fleet absent (a dead PRN's ADR)
+        (5.0, 43.0, False),
+        # no estimate at all
+        (None, None, True),
+    ]
+
+    def _load(self, prompt_min):
+        d = tempfile.mkdtemp()
+        try:
+            path = os.path.join(d, "gps_l1ca_%s.jsonl" % DAY)
+            with open(path, "w") as fh:
+                for k, (kc, cp, fp) in enumerate(self.ROWS):
+                    row = {
+                        "t": T0 + k,
+                        "prn": PRN + k,
+                        "fadr_g_hop": (k + 1) * gtc.GRID_HOPS,
+                        "fadr_g_dop_cycles": 1.0,
+                        "fadr_arc": 1,
+                        "fadr_hop0": gtc.GRID_HOPS,
+                        "cn0_kcoh_dbhz": kc,
+                        "cn0_prompt_dbhz": cp,
+                        "fleet_present": fp,
+                    }
+                    fh.write(json.dumps(row) + "\n")
+            out, n, kept = gtc.load(path, 0.0, 15.0, prompt_min)
+            return sorted(out), n, kept
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_kcoh_only(self):
+        prns, n, kept = self._load(None)
+        self.assertEqual((n, kept), (5, 1))
+        self.assertEqual(prns, [PRN + 1])
+
+    def test_prompt_admits_a_lit_present_row(self):
+        prns, n, kept = self._load(35.0)
+        self.assertEqual((n, kept), (5, 2))
+        self.assertEqual(prns, [PRN, PRN + 1])
+
+    def test_gated_bands(self):
+        self.assertIn("gps_l1ca", gtc.PROMPT_GATED)
+        self.assertNotIn("gps_l5", gtc.PROMPT_GATED)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

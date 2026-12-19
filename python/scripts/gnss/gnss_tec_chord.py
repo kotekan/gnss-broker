@@ -113,11 +113,18 @@ SYSOF = {"gps": "G", "gal": "E", "bds": "C", "glo": "R"}
 # its own pair of carriers (freq_hz), or L3OC x L2OC (0.0202, the K slots only): pass
 # --pair glo_l2of:glo_l1of (lower frequency first, as the others) or --pair glo_l3oc:glo_l2oc.
 DEFAULT_PAIRS = ["gal_e5a:gal_e1c", "bds_b2a:bds_b3i", "gps_l5:gps_l2c"]
+# Data chains folded on the squares with no bit source (fleetadr): their coherent C/N0 is taken
+# across unwiped bits and reads ~27 dB under the prompt, so the cn0_kcoh gate alone drops a
+# lit satellite. On 2026-12-18 02-13Z, above 10 deg, it dropped 7.6 % of gps_l1ca rows and
+# 13.5 % of bds_b1i rows (prompt C/N0 p50 43 dB-Hz), against 0.7 % on gps_l5. A row of these
+# also passes on the prompt C/N0 with the fleet present (#270).
+PROMPT_GATED = ("gps_l1ca", "bds_b1i", "sbas_l1")
 
 
-def load(path, since_s, cn0_min):
+def load(path, since_s, cn0_min, prompt_min=None):
     """One band's file -> ({prn: {g_hop: (g_dop_cycles, arc, t, az, el)}}, rows, kept), with
-    arc = (fadr_arc, fadr_hop0)."""
+    arc = (fadr_arc, fadr_hop0). prompt_min: a row whose cn0_kcoh fails the gate is still
+    kept if its cn0_prompt_dbhz >= prompt_min with fleet_present (None: kcoh only)."""
     out = collections.defaultdict(dict)
     n = kept = 0
     with open(path) as fh:
@@ -139,7 +146,11 @@ def load(path, since_s, cn0_min):
             # and it reads as tens of TECU per minute of "ionosphere".
             cn = d.get("cn0_kcoh_dbhz")
             if cn is None or cn < cn0_min:
-                continue
+                cp = d.get("cn0_prompt_dbhz")
+                if prompt_min is None or cp is None or cp < prompt_min:
+                    continue
+                if not d.get("fleet_present"):
+                    continue
             # The arc key is (fadr_arc, fadr_hop0), never fadr_arc alone. FleetAdr forgets a
             # satellite absent for 30 s and its arc counter restarts, so "arc 1" before and
             # after a dropout are two accumulators with unrelated origins; keyed on the id
@@ -441,6 +452,15 @@ def main():
         "signal (L2C CM, B3I, L1 C/A), so 25 cut 10 %% of their samples into holes; "
         "--max-noise-tecu still drops a replica on noise",
     )
+    ap.add_argument(
+        "--prompt-min",
+        type=float,
+        default=35.0,
+        help="for the data chains with no bit source (%s): a row that fails --cn0-min is "
+        "still used if its cn0_prompt_dbhz is at least this (dB-Hz) and the fleet is "
+        "present, since their cn0_kcoh is taken across unwiped bits; a negative value "
+        "turns this off" % ", ".join(PROMPT_GATED),
+    )
     ap.add_argument("--min-arc-s", type=float, default=300.0)
     ap.add_argument(
         "--max-gap-s",
@@ -551,7 +571,8 @@ def main():
             path = os.path.join(args.obs_dir, "%s_%s.jsonl" % (b, d_))
             if not os.path.exists(path):
                 sys.exit("no such observables file: %s" % path)
-            one, n1, k1 = load(path, since, args.cn0_min)
+            pm = args.prompt_min if b in PROMPT_GATED and args.prompt_min >= 0 else None
+            one, n1, k1 = load(path, since, args.cn0_min, pm)
             # Keyed on the grid hop, so a hop reported in both files (the roll is by wall
             # clock, the hop by the F-engine) lands once; the arc key rides along unchanged.
             for prn, hops in one.items():
