@@ -57,8 +57,9 @@ aggregator:
         aggregator-cores: "20,21,52,53"
         aggregator-pool-cores: "24,25,26,27,56,57,58,59"
         # Searches beside the L5 one, on the same merged comb:
-        #   GAL_E5A_Q          gal_e5a_search, read by gal_e5a under detectors-monitor (#191 step 1,
-        #                      since 10-18); drop it when that ends.
+        # (12-20 KV: dropped GAL_E5A_Q, gal_e5a_search, read by gal_e5a under detectors-monitor
+        # for #191 step 1 since 10-18: log-only, ~32% of the aggregator's CPU. Restore it, and
+        # gal_e5a's detectors / detectors-monitor / narrow-search keys, to re-run that check.)
         # (12-20 KV: dropped GPS_L5_Q:131,133,135, the WAAS GEOs' 10-20 test search: no chain hinted
         # it, "0/3 PRNs hinted"; sbas_l5 tracks SBAS_L5_I_MC from the model.)
         #   BDS_B2A_P:58       bds_b2a_search, BeiDou-3S M2-S (C58) on its own B2a pilot code
@@ -70,7 +71,6 @@ aggregator:
         #                      rising satellite is found in one 16 ms window over all 2046 chips,
         #                      not by stepping its clock offset 0.45 us every 30 s (KV 12-06).
         aggregator-extra-search:
-            - GAL_E5A_Q
             - "BDS_B2A_P:58"
             - "CS_1176:25,53,239,456,462,1437,1458,4,1556,24,1320"
         # Searches on a comb of their own, every node's --search-band feed for that signal (common
