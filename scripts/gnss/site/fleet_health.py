@@ -4,14 +4,17 @@
     */5 * * * * flock -n /var/tmp/gnss-logs/.fleet_health.lock /home/kvand/gnss/venv/bin/python3 \\
         /home/kvand/gnss/gnss-broker/scripts/gnss/site/fleet_health.py
 
-It changes nothing. Each run writes the whole state to --status (JSON) and appends one line to
---log for each check that turns bad ("ALERT") or recovers ("OK"), so the log reads as a list of
-incidents. Checks, each the symptom of a failure seen on 12-11:
+It changes nothing on the fleet. Each run writes the whole state to --status (JSON) and appends
+one line to --log for each check that turns bad ("ALERT"), recovers ("OK") or has been bad for
+--persist-s ("PERSISTENT"), so the log reads as a list of incidents; while any check is
+persistently bad, --persist-flag lists them (the file sessions read at pickup). Checks, each the symptom of a failure seen on 12-11:
 
   pin     per band, the cross-instance coherence R of the nodes' shared element models
           (GET /<assembler>/get_elem_cal, the 09-28 snap_xinst construction). R < --min-r on a band
           with >= 4 warm instances means a model pinned on noise (a node started while the broker's
-          clock was wrong); only a node restart re-pins it.
+          clock was wrong); a fleet reference POST (elem_shared_ref.py) or a node restart re-pins
+          it. A band with no fleet reference has its Y half judged on shape (--min-sim), not R:
+          its Y phase is free (check_pin).
   clock   the broker's gps_l5 receiver clock, from the log tail: a held clock-frequency bias
           beyond --max-bias-hz, a forced re-bootstrap, or detections ignored as stale (the search's
           time base is not the receiver's: restart the aggregator).
@@ -59,19 +62,23 @@ def band_of(stage):
     return core or "gps_l5"
 
 
-def coherence(models):
+def coherence(models, with_sim=False):
     """R per polarisation of the shared models {instance: complex element vector}: the mean
-    phasor of each instance's phase against the fleet consensus (snap_xinst's construction)."""
+    phasor of each instance's phase against the fleet consensus (snap_xinst's construction).
+    with_sim also returns, per polarisation, the median shape similarity |<consensus, v>| of the
+    instances (1 = every model has the consensus's shape, whatever its global phase)."""
     if not models:
-        return [float("nan"), float("nan")]
+        nan2 = [float("nan"), float("nan")]
+        return (nan2, nan2) if with_sim else nan2
     n = max(set(len(v) for v in models.values()), key=lambda m: sum(len(v) == m for v in models.values()))
     models = {k: v for k, v in models.items() if len(v) == n}
     h = n // 2
-    out = []
+    out, sims = [], []
     for sl in (slice(0, h), slice(h, 2 * h)):
         vs = {k: v[sl] / np.linalg.norm(v[sl]) for k, v in models.items() if np.linalg.norm(v[sl]) > 0}
         if len(vs) < 4:
             out.append(float("nan"))
+            sims.append(float("nan"))
             continue
         keys = sorted(vs)
         ref = vs[keys[0]].copy()
@@ -80,27 +87,54 @@ def coherence(models):
             ref = acc / np.linalg.norm(acc)
         z = np.mean([np.exp(1j * np.angle(np.vdot(ref, vs[k]))) for k in keys])
         out.append(float(abs(z)))
-    return out
+        sims.append(float(np.median([abs(np.vdot(ref, vs[k])) for k in keys])))
+    return (out, sims) if with_sim else out
 
 
-def check_pin(nodes, min_r, young):
-    """young: nodes whose kotekan started too recently for their models to be judged."""
-    models, errors = {}, []
+def check_pin(nodes, min_r, young, min_sim=0.9):
+    """young: nodes whose kotekan started too recently for their models to be judged.
+
+    A band none of whose instances holds a fleet reference (fleet_ref mode off: the bands
+    elem_ref_cron.sh holds, glo_l2of since 11-12) is judged on X's phase and on Y's SHAPE only:
+    every per-PRN cal is anchored on element 0 (an X input), so the Y half's global phase is
+    each instance's own pin, the mean X-Y polarisation phase of the satellites it held when its
+    model matured. On an FDMA band each GPU holds different satellites, so those phases differ,
+    and each PRN's pol_w absorbs the difference exactly (12-20: 127 instance pairs on glo_l2of,
+    the pol_w phase difference = minus the Y-offset difference, 7 deg rms); the lanes are
+    measured element vectors, not the shared model. A Y half without a reference whose shape
+    the instances share (median similarity >= --min-sim) is healthy whatever its R."""
+    models, errors, has_ref = {}, [], {}
     for n in nodes:
         try:
             for st in assemblers(n):
                 d = json.loads(get("http://%s:12048/%s/get_elem_cal" % (n, st)))
                 if d.get("shared_warm") and d.get("g_shared"):
                     v = np.array([complex(a, b) for a, b in d["g_shared"]])
-                    models.setdefault(band_of(st), {})[(n, st)] = v
+                    band = band_of(st)
+                    models.setdefault(band, {})[(n, st)] = v
+                    mode = (d.get("fleet_ref") or {}).get("mode", "off")
+                    has_ref[band] = has_ref.get(band, False) or (mode not in (None, "off"))
         except Exception as e:
             errors.append("%s: %s" % (n, repr(e)[:60]))
     res = {}
     for band, m in sorted(models.items()):
-        r = coherence(m)
+        r, sim = coherence(m, with_sim=True)
         settling = sorted({n for n, _ in m} & young)
-        bad = not settling and len(m) >= 4 and any(x == x and x < min_r for x in r)
-        res[band] = {"R": [round(x, 3) for x in r], "warm": len(m), "bad": bad, "settling": settling}
+        ref = has_ref.get(band, False)
+        # Per pol: judged on phase (R), except an unreferenced band's Y, judged on shape.
+        low = [
+            (x == x and x < min_r) if (ref or pol == 0) else (s == s and s < min_sim)
+            for pol, (x, s) in enumerate(zip(r, sim))
+        ]
+        bad = not settling and len(m) >= 4 and any(low)
+        res[band] = {
+            "R": [round(x, 3) for x in r],
+            "sim": [round(x, 3) for x in sim],
+            "ref": ref,
+            "warm": len(m),
+            "bad": bad,
+            "settling": settling,
+        }
     return res, errors
 
 
@@ -229,6 +263,27 @@ def main():
     ap.add_argument("--nodes", default=None, help="comma list (default: the fleet)")
     ap.add_argument("--choco-skip", default="", help="cx nodes not ours just now (comma list)")
     ap.add_argument("--min-r", type=float, default=0.95)
+    ap.add_argument(
+        "--min-sim",
+        type=float,
+        default=0.9,
+        help="pin: the median shape similarity below which a band without a fleet reference "
+        "has its Y half judged bad (its Y phase is free there; see check_pin)",
+    )
+    ap.add_argument(
+        "--persist-s",
+        type=float,
+        default=7200.0,
+        help="a check bad for longer than this is PERSISTENT: listed in --persist-flag (and "
+        "the status's 'persistent') and logged once as PERSISTENT",
+    )
+    ap.add_argument(
+        "--persist-flag",
+        default="/var/tmp/gnss-logs/fleet_health_PERSISTENT",
+        help="exists while any check is persistently bad, one line each; removed when none is. "
+        "Sessions read it at pickup: an ALERT line in --log alone reaches nobody (12-19/20: "
+        "glo_l2of read bad for 19 h unseen)",
+    )
     ap.add_argument("--settle-frames", type=float, default=21600.0,
                     help="judge a node's models only after this many frames (~15 min)")
     ap.add_argument("--max-bias-hz", type=float, default=50.0)
@@ -260,7 +315,7 @@ def main():
     # A model re-forms over minutes after a node (re)start; frames count up from 0 at ~24/s.
     young = {n for n, r in st["nodes"].items() if r.get("frames") is None or r["frames"] < a.settle_frames}
     for name, fn in (
-        ("pin", lambda: check_pin(nodes, a.min_r, young)),
+        ("pin", lambda: check_pin(nodes, a.min_r, young, a.min_sim)),
         ("clock", lambda: check_clock(a.broker_log, a.window_s, a.max_bias_hz)),
         ("broker_start", lambda: check_broker_start(a.broker_log, prev.get("broker_start"))),
         ("choco", lambda: check_choco(set(a.choco_skip.split(",")))),
@@ -274,7 +329,9 @@ def main():
         st["pin"], st["pin_errors"] = st["pin"]
     bad_now = {}
     for band, r in (st.get("pin") or {}).items():
-        bad_now["pin " + band] = (r.get("bad"), "R %s warm %d" % (r["R"], r["warm"]))
+        bad_now["pin " + band] = (r.get("bad"), "R %s sim %s%s warm %d" % (
+            r["R"], r.get("sim"), "" if r.get("ref", True) else " (no fleet ref: Y by shape)",
+            r["warm"]))
     for n, r in (st.get("nodes") or {}).items():
         bad_now["node " + n] = (r.get("bad"), "running %s advancing %s" % (r.get("running"), r.get("advancing")))
     for k in ("clock", "broker_start", "choco", "recv1"):
@@ -289,6 +346,36 @@ def main():
             elif b is False and was.get(k):
                 f.write("%s OK %s: %s\n" % (stamp, k, why))
     st["bad"] = {k: bool(b) for k, (b, _) in bad_now.items()}
+    # How long each check has been bad: carried from the previous run while it stays bad.
+    since_prev = prev.get("bad_since") or {}
+    now = st["t"]
+    st["bad_since"] = {
+        k: (since_prev.get(k, now) if was.get(k) else now) for k, b in st["bad"].items() if b
+    }
+    persistent = {
+        k: t0 for k, t0 in st["bad_since"].items() if now - t0 >= a.persist_s
+    }
+    st["persistent"] = sorted(persistent)
+    with open(a.log, "a") as f:
+        for k in sorted(persistent):
+            if k not in (prev.get("persistent") or []):
+                f.write("%s PERSISTENT %s: bad since %s (%.1f h): %s\n" % (
+                    stamp, k, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(persistent[k])),
+                    (now - persistent[k]) / 3600.0, bad_now[k][1]))
+    if persistent:
+        lines = [
+            "%s bad since %s (%.1f h): %s" % (
+                k, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0)), (now - t0) / 3600.0,
+                bad_now[k][1])
+            for k, t0 in sorted(persistent.items())
+        ]
+        tmpf = a.persist_flag + ".tmp"
+        with open(tmpf, "w") as f:
+            f.write("%s fleet_health: %d check(s) bad for over %.1f h\n%s\n" % (
+                stamp, len(lines), a.persist_s / 3600.0, "\n".join(lines)))
+        os.replace(tmpf, a.persist_flag)
+    elif os.path.exists(a.persist_flag):
+        os.remove(a.persist_flag)
     tmp = a.status + ".tmp"
     with open(tmp, "w") as f:
         json.dump(st, f, default=str)
