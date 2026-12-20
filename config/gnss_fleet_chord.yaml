@@ -59,8 +59,8 @@ aggregator:
         # Searches beside the L5 one, on the same merged comb:
         #   GAL_E5A_Q          gal_e5a_search, read by gal_e5a under detectors-monitor (#191 step 1,
         #                      since 10-18); drop it when that ends.
-        #   GPS_L5_Q:131,...   gps_l5_search, the WAAS GEOs on the L5 Q code (10-20 SBAS test, KV's
-        #                      call; sbas_l5 tracks SBAS_L5_I_MC from the model).
+        # (12-20 KV: dropped GPS_L5_Q:131,133,135, the WAAS GEOs' 10-20 test search: no chain hinted
+        # it, "0/3 PRNs hinted"; sbas_l5 tracks SBAS_L5_I_MC from the model.)
         #   BDS_B2A_P:58       bds_b2a_search, BeiDou-3S M2-S (C58) on its own B2a pilot code
         #                      (bds3s-prns below), hinted from its TLE pointing record by bds_b2a
         #                      (detectors-prns 58): the seed the model cannot give it (no clock).
@@ -71,7 +71,6 @@ aggregator:
         #                      not by stepping its clock offset 0.45 us every 30 s (KV 12-06).
         aggregator-extra-search:
             - GAL_E5A_Q
-            - "GPS_L5_Q:131,133,135"
             - "BDS_B2A_P:58"
             - "CS_1176:25,53,239,456,462,1437,1458,4,1556,24,1320"
         # Searches on a comb of their own, every node's --search-band feed for that signal (common
@@ -80,18 +79,11 @@ aggregator:
         #                      bds_b3i (detectors-prns 58), whose lock seeds bds_b2a and bds_b2b
         #                      (KV 11-29: lock at rise, not 1.5 h later from b2a's weak track).
         #                      Dropped once a site receiver relays C58 (about a week, KV 11-29).
-        #   GLO_L1OF:SLOT@k    glo_l1of_search, a trial (KV 12-07): GLONASS L1OF is at 1602 MHz +
-        #                      k x 562.5 kHz, above the F-engine's 1600 MHz Nyquist frequency from
-        #                      k = -3 up, where the analog chain is only 4-5 dB down, and those
-        #                      carriers show folded in freq_ids 8162..8191. The aggregator reads the
-        #                      taps as second-Nyquist-zone channels (SEARCH_BAND_ZONE2 in the
-        #                      generator), so the search runs at the true carriers. The 20 slots
-        #                      with k >= -3, as glo_l2of's row gives k; the four on k = -7 and -4
-        #                      are below Nyquist and not in it. No chain reads it yet: it scans
-        #                      only the slots something hints (fixtures/glo_l1).
+        # (12-20 KV: dropped GLO_L1OF, the 12-07 above-Nyquist trial search: no chain hinted it,
+        # "0/20 PRNs hinted"; glo_l1of tracks from the model. Its node taps go with search-band at
+        # the next node cycle; until then they send to a closed port 11240 and drop, never block.)
         aggregator-band-search:
             - "BDS_B3I:58"
-            - "GLO_L1OF:1@1,5@1,3@5,7@5,4@6,8@6,9@-2,13@-2,11@0,15@0,12@-1,16@-1,17@4,21@4,18@-3,22@-3,19@3,23@3,20@2,24@2"
         # B2a's 100-chip pilot secondary is per PRN, so the search measures each detection's
         # alignment (nh_sync): C58's clock is known only to ~1 ms, which cannot pick the period.
         # B3I's NH20 is the shared D1 one, which nh_sync refuses (no per-PRN code: the 14:51Z
@@ -125,10 +117,9 @@ common:
     # A second one-element search tap per GPU on B3I's covering channels (~7 per GPU, 1.4 MB/s), for
     # the aggregator's bds_b3i_search (aggregator-band-search). One more consumer of
     # host_voltage_buffer; like the primary tap it drops rather than blocks. Canary one node first.
-    # GLO_L1OF: the channels GLONASS L1OF folds onto (~4 per node), for glo_l1of_search.
+    # (GLO_L1OF's tap, for the dropped glo_l1of_search, removed 12-20.)
     search-band:
         - BDS_B3I
-        - GLO_L1OF
     # GnssN2Project's channel loop on two cpus per GPU, a hyperthread pair (#225): proj_0 15+47, proj_1 19+51,
     # num_workers 2. The single-thread stage ran at 87-95% of its core and its stalls tripped the capture
     # (11-25 "stream is out of step"). Needs a binary with 14face496. The pair is a whole physical core
