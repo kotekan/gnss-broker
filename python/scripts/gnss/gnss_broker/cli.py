@@ -1830,6 +1830,18 @@ def build_parser(description):
         "--combiner's status. 0 (default) = seeds for now.",
     )
     ap.add_argument(
+        "--dr-doppler-rate2",
+        action="store_true",
+        help="dead-reckon births, re-pins and slews also carry doppler_rate2_hz_s2, "
+        "the slope of the Doppler rate at ref_hop (Hz/s^2): the second difference of "
+        "the model's range rate over the three epochs the rate already uses. The "
+        "tracker's propagate_seed then follows the Doppler's curvature between seeds. "
+        "With the rate alone a seed is off by rate2 x dt^2 / 2 when the next one "
+        "replaces it (on gw_1202 at 2.1 s: 0.35 Hz median, 1.5 Hz at most), a step the "
+        "instances take on different frames. Only with trackers that read the field: "
+        "fits.tracker_phase_at counts its code term whether or not they do.",
+    )
+    ap.add_argument(
         "--decoded-eph-file",
         help="comma-separated decoded-ephemeris files (nav_decode.py --eph-out) or ephemeris "
         "cache directories (eph_cache.py, every *.json in it): their ephemerides join this "
@@ -1883,6 +1895,21 @@ def build_parser(description):
         "deweights the satellite's coarse measurements like a fine one "
         "(--rrate-coarse-deweight). Logged as JRR-KCOH. Needs --rrate-state; KCOH "
         "itself needs --telem-gather and noise probes. 0 (default) = off.",
+    )
+    ap.add_argument(
+        "--seed-at-lead-s",
+        type=float,
+        default=0.0,
+        help="schedule each pass's seeds: every seed carries at_hop, the F-engine hop "
+        "this many seconds after the POST, and each tracker switches to it on its "
+        "first frame at or after that hop, the same frame on every instance. "
+        "Unscheduled, a seed goes live on whichever frame each instance is building, a "
+        "frame or two apart, and until the last has it their replicas run on different "
+        "Dopplers. The lead must cover the hop axis's lag behind the trackers' frames "
+        "(the AXIS INST line, 0.3-0.7 s) and the POSTs themselves. A seed that arrives "
+        "after its hop is applied at once and counted by the tracker (get_prns "
+        "seeds_late, the SEED-AT line). A tracker without the field applies every seed "
+        "at once. Needs the hop axis. 0 (default) = unscheduled.",
     )
     ap.add_argument(
         "--seed-phase-transport",
