@@ -146,10 +146,6 @@ _FROZEN = dict(
     # Combined |A| below which a seeded PRN counts against its coast budget; used only when no
     # status row reports a significance (sig_of), since |A| is biased by the noise floor.
     drop_amplitude=0.3,
-    # Cadence (s) of the --element-archive-dir appends. The gains move on the calibration EMA
-    # (~1 s), but the beam traces the archive feeds move on the transit timescale, so 60 s loses
-    # nothing downstream and keeps the file to ~MB/day.
-    element_archive_every_s=60.0,
     # Veto a hold escape while the held track's incoherent amp_snr exceeds this absolute value. The
     # false lobes the escape exists to catch sit ~12 dB below the prompt, so a hold despreading at
     # full amplitude cannot be on one. amp_snr only: deep_snr stays coherent on a wrong lobe.
@@ -250,8 +246,8 @@ _FROZEN = dict(
     dr_slew_max_us=100.0,
     # Minimum seconds between /get_elements polls per chain (--element-poll; 0 = every cycle). The
     # gain table feeds only the display and the beam archive (itself throttled to
-    # element_archive_every_s), and the beam traces move on the transit timescale, so polling every
-    # cycle costs a GET per instance for nothing.
+    # --element-archive-every-s), and the beam traces move on the transit timescale, so polling
+    # every cycle costs a GET per instance for nothing.
     element_poll_every_s=20.0,
     # Leak (1/s) published to the C++ fleet loop. Sets both the noise mean-reversion time
     # (1/leak ~ 8 s) and the reachable-correction ceiling, trim_max = 0.25 x bandwidth / leak:
@@ -2127,9 +2123,19 @@ def build_parser(description):
         default="",
         help="append the raw per-element gain parts (u, p2, q per antenna) of present "
         "satellites and noise probes to <dir>/elem_<chain>_<YYYYMMDD>.jsonl (UTC "
-        "date) every element_archive_every_s (cli.py _FROZEN). Raw parts because the "
-        "beam map and peel solves are offline consumers, and a combined number cannot "
-        "be un-combined. Needs --element-poll. Empty (default) = no archive.",
+        "date) every --element-archive-every-s. Raw parts because the beam map and "
+        "peel solves are offline consumers, and a combined number cannot be "
+        "un-combined. Needs --element-poll. Empty (default) = no archive.",
+    )
+    ap.add_argument(
+        "--element-archive-every-s",
+        type=float,
+        default=60.0,
+        help="minimum seconds between --element-archive-dir appends; 0 = every poll "
+        "(element_poll_every_s, cli.py _FROZEN). A row is the combiner's ~1 s "
+        "calibration EMA at the poll. A MEO moves ~0.6 deg in 60 s, which its beam "
+        "traces tolerate. A LEO moves ~8 deg and an element's response against the "
+        "array changes within half a degree, so a LEO chain sets 0.",
     )
     # -- The comb DLL and the fleet (gnss_broker/combdll.py, fleetdll.py, fleet.py) ------------
     ap.add_argument(

@@ -482,8 +482,8 @@ def instr_element_poll(ctx):
                 every_s=120.0,
             )
             # Raw archive, present satellites and probes, every element_archive_every_s.
-            # Reopened per write: at one append a minute a persistent handle buys nothing,
-            # and a reopened one survives log rotation and NFS hiccups.
+            # Reopened per write: at one append a poll at most a persistent handle buys
+            # nothing, and a reopened one survives log rotation and NFS hiccups.
             if (
                 _etab
                 and ctx.args.element_archive_dir
