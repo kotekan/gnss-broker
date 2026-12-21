@@ -41,9 +41,9 @@ common:
     # bootstrap their clock at once and do not wait for the fit to re-measure it.
     clock-mod-store: /var/tmp/gnss-logs/clock_mod_epoch.json
     # Not a chain flag: each node's address on the 25 GbE data network, where the broker's REST
-    # calls and the gather's set_trim posts connect (gnss_broker/transport.py). The host names
-    # resolve to the 1 GbE site network, which other hosts' traffic saturates; URLs, logs and
-    # stores keep the names.
+    # calls, the gather's set_trim posts and the nav-symbol and lane relays connect
+    # (gnss_broker/transport.py). The host names resolve to the 1 GbE site network, which other
+    # hosts' traffic saturates; URLs, logs and stores keep the names.
     node-addrs:
         cx19: 10.225.1.19
         cx27: 10.225.1.27

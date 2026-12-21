@@ -71,6 +71,7 @@ import model_sources  # noqa: E402
 import protect_sources  # noqa: E402
 from gnss_broker import combs as stage_combs  # noqa: E402
 from gnss_broker import node_api  # noqa: E402
+from gnss_broker import transport  # noqa: E402
 
 FLEET = "config/gnss_fleet_chord.yaml"
 NODES = "config/chord_gnss_node.yaml"
@@ -973,6 +974,9 @@ def main():
         help="the checkout whose config/ and config/generated/ to read",
     )
     a = ap.parse_args()
+    # Each node on its node-addrs address (gnss_broker/transport.py).
+    with open(os.path.join(a.root, "config", "gnss_chains_chord.yaml")) as f:
+        transport.install_dns_cache(transport.node_addrs(yaml.safe_load(f)))
     r = Relay(a)
     if a.mode == "show":
         r.show()

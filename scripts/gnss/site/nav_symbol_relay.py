@@ -58,6 +58,9 @@ import yaml
 K = os.path.normpath(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..")
 )
+sys.path.insert(0, os.path.join(K, "python", "scripts", "gnss"))
+from gnss_broker import transport  # noqa: E402
+
 GEN = "config/generated/chord_gnss_%s_multi.yaml"
 # Records held for the capture writer. It writes to NFS, which can stall for minutes;
 # the receive thread never waits for it, and a record past this many is dropped and
@@ -707,6 +710,9 @@ def main():
         for t_arr, rec in read_capture(a.file):
             print(json.dumps(dict(t_arr=t_arr, **rec)))
     else:
+        # Each node on its node-addrs address (gnss_broker/transport.py).
+        with open(os.path.join(a.root, "config", "gnss_chains_chord.yaml")) as f:
+            transport.install_dns_cache(transport.node_addrs(yaml.safe_load(f)))
         Relay(a).run()
 
 

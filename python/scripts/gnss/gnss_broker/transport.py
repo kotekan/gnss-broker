@@ -7,6 +7,7 @@ import gzip
 import hashlib
 import http.client
 import io
+import ipaddress
 import json
 import re
 import socket
@@ -76,6 +77,20 @@ def install_dns_cache(addrs=None):
         return res
 
     socket.getaddrinfo = _cached
+
+
+def node_addrs(cfg):
+    """{host: IP address} from a chains yaml's common node-addrs (cfg parsed). ValueError on a
+    value that is not an IP address."""
+    addrs = (cfg.get("common") or {}).get("node-addrs") or {}
+    if not isinstance(addrs, dict):
+        raise ValueError("node-addrs: expected {host: address}, got %r" % (addrs,))
+    for host, addr in addrs.items():
+        try:
+            ipaddress.ip_address(str(addr))
+        except ValueError:
+            raise ValueError("node-addrs: %s: %r is not an IP address" % (host, addr))
+    return {str(h): str(a) for h, a in addrs.items()}
 
 
 def connect_url(url):

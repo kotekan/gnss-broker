@@ -26,7 +26,6 @@ logs the set of live chains whenever it changes, and the process exits 1 when no
 """
 import argparse
 import faulthandler
-import ipaddress
 import os
 import signal
 import sys
@@ -103,15 +102,10 @@ def load(path, cfg=None):
 def node_addrs(cfg):
     """common's node-addrs, {host: IP address}: every connection to that host goes to the
     address (transport.install_dns_cache). Exits on a value that is not an IP address."""
-    addrs = (cfg.get("common") or {}).get("node-addrs") or {}
-    if not isinstance(addrs, dict):
-        sys.exit("node-addrs: expected {host: address}, got %r" % (addrs,))
-    for host, addr in addrs.items():
-        try:
-            ipaddress.ip_address(str(addr))
-        except ValueError:
-            sys.exit("node-addrs: %s: %r is not an IP address" % (host, addr))
-    return {str(h): str(a) for h, a in addrs.items()}
+    try:
+        return transport.node_addrs(cfg)
+    except ValueError as e:
+        sys.exit(str(e))
 
 
 def run_chain(name, argv, rx, alive, pub=None):
