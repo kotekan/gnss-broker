@@ -466,6 +466,10 @@ class EndToEnd(unittest.TestCase):
             "http://127.0.0.1:%d/gnss0_bds_b3i_inject/set_nav_symbols"
             % node.server_port
         )
+        url_1i = (
+            "http://127.0.0.1:%d/gnss1_bds_b1i_inject/set_nav_symbols"
+            % node.server_port
+        )
         url_2of = (
             "http://127.0.0.1:%d/gnss0_glo_l2of_inject/set_nav_symbols"
             % node.server_port
@@ -479,6 +483,7 @@ class EndToEnd(unittest.TestCase):
             "BDS_B2B_I": [url],
             "GLO_L2P": [url_p],
             "BDS_B3I_NH": [url_3],
+            "BDS_B1I_NH": [url_1i],
             "GLO_L2OF_MC": [url_2of],
             "GLO_L1OF_MC": [url_1of],
         }
@@ -508,7 +513,8 @@ class EndToEnd(unittest.TestCase):
                     + R.pack(4, "G", 3, 9, 0, True, 500, [1])  # L5: no CHORD target
                     # GLONASS P: unresolved, and passed anyway (ACCEPT_UNRESOLVED).
                     + R.pack(5, "R", 10, 12, 7, False, 370000000000, [1, -1, -1])
-                    # B3I D1: 20 ms symbols on BDT, resolved from the subframe preamble.
+                    # B3I D1: 20 ms symbols on BDT, resolved from the subframe preamble; the
+                    # same message wipes B1I.
                     + R.pack(6, "C", 7, 24, 9, True, 70000000000, [-1, 1])
                     + R.pack(7, "C", 7, 25, 9, False, 70000000000, [1])  # held back
                     # GLONASS L2OF: one stream wipes both FDMA C/A chains, L2OF and L1OF.
@@ -518,7 +524,7 @@ class EndToEnd(unittest.TestCase):
                 th.join(2.0)
                 relay.drain_capture(2.0)
                 t0 = time.time()
-                while len(got) < 5 and time.time() - t0 < 2.0:
+                while len(got) < 6 and time.time() - t0 < 2.0:
                     time.sleep(0.01)
                 caps = [
                     r
@@ -528,7 +534,7 @@ class EndToEnd(unittest.TestCase):
         finally:
             R.targets = orig
             node.shutdown()
-        self.assertEqual(len(got), 5)
+        self.assertEqual(len(got), 6)
         posts = dict(got)
         self.assertEqual(
             posts["/gnss0_bds_b2b_inject/set_nav_symbols"],
@@ -538,10 +544,9 @@ class EndToEnd(unittest.TestCase):
             posts["/gnss1_glo_l2p_inject/set_nav_symbols"],
             [dict(prn=12, sym0=370000000000, signs="+--", stream_id=7)],
         )
-        self.assertEqual(
-            posts["/gnss0_bds_b3i_inject/set_nav_symbols"],
-            [dict(prn=24, sym0=70000000000, signs="-+", stream_id=9)],
-        )
+        d1 = dict(prn=24, sym0=70000000000, signs="-+", stream_id=9)
+        self.assertEqual(posts["/gnss0_bds_b3i_inject/set_nav_symbols"], [d1])
+        self.assertEqual(posts["/gnss1_bds_b1i_inject/set_nav_symbols"], [d1])
         glo = dict(prn=5, sym0=148000000000, signs="++-", stream_id=11)
         self.assertEqual(posts["/gnss0_glo_l2of_inject/set_nav_symbols"], [glo])
         self.assertEqual(posts["/gnss1_glo_l1of_inject/set_nav_symbols"], [glo])

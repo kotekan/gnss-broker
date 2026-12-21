@@ -155,7 +155,9 @@ common:
     # SBAS_L5_I_MC: the standalone's SBAS L5 I symbols (NSYM sig 13, 500 sps, one 2 ms symbol per code
     # period; KV 12-12); sbas_l5 posts dr-nav-symbols, its index in 1 ms periods (the generator's
     # NAV_SYMBOL_CHIPS).
-    nav-symbols: "BDS_B2B_I,BDS_B3I_NH,GLO_L2P,QZSS_L6D,QZSS_L6E,GLO_L2OF_MC,GLO_L1OF_MC,GW_1202,SBAS_L5_I_MC"
+    # BDS_B1I_NH: B1I carries B3I's D1 message, so the site's B3I stream (NSYM sig 7) wipes it too
+    # (KV 12-21); bds_b1i posts dr-nav-symbols, its index in 1 ms periods as on bds_b3i.
+    nav-symbols: "BDS_B2B_I,BDS_B3I_NH,BDS_B1I_NH,GLO_L2P,QZSS_L6D,QZSS_L6E,GLO_L2OF_MC,GLO_L1OF_MC,GW_1202,SBAS_L5_I_MC"
     # Every GPU's voltage copy holds each frame until it is 0.5 s old, so those symbols (~0.2-0.4 s
     # old at the relay) arrive first; host buffers +12 frames (~13.6 GB/node). Every node at once:
     # the fleet trim waits one window for a late node. Restart the broker after the cycle.
@@ -1056,6 +1058,7 @@ chains:
     - id: 14
       key: bds_b1i
       descriptor: BDS_B1I_NH
+      adr-full-cycle: signs
       prns: 6,7,8,11,12,13,14,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42
       dll-spacing-chips: 0.5
       telem-rows: 24
