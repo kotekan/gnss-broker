@@ -757,6 +757,10 @@ chains:
         rrate-feed-applied: 0
         rrate-coarse-deweight: 1.0
         rrate-command: true
+    # Every element poll (20 s) goes to the archive, not one in three: the per-element maps
+    # need about 0.3 deg cells, and rows 60 s apart are ~8 deg apart along a pass. No more
+    # GETs; the day file grows from ~1.5 to ~4.5 GB.
+        element-archive-every-s: 0
         trackers: fleet
         combiner: fleet
         spectrum-endpoints: fleet
