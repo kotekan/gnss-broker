@@ -9,6 +9,7 @@ resolved as broker_multi resolves it, must keep the carrier feeds off the comman
 that closes the carrier loop.
 """
 import os
+import socket
 import sys
 import tempfile
 
@@ -125,6 +126,36 @@ def test_iface_is_not_a_chain_flag():
     )
 
 
+def test_node_addrs():
+    """common `node-addrs:` sets where the process connects to each host
+    (transport.install_dns_cache); passed on as --node-addrs, every chain would refuse to
+    start."""
+    with tempfile.NamedTemporaryFile("w", suffix=".yaml") as fh:
+        fh.write(
+            "common:\n  node-addrs: {nodeaddr-test: 127.0.0.1}\n  interval: 2\n"
+            "chains:\n  a: {signal: gps_l5}\n"
+        )
+        fh.flush()
+        got = broker_multi.load(fh.name)
+        addrs = broker_multi.node_addrs(broker_multi.read(fh.name))
+    check(
+        got
+        == [("a", ["--interval", "2", "--signal", "gps_l5", "--dll-spacing", "0.5"])],
+        "common node-addrs: is dropped from the chains' flags (got %r)" % got,
+    )
+    check(addrs == {"nodeaddr-test": "127.0.0.1"}, "node-addrs read (got %r)" % addrs)
+    broker_multi.transport.install_dns_cache(addrs)
+    got = {ai[4][0] for ai in socket.getaddrinfo("nodeaddr-test", 80)}
+    check(got == {"127.0.0.1"}, "the name resolves to its address (got %r)" % got)
+    url = broker_multi.transport.connect_url("http://nodeaddr-test:12048/x?y=1")
+    check(url == "http://127.0.0.1:12048/x?y=1", "connect_url names the address (got %r)" % url)
+    try:
+        broker_multi.node_addrs({"common": {"node-addrs": {"cx19": "cx19-data"}}})
+        check(False, "a name for an address is refused")
+    except SystemExit:
+        check(True, "a name for an address is refused")
+
+
 def main():
     print("broker_multi.py slack interval checks")
     test_slack_interval()
@@ -134,6 +165,8 @@ def main():
     test_iface_is_not_a_chain_flag()
     print("dll-spacing from the chains table")
     test_dll_spacing_from_the_chains_table()
+    print("node-addrs")
+    test_node_addrs()
     if _fails:
         print("FAILED (%d)" % len(_fails))
         return 1

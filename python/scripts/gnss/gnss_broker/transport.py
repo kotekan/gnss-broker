@@ -39,17 +39,23 @@ _dns_cache = {}  # key -> (expiry, result)
 _dns_good = {}  # key -> result, last one that resolved (never expires)
 _dns_lock = threading.Lock()
 _dns_real = None
+# Host name -> the address to connect to it on (node-addrs, broker_multi). URLs, logs and
+# stores keep the name; only the connection moves.
+_addrs = {}
 
 
-def install_dns_cache():
-    """Wrap socket.getaddrinfo with a TTL cache. Idempotent but not locked: the first call
-    must precede any concurrent one (broker_multi installs it before any chain starts)."""
+def install_dns_cache(addrs=None):
+    """Wrap socket.getaddrinfo with a TTL cache, resolving each name in addrs ({name: IP})
+    as that address. Idempotent but not locked: the first call must precede any concurrent
+    one (broker_multi installs it before any chain starts)."""
     global _dns_real
     if _dns_real is not None:
         return
+    _addrs.update(addrs or {})
     _dns_real = socket.getaddrinfo
 
     def _cached(host, port, family=0, type=0, proto=0, flags=0):
+        host = _addrs.get(host, host)
         key = (host, port, family, type, proto, flags)
         now = time.time()
         with _dns_lock:
@@ -70,6 +76,17 @@ def install_dns_cache():
         return res
 
     socket.getaddrinfo = _cached
+
+
+def connect_url(url):
+    """url with its host replaced by the address install_dns_cache maps it to, for a URL that
+    another process (the gather) connects to."""
+    u = urllib.parse.urlsplit(url)
+    addr = _addrs.get(u.hostname)
+    if addr is None:
+        return url
+    netloc = addr if u.port is None else "%s:%d" % (addr, u.port)
+    return urllib.parse.urlunsplit(u._replace(netloc=netloc))
 
 
 # ---------------------------------------------------------------------------------------

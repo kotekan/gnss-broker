@@ -613,6 +613,18 @@ def main():
     check(rx2.trk("glo_l3oc", max_age_s=30.0, t_now=150.0) is None, "trk store ages out")
     check(rx2.trk("glo_l2oc", t_now=150.0) is None, "unknown chain: None")
 
+    # 15. A host in node-addrs is named by its address in the targets, which the gather
+    #     connects to itself.
+    transport._addrs["cx19"] = "10.225.1.19"
+    try:
+        pol, _ = run()
+    finally:
+        transport._addrs.clear()
+    check(
+        pol.get("targets") == ["http://10.225.1.19:12048/gnss0_inject/set_trim"],
+        "a node-addrs host's target names its address (%r)" % pol.get("targets"),
+    )
+
     print("-" * 70)
     if _fails:
         for f in _fails:

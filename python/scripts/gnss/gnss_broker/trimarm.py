@@ -28,7 +28,8 @@ import time
 import urllib.parse
 
 from gnss_broker import iface, node_api
-from gnss_broker.transport import _get, _log, _post, _log_rl, iface_unfenced, log_tag
+from gnss_broker.transport import _get, _log, _post, _log_rl, connect_url, iface_unfenced
+from gnss_broker.transport import log_tag
 
 # One GPU's channels lie on a stride-16 comb of 0.1953125-MHz channels, 3.125 MHz apart, so one
 # instance's correlation response repeats every 320 ns: a grating lobe 3.27 chips out at
@@ -94,15 +95,15 @@ def trim_targets(trackers, by_half=False):
     """The set_trim targets of a chain's policy: each tracker's own /set_trim; with by_half, a
     tracker on a GPU half whose inject host serves by chain (node_api.hosted()) as that half's
     {"url": "<host>/set_trim", "chain": <chain>}, which the gather batches with the other chains
-    that name the same url."""
+    that name the same url. A host in node-addrs is named by its address (connect_url)."""
     out = []
     for t in trackers:
         r = node_api.hosted(t) if by_half else None
         if r:
             base = node_api.host_base(r[0], r[1], r[3])
-            out.append({"url": base + "/set_trim", "chain": r[2]})
+            out.append({"url": connect_url(base + "/set_trim"), "chain": r[2]})
         else:
-            out.append("%s/set_trim" % t)
+            out.append(connect_url("%s/set_trim" % t))
     return out
 
 
