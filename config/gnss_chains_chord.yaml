@@ -1199,7 +1199,14 @@ chains:
   # (gnss_ephemeris.group_delay_s). Six GPUs hold two of the 22 channels, ten one; the fleet
   # loop sums them coherently, as on L2C.
     bds_b1i:
+    # The fleet ADR folds the plain prompt on the records whose replica had every data sign
+    # (fadr-full-cycle 2, REC_SIGNS), as on bds_b3i.
+        fadr-full-cycle: 2
         signal: bds_b1i
+        # The streamed D1 symbols' index on every seed, as on bds_b3i: B1I carries B3I's D1
+        # message, so the site's B3I stream (NSYM sig 7) wipes it too (KV 12-21). 20 ms bits over
+        # the 1 ms primary (BDS_B1I_NH: nav_frame_chips 2046, nav_symbol_chips 40920), in BDT.
+        dr-nav-symbols: true
         presence-admit-displaced: true
         seed-phase-transport: true
         dr-clock-adopt: true

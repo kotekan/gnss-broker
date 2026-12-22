@@ -75,7 +75,7 @@ HEAD = struct.Struct("<IHIBBHIHHqddd")
 SIG_DESC = {
     1: "GPS_L2C_CM",
     2: "BDS_B2B_I",
-    7: "BDS_B3I_NH",
+    7: ("BDS_B3I_NH", "BDS_B1I_NH"),  # one D1 message on B3I and B1I
     8: ("GLO_L2OF_MC", "GLO_L1OF_MC"),
     9: "GW_1202",
     10: "GLO_L2P",

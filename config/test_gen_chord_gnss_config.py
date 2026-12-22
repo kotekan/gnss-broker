@@ -1064,21 +1064,23 @@ def test_recipe_lines():
 
 
 def test_nav_symbol_lengths():
-    """A chain named in --nav-symbols gets set_nav_symbols_endpoint, and GLO_L2P and BDS_B3I_NH
-    also their frame and symbol lengths (NAV_SYMBOL_CHIPS: 1 ms frames, 4 ms and 20 ms
+    """A chain named in --nav-symbols gets set_nav_symbols_endpoint, and GLO_L2P, BDS_B3I_NH and
+    BDS_B1I_NH also their frame and symbol lengths (NAV_SYMBOL_CHIPS: 1 ms frames, 4 ms and 20 ms
     symbols); B2b-I keeps the default of one code period, so its injector carries neither key."""
     if kotekan_src.SRC is None:
         print("  [SKIP] node config: no kotekan tree to render the base from")
         return
     rows = {r.descriptor: r for r in gnss_chain_table.load()}
-    names = ("BDS_B2B_I", "GLO_L2P", "BDS_B3I_NH")
+    names = ("BDS_B2B_I", "GLO_L2P", "BDS_B3I_NH", "BDS_B1I_NH")
     sigs = ["%s:%s" % (d, rows[d].prns) for d in names]
     exc, cfg = _lane_transfer_node(
         signals=sigs,
         exempt="5940-6626,7982-8144",
         flags=["--epl-from-prompt", "--nav-symbols", ",".join(names)],
     )
-    check(exc is None, "cx51 generates with B2b-I, L2 P and B3I taking symbols (%s)" % exc)
+    check(
+        exc is None, "cx51 generates with B2b-I, L2 P, B3I and B1I taking symbols (%s)" % exc
+    )
     if exc is not None:
         return
     inj = {}
@@ -1093,6 +1095,7 @@ def test_nav_symbol_lengths():
     for desc, tag, lengths in (
         ("GLO_L2P", "glo_l2p", (5110, 20440)),
         ("BDS_B3I_NH", "bds_b3i", (10230, 204600)),
+        ("BDS_B1I_NH", "bds_b1i", (2046, 40920)),
     ):
         c = inj.get(desc, {})
         check(
