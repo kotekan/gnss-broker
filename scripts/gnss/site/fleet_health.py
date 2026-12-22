@@ -35,6 +35,9 @@ persistently bad, --persist-flag lists them (the file sessions read at pickup). 
           had to do, the free disk, whether the archiver writes, and whether the last fold's phase
           stage ran without errors: what it drops can be made again only while the raw files last,
           about 11 h. Reads nothing on cs00.
+  rec     the 10-ms record stream's receiver and direction table on this host (check_rec; nothing
+          while their units are not enabled and no node sends): the table's age, whether the
+          receiver answers, and for every GPU that sends, that its frames arrive and reach a file.
 
 --nodes defaults to the fleet (config/gnss_fleet.py hosts).
 """
@@ -228,6 +231,11 @@ def check_nodes(nodes, prev):
             r["frames"] = float(m.group(1)) if m else None
             m = re.search(rb"^kotekan_processpacketmask_samples_total\{[^}]*\} ([0-9.e+]+)", met, re.M)
             r["samples"] = float(m.group(1)) if m else None
+            r["rec_stream"] = {
+                h.decode() + "/" + what.decode(): float(v) for h, what, v in re.findall(
+                    rb'^kotekan_gnss_rec_stream_frames_total\{stage_name="/gnss(\d)_rec_stream",'
+                    rb'result="(packed|off)"\} ([0-9.e+]+)', met, re.M)
+            }
         except Exception as e:
             r["error"] = repr(e)[:60]
         res[n] = r
@@ -305,6 +313,67 @@ def check_cube(spool, max_fold_age, loop_log):
         "archiver": {"bad": newest > 120, "newest_file_age_s": round(newest)},
         "phase": {"bad": phase is not None and not phase.endswith(", 0 errors"), "last": phase},
     }
+
+
+def rec_senders(nodes, prev):
+    """The GPUs, [(node, "0"), ...], whose record stream was on from the last look to this one:
+    the count of packed frames rose and that of frames passed over while off did not."""
+    on = []
+    for n, r in sorted(nodes.items()):
+        now, was = r.get("rec_stream") or {}, (prev.get(n) or {}).get("rec_stream") or {}
+        for h in ("0", "1"):
+            p, o = h + "/packed", h + "/off"
+            if p in now and p in was and now[p] > was[p] and now.get(o) == was.get(o):
+                on.append((n, h))
+    return on
+
+
+def check_rec(senders, rec_dir, units, url, max_table_s, max_frame_s, max_file_s):
+    """{part: verdict} of the record stream on this host (docs/CHORD_REC_STREAM.md). A unit is
+    watched while it is enabled (its link below `units`), and both are while a node sends. With
+    the switch off on the nodes the receiver has nothing to do, and only has to be there."""
+    want = {u: os.path.lexists(os.path.join(units, "default.target.wants", "gnss-rec-%s.service" % u))
+            for u in ("dirs", "sum")}
+    if not (senders or any(want.values())):
+        return {}
+    now, res = time.time(), {}
+    try:
+        age = now - os.path.getmtime(os.path.join(rec_dir, "dirs.bin"))
+    except OSError:
+        age = None
+    res["table"] = {"bad": age is None or age > max_table_s,
+                    "age_s": None if age is None else round(age)}
+    if not (senders or want["sum"]):
+        return res
+    try:
+        met = get(url + "/metrics").decode()
+    except Exception as e:  # noqa: BLE001
+        res["receiver"] = {"bad": True, "issue": repr(e)[:100], "senders": len(senders)}
+        return res
+    res["receiver"] = {"bad": False}
+    if not senders:
+        return res
+    ages = {}
+    for labels, v in re.findall(r"^kotekan_gnss_rec_sum_half_age_seconds\{([^}]*)\} (\S+)", met, re.M):
+        labels = dict(re.findall(r'(\w+)="([^"]*)"', labels))
+        ages[labels["node"], labels["half"]] = float(v)
+    late = ["%s/%s %s" % (*k, "never" if k not in ages else "%.0f s ago" % ages[k])
+            for k in senders if not ages.get(k, 1e9) <= max_frame_s]
+    res["frames"] = {"bad": bool(late), "senders": len(senders), "none_from": late}
+    files = glob.glob(os.path.join(rec_dir, "sums", "*", "rec_*.grd*"))
+    # By name: an old file can be touched, and the name is the time.
+    newest = max(files, key=os.path.basename, default=None)
+    age = None if newest is None else now - os.path.getmtime(newest)
+    writing = re.search(r"^kotekan_gnss_rec_sum_writing\{[^}]*\} (\S+)", met, re.M)
+    res["file"] = {
+        "bad": age is None or age > max_file_s,
+        "newest": newest and os.path.basename(newest),
+        "age_s": None if age is None else round(age),
+    }
+    if writing and float(writing.group(1)) == 0.0:
+        res["file"].update(bad=True, issue="it does not write (disk nearly full, or an error: see"
+                                           " %s/gnss_rec_sum/state)" % url)
+    return res
 
 
 def bounded(check, wait_s=20.0):
@@ -432,6 +501,17 @@ def main():
     ap.add_argument("--cube-loop-log", default="/var/tmp/kvand-cubecompact/loop.log")
     ap.add_argument("--max-fold-age-s", type=float, default=7200.0,
                     help="cube: the oldest raw file not set aside (see check_cube)")
+    ap.add_argument("--rec-dir", default="/var/tmp/gnss-rec",
+                    help="rec: where the direction table and the sums are")
+    ap.add_argument("--rec-units", default=os.path.expanduser("~/.config/systemd/user"))
+    ap.add_argument("--rec-url", default="http://127.0.0.1:12149",
+                    help="rec: the receiver's REST (gnss-rec-sum.service)")
+    ap.add_argument("--max-dirs-age-s", type=float, default=60.0,
+                    help="rec: the direction table is new every 10 s, and runs out after 300")
+    ap.add_argument("--max-rec-age-s", type=float, default=60.0,
+                    help="rec: a GPU that sends has 24 frames a second")
+    ap.add_argument("--max-rec-file-age-s", type=float, default=300.0,
+                    help="rec: the newest file grows every second")
     ap.add_argument("--status", default="/var/tmp/gnss-logs/fleet_health.json")
     ap.add_argument("--log", default="/var/tmp/gnss-logs/fleet_health.log")
     ap.add_argument("--print", action="store_true", help="also print the state")
@@ -472,6 +552,12 @@ def main():
         st["cube"] = check_cube(a.cube_spool, a.max_fold_age_s, a.cube_loop_log)
     except Exception as e:
         st["cube"] = {"check": {"bad": True, "error": repr(e)[:120]}}
+    try:
+        st["rec"] = check_rec(rec_senders(st["nodes"], prev.get("nodes") or {}), a.rec_dir,
+                              a.rec_units, a.rec_url, a.max_dirs_age_s, a.max_rec_age_s,
+                              a.max_rec_file_age_s)
+    except Exception as e:
+        st["rec"] = {"check": {"bad": True, "error": repr(e)[:120]}}
     if isinstance(st.get("pin"), tuple):
         st["pin"], st["pin_errors"] = st["pin"]
     bad_now = {}
@@ -484,8 +570,10 @@ def main():
     for k in ("clock", "broker_start", "choco", "recv1", "inst_phase"):
         r = st.get(k) or {}
         bad_now[k] = (r.get("bad"), json.dumps({x: y for x, y in r.items() if x != "bad"})[:200])
-    for part, r in st["cube"].items():
-        bad_now["cube " + part] = (r["bad"], json.dumps({x: y for x, y in r.items() if x != "bad"}))
+    for name in ("cube", "rec"):
+        for part, r in st[name].items():
+            bad_now[name + " " + part] = (
+                r["bad"], json.dumps({x: y for x, y in r.items() if x != "bad"}))
     was = prev.get("bad") or {}
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     with open(a.log, "a") as f:
