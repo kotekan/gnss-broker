@@ -18,7 +18,8 @@ The nodes stop at nothing here: they drop what cx40 does not take.
 ## Start
 
 1. The binary: `~/gnss/builds/rec-stream/nodebuild/build.sh /home/kvand/gnss/builds/rec-sum kotekan` on
-   cf05. It needs no DPDK, and it must come from the same `gnssRecStream.hpp` version as the nodes'.
+   cf05. It needs no DPDK, and it must come from the same `gnssRecStream.hpp` version as the nodes'. Run
+   `ldd` on it on cx40 before the first start.
 2. The units: `sh scripts/gnss/site/systemd/install_user_units.sh`. This installs all GNSS units and starts none.
 3. On cx40: `systemctl --user enable --now gnss-rec-dirs.service gnss-rec-sum.service`.
 4. Then the nodes, one first: POST `{"enabled": true, "leave_out": []}` to
@@ -33,7 +34,7 @@ Start the receiver before the nodes: without it every half logs a line every 5 s
   what is missing (element model, directions), the open file, the free disk, all counters.
 - `gnss_rec_read.py --show FILE`, also on the open `.grd.part`: records received per half and why others
   are missing, and rows by kind. `gnss_rec_dirs.py --show /var/tmp/gnss-rec/dirs.bin`: the table's sources.
-- `fleet_health.py` watches both units while they are enabled: `rec table` (older than 60 s), `rec
+- `fleet_health.py` watches both units while they are enabled, or while a node sends: `rec table` (older than 60 s), `rec
   receiver` (no answer), and for every half that sends `rec frames` (none for 60 s) and `rec file` (the
   newest file rests for 5 min, or the stage cannot write).
 
