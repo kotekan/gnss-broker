@@ -97,7 +97,13 @@ class ArcRates(unittest.TestCase):
         r = arc_rates(359.99, 30.0, 0.01, 30.0, 1.0)
         self.assertAlmostEqual(r[0], 0.02, 6)
         self.assertEqual(arc_rates(10.0, 20.0, 10.0, 20.0, 4.0), (0.0, 0.0))
-        self.assertTrue(all(math.isfinite(x) for x in arc_rates(0.0, 90.0, 90.0, 89.5, 4.0)))
+
+    def test_at_the_zenith(self):
+        # Leaving along its own azimuth: el falls at the arc's rate, at 90 deg too.
+        for el0 in (90.0, 89.9999):
+            az_rate, el_rate = arc_rates(0.0, el0, 0.0, 88.0, 4.0)
+            self.assertAlmostEqual(el_rate, (88.0 - el0) / 4.0, 6, el0)
+            self.assertAlmostEqual(az_rate, 0.0, 6)
 
 
 if __name__ == "__main__":

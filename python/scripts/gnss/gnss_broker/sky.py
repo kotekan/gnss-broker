@@ -117,7 +117,13 @@ def arc_rates(az0, el0, az1, el1, dt):
     ch = max(math.cos(h0), 1e-9)  # azimuth has no meaning at the zenith itself
     return (
         math.degrees(k * (u[0] * math.cos(a0) - u[1] * math.sin(a0)) / ch),
-        math.degrees(k * u[2] / ch),
+        math.degrees(
+            k
+            * (
+                u[2] * math.cos(h0)
+                - (u[0] * math.sin(a0) + u[1] * math.cos(a0)) * math.sin(h0)
+            )
+        ),
     )
 
 
