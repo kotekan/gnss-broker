@@ -736,7 +736,7 @@ chains:
   # projection needs a lane of every satellite in the sky, and one that passes 20 deg from the
   # boresight leaves as much in the N2 as one that crosses it. The defaults' mask (a slot from
   # the horizon) holds up to 23 satellites with a known code at once, 13 in the median, against
-  # the row's 21 satellite slots.
+  # the row's 29 satellite slots.
     gw_1202:
     # The fleet ADR folds the plain prompt on the records whose replica had every data sign
     # (fadr-full-cycle 2, REC_SIGNS; 12-15, KV): see the fleet table's adr-full-cycle signs.

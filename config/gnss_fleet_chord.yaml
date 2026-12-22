@@ -948,20 +948,21 @@ chains:
     # 1202.025 MHz: GuoWang (China's LEO broadband satellites; docs/CHORD_GUOWANG_SIGNAL_
     # 20261103.md, #227), the L3OC lobe's channels. GW_1202 is one 2 ms frame, the code then
     # the data millisecond zeroed. The PRN is the satellite's G2' phase + 1 (no ICD; the
-    # beam-dump database maps TLE satellites to phases). 21 satellite slots and a telemetry row
+    # beam-dump database maps TLE satellites to phases). 29 satellite slots and a telemetry row
     # for each: of the satellites with a known code 13 are above the horizon here at once in the
     # median and 23 at most (24 h sweep 2026-12-09, 270 catalogued), so the chain holds nearly
     # every one down to the horizon. The broker arms them from the table (no BRDC) by elevation,
     # seeding from the site's terms from its first lock (KV 12-12: no CHORD search); the boot list
-    # is library codes. PRNs 1-3 are codes no satellite in the library carries:
+    # is library codes and eight the library does not hold yet (1156 to 1577), whose slots any
+    # satellite may take until it does. PRNs 1-3 are codes no satellite in the library carries:
     # the chain's dark noise probes.
     - id: 11
       key: gw_1202
       descriptor: GW_1202
       adr-full-cycle: signs
-      prns: 894,1101,1214,1519,2028,133,188,203,266,269,288,391,600,613,648,703,747,793,831,896,906,1,2,3
+      prns: 894,1101,1214,1519,2028,133,188,203,266,269,288,391,600,613,648,703,747,793,831,896,906,1156,1329,756,631,1947,1761,1006,1577,1,2,3
       dll-spacing-chips: 0.5
-      telem-rows: 24
+      telem-rows: 32
       proj-sys: G
       shared-ref-band: "1202"
       # The 2.046 Mcps signal's first two sidelobes either side (to +-6.1 MHz, 1194-1210 MHz),
