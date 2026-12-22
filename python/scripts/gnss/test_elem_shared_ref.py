@@ -901,8 +901,10 @@ class TestWatchSteps(unittest.TestCase):
         cur = self.watch()
         self.assertIsNone(fengine_steps.load(self.steps)["rows"][-1]["steps"])
         out = inst_phase_table.load_live(live, self.start)
-        # the input no band reads keeps the step it had
-        self.assertEqual(out["follow"]["steps"], self.moved)
+        # the input no band reads may have moved too: it has no step until one does
+        self.assertEqual(out["follow"]["quality"]["unread"], [self.DARK])
+        want = [None if i == self.DARK else n for i, n in enumerate(self.moved)]
+        self.assertEqual(out["follow"]["steps"], want)
         self.assertTrue(any("instrumental phase table" in n for n in cur["acted"]))
         self.assertTrue(any("pol_step" in n for n in cur["alerts"]))
 

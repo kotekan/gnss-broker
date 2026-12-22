@@ -42,6 +42,8 @@ def main():
             "poor": "",
             "pol_known_frame0": now - start_age,
             "astray": [62],
+            "unread": [5],
+            "moved": {},
         }
         p.update(phase)
         with open(path, "w") as fh:
@@ -54,11 +56,27 @@ def main():
             r["bad"] is False and "issue" not in r and "notice" not in r,
             "a live table is good (%s)" % r,
         )
-        check(r["astray"] == [62], "the inputs that do not follow it are listed")
+        check(
+            (r["astray"], r["unread"]) == ([62], [5]),
+            "the inputs that do not follow it, and those not read, are listed",
+        )
         r = judge(pol_known_frame0=1797380148)
         check(
             r["bad"] is False and "since the start 1797380148" in r["notice"],
             "an unknown step between the pol halves is said, and is not bad",
+        )
+        moved = {"54": 1797700800.0, "9": 1797700500.0}
+        r = judge(moved=moved)
+        check(
+            r["bad"] is False
+            and "inputs 9, 54 changed" in r["notice"]
+            and "last at 2026-12-19T17:20Z" in r["notice"],
+            "inputs that moved under one start are said, and are not bad (%s)" % r["notice"],
+        )
+        r = judge(moved=moved, pol_known_frame0=1797380148)
+        check(
+            "1797380148" in r["notice"] and "inputs 9, 54" in r["notice"],
+            "both notices are given",
         )
         none = {"from": None, "knots": 0, "why_none": "the steps are not measured"}
         r = judge(**none)

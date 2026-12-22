@@ -268,7 +268,9 @@ def check_inst_phase(path, max_no_table, max_age):
     table turned by the step table ("from": "steps") is one nobody has compared with the models:
     good enough only while the watch has had no time to make the live one. An unknown step
     between the pol halves is a "notice", not bad: it is only ever set by hand, and each half
-    of the table is right without it."""
+    of the table is right without it. So are inputs that changed their step together under this
+    start: the table has followed them, but if the frame0 file missed a start, the step table
+    and the element references have not."""
     try:
         with open(path) as f:
             relay = json.load(f)
@@ -277,10 +279,18 @@ def check_inst_phase(path, max_no_table, max_age):
     now, p = time.time(), relay.get("inst_phase") or {}
     start = p.get("start")
     late = start is None or now - start > max_no_table
-    res = {k: p.get(k) for k in ("from", "start", "knots", "median_rms_deg", "astray")}
+    res = {k: p.get(k) for k in ("from", "start", "knots", "median_rms_deg", "astray", "unread")}
+    notice = []
     if p.get("from") == "live" and p["pol_known_frame0"] != start:
-        res["notice"] = ("the step of inputs 64-127 against 0-63 is not known since the start %s"
-                         " (fengine_steps.py pol-step)" % p["pol_known_frame0"])
+        notice.append("the step of inputs 64-127 against 0-63 is not known since the start %s"
+                      " (fengine_steps.py pol-step)" % p["pol_known_frame0"])
+    if p.get("moved"):
+        notice.append("inputs %s changed their step under the start %s, last at %s: the F-engine"
+                      " may have started without the frame0 file saying so" % (
+                          ", ".join(sorted(p["moved"], key=int)), start,
+                          time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime(max(p["moved"].values())))))
+    if notice:
+        res["notice"] = "; ".join(notice)
     issue = ""
     if now - relay["t"] > max_age:
         issue = "the relay's status is %.0f min old" % ((now - relay["t"]) / 60.0)

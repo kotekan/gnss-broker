@@ -459,7 +459,9 @@ def test_live_phase_table():
             "score": [0.97, 0.98],
             "median_rms_deg": [9.0, 10.0],
             "astray": [1],
+            "unread": [0],
         },
+        "moved": {"1": 250.0},
     }
 
     def dump(path, obj):
@@ -503,7 +505,8 @@ def test_live_phase_table():
         (p["from"], p["start"], p["knots"], p["poor"], p["withheld"])
         == ("live", 200, 1, "", [])
         and p["median_rms_deg"] == [9.0, 10.0]
-        and (p["astray"], p["pol_known_frame0"]) == ([1], 100),
+        and (p["astray"], p["unread"], p["pol_known_frame0"]) == ([1], [0], 100)
+        and p["moved"] == {"1": 250.0},
         "the status says which table and how good (%s)" % p,
     )
     check(

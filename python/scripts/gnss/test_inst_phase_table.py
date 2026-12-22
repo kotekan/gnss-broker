@@ -134,12 +134,13 @@ class TestLive(unittest.TestCase):
         self.table["rows"][-1]["steps"] = [0] * self.NI  # pol_step null: set by hand
 
     def save_source(self, ph, made=MADE):
+        deg = np.degrees(np.angle(np.exp(1j * ph))).round(3).tolist()
         tab = {
             "made_frame0": made,
             "adc_sample_ns": 0.3125,
             "n_inputs": self.NI,
             "fids": self.fids,
-            "phase_deg": np.degrees(np.angle(np.exp(1j * ph))).round(3).tolist(),
+            "phase_deg": [[None if p != p else p for p in row] for row in deg],
             "t_tr_utc": "2026-12-16T07:54:50Z",
         }
         with open(self.source, "w") as fh:
@@ -269,12 +270,23 @@ class TestLive(unittest.TestCase):
             json.dump(live, fh)
         now = np.array(self.moved)
         now[48:52], now[54:56] = -8, 8
-        lines = self.passes(1, now, 3000.0 + 30 * 300)
+        self.assertEqual(self.follow()["moved"], {})
+        at = 3000.0 + 30 * 300
+        lines = self.passes(1, now, at)
         self.assertEqual(len(self.follow()["passes"]), 2 * ipt.VOTES)
         self.assertEqual(len(self.votes(48)), ipt.VOTES)
         self.assertIn("inputs 48, 49, 50, 51, 54, 55 changed their step", lines[0][0])
-        self.passes(ipt.VOTES // 2 - 1, now, 3000.0 + 31 * 300)
+        self.passes(ipt.VOTES // 2 - 1, now, at + 300)
         self.assertEqual(self.steps(), self.want(now))
+        # the line is gone after a pass or two; which inputs and when stays in the table
+        self.assertEqual(self.passes(1, now, at + 7200)[0][1:], [])
+        moved = self.follow()["moved"]
+        self.assertEqual(set(moved), {"48", "49", "50", "51", "54", "55"})
+        self.assertLessEqual(max(moved.values()), self.NOW + at + 600)
+        # until the next start
+        fengine_steps.add_start(self.table, self.NOW + 86400, "utc")
+        self.update(self.models(self.moved), start=self.NOW + 86400)
+        self.assertEqual(self.follow()["moved"], {})
 
     def test_one_input_that_changes_its_step_is_no_new_start(self):
         self.passes(4, self.moved)
@@ -339,22 +351,25 @@ class TestLive(unittest.TestCase):
         self.assertEqual(self.steps(), [0] * self.NI)
         self.assertEqual(self.votes(44), [0, 0, 0])
         self.update(self.models(self.moved), after=1000.0)
-        # an input no band reads keeps the 0 it had
-        self.assertEqual(self.steps(), [s or 0 for s in self.want()])
+        self.assertEqual(self.steps(), self.want())
 
     def test_a_start_the_frame0_file_shows_late(self):
         """The file shows a start 3-14 min after it. By then a pass has read models that hold
         half of the old phase and half of the new, or already the new one, and the table was
-        fitted to them under the old start. The new start's table still comes with the first
-        pass that is AFTER_START_S past it: what moved is seen against the passes before it."""
+        fitted to them under the old start, or to models in motion by steps that nobody took
+        (odd). The new start's table still comes with the first pass that is AFTER_START_S past
+        it: what moved is seen against the passes before it."""
         before = np.zeros(self.NI, dtype=int)
         before[10:14] = 3
         now = np.array(before)
         now[24:56], now[70:100] = 6, -7
         old, new = self.models(before), self.models(now)
         both = {b: old[b] / abs(old[b]) + new[b] / abs(new[b]) for b in old}
+        odd = 3 * ((np.arange(self.NI) + 1) // 2 % 2)
+        odd[60:64] = odd[124:] = 0
+        odd = self.models(before + odd)
         early = self.NOW - self.SECOND  # the new start, by the old one's clock
-        for between in (both, new):
+        for between in (both, new, odd):
             self.passes(4, before, early - 1300.0, start=self.SECOND)
             self.update(between, start=self.SECOND, after=early + 300.0)
             self.update(between, start=self.SECOND, after=early + 600.0)
@@ -373,15 +388,137 @@ class TestLive(unittest.TestCase):
         lines, _ = self.update(self.models(self.moved), after=1000.0)
         self.assertIn("no input is seen to have moved", lines[0])
 
-    def test_an_input_not_read_now_keeps_its_last_step(self):
+    def test_a_table_first_shown_long_after_the_start(self):
+        """The frame0 file shows a start hours late: no pass from before it is kept, and the
+        table was fitted to the new start under the old one's name. It goes on."""
+        early = self.NOW - self.SECOND
+        now = np.array(self.moved)
+        now[24:56], now[70:100] = 6, -7
+        self.passes(1, self.moved, early - 300.0, start=self.SECOND)
+        self.passes(2 * ipt.VOTES, now, early + 900.0, start=self.SECOND)
+        lines, _ = self.update(self.models(now), after=900.0 + 600.0 * ipt.VOTES)
+        self.assertFalse([x for x in lines if "no instrumental" in x])
+        self.assertIsNotNone(ipt.load_live(self.live, self.NOW))
+
+    def test_an_input_not_read_since_the_start_has_no_phase(self):
+        """Its step is one of the start before. It gets a phase with the first pass that reads
+        it, and keeps it when a later one does not."""
         self.update(self.models(self.moved), start=self.SECOND)
         now = np.array(self.moved)
-        now[30:33] = 2
-        m = self.models(now)
+        now[16:24] = 2
+        less = self.models(now)
+        for v in less.values():
+            v[17:20] = np.nan
+        self.update(less)
+        want = self.want(now)
+        self.assertEqual(self.steps(), want[:17] + [None] * 3 + want[20:])
+        out = ipt.load_live(self.live, self.NOW)
+        self.assertEqual({p for row in out["phase_deg"] for p in row[17:20]}, {None})
+        q = out["follow"]["quality"]
+        self.assertEqual((q["astray"], q["unread"]), ([], [5, 17, 18, 19, 70]))
+        self.update(self.models(now), after=3300.0)
+        self.assertEqual(self.steps(), want)
+        self.update(less, after=3600.0)
+        self.assertEqual(self.steps(), want)
+
+    def test_an_input_not_read_whose_step_the_rows_hold(self):
+        self.update(self.models(0 * self.moved), start=self.SECOND)
+        for r in self.table["rows"][1:]:
+            r.update(steps=[0] * self.NI, pol_step=0)
+        self.table["rows"][-1].update(steps=self.moved.tolist())
+        m = self.models(self.moved)
         for v in m.values():
-            v[17] = np.nan
+            v[17:20] = np.nan
         self.update(m)
-        self.assertEqual(self.steps(), self.want(now))
+        self.assertEqual(self.steps(), self.moved.tolist())
+
+    def starts(self, n):
+        """`n` more starts, a day apart, in each of which runs of 2-8 inputs of both halves
+        move by up to 5 samples: (frame0_int, the steps since NOW), over and over."""
+        total = np.zeros(self.NI, dtype=int)
+        for k in range(1, n + 1):
+            for i in self.rng.choice(self.NI, 10, replace=False):
+                to = min(i + self.rng.integers(2, 9), 64 if i < 64 else self.NI)
+                total[i:to] += self.rng.integers(-5, 6)
+            start = self.NOW + 86400 * k
+            fengine_steps.add_start(self.table, start, "utc")
+            yield start, total
+
+    def source_that_lacks_inputs(self):
+        """A source made under NOW without 23 of the inputs; which."""
+        lost = self.rng.choice(self.NI, 23, replace=False)
+        ph = np.radians(self.tab["phase_deg"])
+        ph[:, lost] = np.nan
+        self.save_source(ph, self.NOW)
+        return lost
+
+    def off(self, moved):
+        """The inputs with a phase whose step is not that of `moved`, but for one common step
+        in each half."""
+        d = np.array(self.steps(), dtype=float) - moved
+        out = []
+        for h in (d[:64], d[64:]):
+            read = h[np.isfinite(h)]
+            out += (read[read != np.median(read)]).tolist()
+        return out
+
+    def test_twelve_starts_from_a_source_that_lacks_inputs(self):
+        """As inst_phase/current.json of 2026-12-22: made under the present start, 105 of 128
+        inputs in it. Each start splits the boards further, and the inputs that are not in it
+        move like the others."""
+        lost = self.source_that_lacks_inputs()
+        self.passes(3, 0 * self.moved)
+        self.assertEqual([self.steps()[i] for i in lost], [None] * 23)
+        shares = []
+        for start, total in self.starts(12):
+            lines = self.passes(3, total, 1000.0, start=start)
+            self.assertIsNotNone(ipt.load_live(self.live, start), lines)
+            self.assertEqual(self.off(total), [])
+            held = np.delete(total, lost)
+            shares.append(np.mean(held[1:] == held[:-1]))
+        self.assertLess(min(shares), ipt.MIN_TOGETHER)
+
+    def test_twelve_starts_without_a_table_from_them(self):
+        """A calibration of twelve starts ago, not used before or used until then. The step
+        table tells how it is split since, though the pol_steps are not set; until the last of
+        its rows is measured the calibration is not believed."""
+        lost = self.source_that_lacks_inputs()
+        was = np.zeros(self.NI, dtype=int)
+        for start, total in self.starts(12):
+            self.table["rows"][-1]["steps"] = (total - was).tolist()
+            was = total.copy()
+        self.assertLess(np.mean(total[1:] == total[:-1]), ipt.MIN_TOGETHER)
+        row = self.table["rows"][-1]
+        steps, good = row["steps"], self.models(total)
+        for used, pol_step in ((False, None), (True, None), (False, 0)):
+            if used:
+                self.update(self.models(0 * total))
+            row["steps"] = None
+            lines, _ = self.update(good, start=start)
+            self.assertIn("moved as the input before did", lines[0])
+            row["steps"] = steps
+            for r in self.table["rows"]:
+                r["pol_step"] = pol_step
+            self.update(good, start=start)
+            self.assertIsNotNone(ipt.load_live(self.live, start))
+            self.assertEqual(self.off(total), [])
+            self.assertEqual([self.steps()[i] for i in lost], [None] * 23)
+            os.remove(self.live)
+
+    def test_the_live_table_can_take_the_place_of_its_source(self):
+        """What to do before the code that keeps it is taken back: turned() then needs no step
+        from before the present start, and update_live goes on from it at the next."""
+        self.update(self.models(self.moved))
+        os.replace(self.live, self.source)
+        with open(self.source) as fh:
+            live = json.load(fh)
+        out = ipt.turned(live, self.table, self.NOW)
+        self.assertEqual(out["phase_deg"], live["phase_deg"])
+        self.passes(3, self.moved)
+        self.assertEqual(self.steps(), [0 if s is not None else s for s in self.want()])
+        start, total = next(self.starts(1))
+        self.passes(1, self.moved + total, 1000.0, start=start)
+        self.assertEqual(self.off(total), [])
 
     def test_models_that_leave_the_table_under_the_same_start(self):
         self.update(self.models(self.moved))

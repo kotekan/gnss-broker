@@ -23,12 +23,13 @@
        directions of "protect" and "model" below are made from one, so both lists then go out
        empty: a direction that is wrong on every input leaves its source in and takes something
        else out. DIR/current.json's "inst_phase" says which table went out and how good it is
-       ("astray": the inputs read that do not follow it, sent without a phase), or why none did
-       ("withheld": the lists sent empty). A table whose "pol_known_frame0" is not the present
-       "start" goes out all the same, though the step between the pol halves is then not known
-       and a modelled lane, one vector over both, may be wrong between them: the nodes measure it
-       in the channel where they detect it, each half on its own (model_sources.py), and a
-       protected source's halves are separate vectors there. --to limits the receivers (a
+       ("astray": the inputs read that do not follow it, sent without a phase; "unread": those
+       the models do not read, which have none either until they are, unless their step under
+       this start is known), or why none did ("withheld": the lists sent empty). A table whose
+       "pol_known_frame0" is not the present "start" goes out all the same, though the step
+       between the pol halves is then not known and a modelled lane, one vector over both, may be
+       wrong between them: the nodes measure it in the channel where they detect it, each half on
+       its own (model_sources.py), and a protected source's halves are separate vectors there. --to limits the receivers (a
        canary), --from the sources. With --protect, every set_lanes to a GPU whose config has
        lane_protect also carries "protect": the bright sources protect_sources.py lists now (Sun,
        Moon, Tau A, IC 443, 3C 409 while their apparent flux reaches --protect-cut-jy), each a
@@ -548,9 +549,9 @@ class Relay:
             tab, source = inst_phase_table.load_live(live, start), "live"
             if tab is not None:
                 follow = tab["follow"]
-                for k in ("sha1", "checked", "poor", "pol_known_frame0"):
+                for k in ("sha1", "checked", "poor", "pol_known_frame0", "moved"):
                     self.phase_info[k] = follow[k]
-                for k in ("score", "median_rms_deg", "astray"):
+                for k in inst_phase_table.QUALITY:
                     self.phase_info[k] = follow["quality"][k]
             else:
                 source = "steps"
