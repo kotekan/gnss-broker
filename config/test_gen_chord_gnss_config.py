@@ -4621,6 +4621,10 @@ def _fleet_node_config_uncached(node, extra):
     # The callers pin the switches: the repo's manifest has comb-worst-case and single-config on
     # since 12-18, and a caller that wants them passes them in `extra`.
     argv = [x for x in argv if x not in ("--comb-worst-case", "--single-config")]
+    # Likewise the record stream, which needs --comb-worst-case.
+    if "--rec-stream-host" in argv:
+        i = argv.index("--rec-stream-host")
+        del argv[i : i + 2]
     real = {n: getattr(g, n) for n in _LIVE_NAMES}
     for n in _LIVE_NAMES:
         setattr(g, n, lambda *a, **k: None)
@@ -5049,18 +5053,14 @@ def test_aggregator_single_config():
 
 def test_rec_stream():
     """--rec-stream-host adds, per GPU half, GnssRecStream on the half's shared arrays, its buffer
-    and its sender, and the switch, off; no other block changes. The manifest leaves it out, and it
-    is refused without the record host or the chains' bands."""
+    and its sender, and the switch, off; no other block changes. It is refused without the record
+    host or the chains' bands."""
     sys.path.insert(0, os.path.join(ROOT, "scripts", "gnss"))
     import stock_parity
 
     with open(os.path.join(HERE, "gnss_fleet_chord.yaml")) as f:
         manifest = yaml.safe_load(f)
-    check(
-        "rec-stream-host" in manifest["common"]
-        and manifest["common"]["rec-stream-host"] is None,
-        "the manifest names the key and leaves it out",
-    )
+    check("rec-stream-host" in manifest["common"], "the manifest names the key")
     for flags in (
         ["--rec-stream-host", "h"],
         ["--rec-stream-host", "h", "--fold-epl", "--gpu-rows", "--record-host"],

@@ -665,7 +665,7 @@ common:
     # address set the stages are there but idle until /updatable_config/gnss_rec_stream is posted with
     # enabled true. It needs a binary with GnssRecStream and GnssRecStreamSend, a regenerated config
     # and a node_up cycle.
-    rec-stream-host: null
+    rec-stream-host: 10.225.1.40
     # Every node (KV 12-18: one config for every ordinary node): the W dumps for gps_l2pw from the
     # mirror relay's serving side (cx40's 100G address; gnss-mirror-relay, GNSS_MIRROR_SERVE), the
     # fleet lane plan, and the model-source measurement for the relay's gate (it only measures:
