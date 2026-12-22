@@ -216,14 +216,14 @@ class TestReference(unittest.TestCase):
     def test_a_faint_chain_is_weak_and_still_keeps_one_reference(self):
         # the signal in one window of one input is under the noise: the stretches cannot be
         # judged, the whole sample can, and the reference must not wander from file to file
-        for signal in (0.45, 0.5):
+        for signal in (0.45, 0.5, 0.6):
             out = self.many(signal)
             self.assertEqual({ref for ref, _, _ in out}, {1}, signal)
             self.assertTrue(all(i["weak"] and not len(i["low"]) for _, _, i in out))
             self.assertTrue(all(0 < i["level"] < cc.REF_WEAK for _, _, i in out))
 
     def test_a_chain_just_over_the_weak_level_names_exactly_the_dead_inputs(self):
-        for signal in (0.6, 0.8):
+        for signal in (0.8, 1.0):
             out = self.many(signal)
             self.assertEqual({ref for ref, _, _ in out}, {1}, signal)
             self.assertEqual({tuple(i["low"].tolist()) for _, _, i in out}, {(0, 5)})
@@ -322,10 +322,37 @@ class TestRefcheck(unittest.TestCase):
     def test_a_day_of_old_files_is_judged_by_the_list_given(self):
         self.rung("a", "20261217", 34)
         self.rung("b", "20261217", 54)
-        self.assertEqual(self.check("20261217")[0], 0)  # nothing to judge by
+        code, text = self.check("20261217")
+        self.assertEqual(code, 1)  # nothing to judge by is not OK
+        self.assertIn("no file can judge the inputs", text)
         code, text = self.check("20261217", low=[1, 23, 34])
         self.assertEqual(code, 1)
         self.assertIn("from --low", text)
+        self.assertIn("1 old-rule files have cohref against a low input", text)
+        self.assertEqual(self.check("20261217", low=[1, 23])[0], 0)
+
+    def test_a_day_without_files_is_not_ok(self):
+        code, text = self.check("20200101")
+        self.assertEqual(code, 1)
+        self.assertIn("ATTENTION", text)
+        self.assertIn("no rung file for the day", text)
+
+    def test_a_day_of_weak_files_is_not_ok_and_asks_for_no_re_cut(self):
+        for s in ("a", "b", "c"):
+            self.rung(s, "20261222", 0, low=[], weak=1)
+        code, text = self.check("20261222")
+        self.assertEqual(code, 1)
+        self.assertIn("no file can judge the inputs", text)
+        self.assertIn("3 of the 3 new-rule files are weak", text)
+        self.assertNotIn("re-cut them", text)
+
+    def test_most_files_weak_is_raised_even_when_some_can_judge(self):
+        self.rung("a", "20261222", 0, low=[5])
+        for s in ("b", "c", "d"):
+            self.rung(s, "20261222", 0, low=[], weak=1)
+        code, text = self.check("20261222")
+        self.assertEqual(code, 1)
+        self.assertIn("3 of the 4 new-rule files are weak", text)
 
     def test_one_weak_chain_does_not_name_the_fleet_s_dead_dishes(self):
         for s in ("a", "b", "c"):

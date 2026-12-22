@@ -933,7 +933,7 @@ def paced_read(ds, pace, chunk_bytes=64 << 20):
 # with the best K less than REF_WEAK above the floor no input stands out from the noise and
 # the file's cohref is flagged weak.
 REF_NEAR = 0.75
-REF_WEAK = 0.05
+REF_WEAK = 0.10
 REF_BLOCKS = 300
 REF_BLOCK_N = 12
 REF_CHUNKS = 8
@@ -1274,9 +1274,11 @@ def cmd_refcheck(args):
     so a cron or the rung loop can raise it. ATTENTION is: a file cut by the old rule (no
     ref_rule attr; it chose by power) whose ref_elem is one of the day's low inputs: its
     cohref needs a re-cut; or a set of low inputs that differs from --prev's (a dish lost or
-    regained the signal). A file cut by rung_reference is never told to re-cut: a re-cut
-    would choose the same input, and a weak file is counted, not raised. A day with no
-    file cut by rung_reference is judged by --low."""
+    regained the signal); or nothing to say OK on: no rung file for the day, no file that
+    can judge the inputs (none cut by rung_reference that is not weak) and no --low given,
+    or most of the day's new files weak. A file cut by rung_reference is never told to
+    re-cut: a re-cut would choose the same input, and one weak file is counted, not raised.
+    A day with no file that can judge is checked against --low."""
     h5py = h5py_mod()
     files, low, judged = day_references(h5py, args.out, args.n, args.day)
     if not judged:
@@ -1288,6 +1290,14 @@ def cmd_refcheck(args):
     old = sum(1 for f in files if not f[2])
     weak = sum(1 for f in files if f[3])
     notes = []
+    if not files:
+        notes.append("no rung file for the day")
+    elif not judged and not low:
+        notes.append(
+            "no file can judge the inputs (give --low, or cut by the new rule)"
+        )
+    if 2 * weak > max(len(files) - old, 1):
+        notes.append(f"{weak} of the {len(files) - old} new-rule files are weak")
     if bad:
         notes.append(
             f"{len(bad)} old-rule files have cohref against a low input (re-cut them)"

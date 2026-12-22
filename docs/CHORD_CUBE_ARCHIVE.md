@@ -146,7 +146,7 @@ the file, and stays the same input from file to file while that input is healthy
 `ref_rule`, `ref_k` (the chosen input's), `ref_k_all` and `ref_q_all` (every input's),
 `ref_k_floor`, `ref_k_level`, `ref_low` (the inputs not held good: without the signal, or with
 little of it, in some stretch), `ref_weak`, `ref_k_blocks`, `ref_k_n_win`. `ref_weak` = 1 when
-`ref_k_level` is under 0.05: the signal in one window of one input is then too faint for any
+`ref_k_level` is under 0.10: the signal in one window of one input is then too faint for any
 reference to make a good `cohref`. Such a file is still written (its power columns do not use
 the reference); its `ref_elem` is the first input near the level over the whole sample and its
 `ref_low` is empty, because the stretches are too noisy to judge.
@@ -155,8 +155,11 @@ A rung file WITHOUT `ref_rule` was cut by the old rule (largest summed incoh), w
 2026-12-17 chose inputs without the signal. `gnss_cube_compact.py refcheck DAY [--prev DAY]
 [--low 1,4,...] [--json FILE]` reads one day's rung attrs and exits 1 with an ATTENTION line
 when an old-rule file's `ref_elem` is one of the day's low inputs (re-cut it) or when the low
-inputs changed since `--prev` (a dish lost or regained the signal). A file cut by the new rule
-is never told to re-cut, and a weak one is counted, not raised.
+inputs changed since `--prev` (a dish lost or regained the signal), and also when there is
+nothing to say OK on: no rung file for the day, no file that can judge the inputs and no `--low`,
+or most new-rule files weak. A file cut by the new rule is never told to re-cut, and one weak
+file is counted, not raised. On 2026-12-17, of 27 chains one was weak (qzss_l2c, level 0.03),
+the comb and GuoWang sat at 0.05-0.06, and the other 24 between 0.19 and 0.43.
 
 Phase stage (`format = gnss_cube_phase`, `gnss_cube_phase.py`, written by `compact` itself when
 `--phase-model` is given, off otherwise): per (F-engine epoch, block, prn) row and flush —
