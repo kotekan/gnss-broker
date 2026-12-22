@@ -290,6 +290,11 @@ CUBE_MAX_BINS = 8
 # compactor's manifest holds one entry per file.
 CUBE_ARCHIVE_DIR = "/mnt/cs00/data/kvand/gnss_cube/raw"
 CUBE_ARCHIVE_FRAMES_PER_FILE = 3600
+# The archiver's receive buffer. The whole fleet sends ~410 frames/s (one per chain instance
+# per ~1 s window), and the writer lands them straight on NFS, where a commit can stall it for
+# seconds; bufferRecv drops whatever arrives while the buffer is full. 12288 frames ride
+# through ~30 s of stall at that rate (~4.9 GB at today's 396,120-B frame).
+CUBE_ARCHIVE_BUFFER_FRAMES = 12288
 
 # The aggregator's acquisition search. Threads for the aggregate half (parallel over Doppler
 # bins x coarse lags; the affinity set is widened to match, up to the pool). Fine-lag
@@ -4553,9 +4558,7 @@ def build_cube_archive_instance(cfg, args, port):
         "cube_buf": {
             "kotekan_buffer": "standard",
             "metadata_pool": "gnss_pool",
-            # ~90 senders x ~1 frame/s: 512 frames (52 MB) absorb ~5 s of a writer stalled
-            # behind an NFS commit without pushing back on a sender.
-            "num_frames": 512,
+            "num_frames": args.cube_archive_buffer_frames,
             "frame_size": frame_bytes,
         },
         "cube_recv": {
@@ -6482,6 +6485,14 @@ def main():
         help="file name stem of the archiver's raw files (<stem>_NNNNNNN.raw). The compactor "
         "keys its manifest by basename, so a directory that starts empty needs a stem no "
         "other directory has used: continue_numbering starts it at 0000000",
+    )
+    ap.add_argument(
+        "--cube-archive-buffer-frames",
+        type=int,
+        default=CUBE_ARCHIVE_BUFFER_FRAMES,
+        help="frames in the archiver's receive buffer (--cube-archive-instance): how long the "
+        "writer may stall on the archive directory before bufferRecv drops frames "
+        "(default %(default)s, ~30 s of the fleet's ~410 frames/s)",
     )
     ap.add_argument(
         "--cube-archive-cores",
