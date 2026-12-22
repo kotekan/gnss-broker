@@ -60,6 +60,16 @@ off `gnss-cubevm.target`, which is enabled. It writes to cx40's own disk, `/var/
 nothing: the staging loop that runs, the one writer of the L0 tree, is `kvand-cube-staging.service`
 on cx40, installed by hand from a pinned copy (docs/CHORD_CUBE_ARCHIVE.md, section 3).
 
+## The record stream on cx40: `gnss-rec-sum.service`, `gnss-rec-dirs.service`
+
+The receiver of the nodes' 10-ms record stream, and the table of satellite directions it steers
+with (docs/CHORD_REC_STREAM.md). They belong to no target and start only when enabled themselves,
+which is also what makes `../fleet_health.py` watch them:
+
+```sh
+systemctl --user enable --now gnss-rec-dirs.service gnss-rec-sum.service
+```
+
 ## Beside them, not of them
 
 `claude-screen.service` in the same installed directory is the operator console (the Claude Code

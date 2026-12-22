@@ -1,0 +1,26 @@
+[Unit]
+Description=CHORD GNSS satellite directions for the record stream's sums (/var/tmp/gnss-rec/dirs.bin)
+Documentation=file:///home/kvand/gnss/gnss-broker/docs/CHORD_REC_STREAM.md
+# This host only: the user copies sit in the NFS-shared home (see gnss-stack.target).
+ConditionHost=|cx40
+ConditionHost=|cx40.*
+RequiresMountsFor=/home/kvand
+
+[Service]
+Type=simple
+# cx40's node 1 without its isolated cpus (20-23,52-55: only threads kotekan pins itself run
+# there) and without 28-31,60-63 (lent to the site standalone, which has node 0).
+CPUAffinity=16-19 24-27 48-51 56-59
+Environment=OPENBLAS_NUM_THREADS=1
+# A table every 10 s, good for 5 min: a restart of this unit is not felt. One in 5 min is kept,
+# so that the direction of any stored row can be looked up later.
+ExecStart=/home/kvand/gnss/venv/bin/python -u /home/kvand/gnss/gnss-broker/python/scripts/gnss/gnss_rec_dirs.py --out /var/tmp/gnss-rec/dirs.bin --keep /var/tmp/gnss-rec/dirs
+Restart=on-failure
+RestartSec=10
+Nice=5
+MemoryMax=1G
+StandardOutput=append:/var/tmp/gnss-logs/rec_dirs.log
+StandardError=inherit
+
+[Install]
+WantedBy=default.target

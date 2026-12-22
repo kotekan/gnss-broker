@@ -10,6 +10,7 @@ test's own session (pgrep -s 0), so a pattern can never touch the live stack on 
 import copy
 import json
 import os
+import re
 import shutil
 import signal
 import stat
@@ -1325,6 +1326,62 @@ def test_eop_cron_reads_the_configs_the_manifest_owns():
             )
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+
+def test_record_stream_units():
+    """The record stream's two units: cx40 only, on the cpus the others use, below the broker, and
+    with the config, port and paths that belong together."""
+    import yaml
+
+    root = os.path.join(HERE, "..", "..", "..")
+    with open(os.path.join(root, "config", "gnss_rec_sum.yaml")) as f:
+        cfg = yaml.safe_load(f)
+    production = "/home/kvand/gnss/gnss-broker/"
+    exe = {}
+    for name in ("gnss-rec-dirs.service", "gnss-rec-sum.service"):
+        with open(os.path.join(HERE, "systemd", name)) as f:
+            lines = [ln.strip() for ln in f if "=" in ln and not ln.startswith("#")]
+        got = {}
+        for ln in lines:
+            k, v = ln.split("=", 1)
+            got.setdefault(k, []).append(v)
+        cpus = set()
+        for part in got["CPUAffinity"][0].split():
+            lo, _, hi = part.partition("-")
+            cpus |= set(range(int(lo), int(hi or lo) + 1))
+        check(
+            got["ConditionHost"] == ["|cx40", "|cx40.*"]
+            and got["Restart"] == ["on-failure"]
+            and got["Nice"] == ["5"]
+            and got["WantedBy"] == ["default.target"]
+            and got["StandardOutput"][0].startswith("append:/var/tmp/gnss-logs/rec_"),
+            "%s: cx40 only, restarted, nicer than the broker, a log that is rotated" % name,
+        )
+        check(
+            cpus == set(cfg["cpu_affinity"]),
+            "%s: the cpus of the receiver's config (%s)" % (name, sorted(cpus)),
+        )
+        exe[name] = got["ExecStart"][0].split()
+        ours = [w for w in exe[name] if w.startswith(production)]
+        check(
+            ours and all(os.path.exists(os.path.join(root, w[len(production) :])) for w in ours),
+            "%s: what it names in the checkout is there (%s)" % (name, ours),
+        )
+    dirs, rec = exe["gnss-rec-dirs.service"], exe["gnss-rec-sum.service"]
+    stage = cfg["gnss_rec_sum"]
+    check(
+        dirs[dirs.index("--out") + 1] == stage["dirs_file"],
+        "the table is written where the receiver reads it",
+    )
+    check(
+        rec[rec.index("--bind-address") + 1] == "127.0.0.1:%d" % cfg["rest_server"]["port"]
+        and rec[rec.index("-c") + 1] == production + "config/gnss_rec_sum.yaml",
+        "the receiver's REST is on this host only, on the config's port",
+    )
+    with open(os.path.join(HERE, "systemd", "gnss-rec-sum.service")) as f:
+        room = int(re.search(r"^MemoryMax=(\d+)G$", f.read(), re.M).group(1)) * 1e9
+    size = cfg["rec_buf"]["num_frames"] * cfg["rec_buf"]["frame_size"]
+    check(size < 0.6 * room, "its buffer, %.1f GB, fits its memory limit" % (size / 1e9))
 
 
 def main():
