@@ -9,7 +9,7 @@ The nodes stop at nothing here: they drop what cx40 does not take.
 | what | where |
 |---|---|
 | receiver and sums | `gnss-rec-sum.service`: kotekan with `config/gnss_rec_sum.yaml`, data on port 11080, REST on 127.0.0.1:12149 |
-| satellite directions | `gnss-rec-dirs.service`: `gnss_rec_dirs.py`, a new `/var/tmp/gnss-rec/dirs.bin` every 10 s; one table in 5 min is kept in `/var/tmp/gnss-rec/dirs/` (about 0.4 GB a day) |
+| satellite directions | `gnss-rec-dirs.service`: `gnss_rec_dirs.py`, a new `/var/tmp/gnss-rec/dirs.bin` every 10 s; one table in 5 min is kept in `/var/tmp/gnss-rec/dirs/` (0.1 GB a day without GuoWang; perhaps 0.4 GB with it, not measured) |
 | the sums | `/var/tmp/gnss-rec/sums/<day>/rec_*.grd`, one file an hour, 0.2 to 0.3 TB a day (estimate) |
 | reader | `python/scripts/gnss/gnss_rec_read.py`; its docstring says what the numbers mean |
 | second opinion | `python/scripts/gnss/gnss_rec_sky.py`: a made-up sky and a slow numpy version of the sums |
