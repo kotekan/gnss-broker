@@ -798,6 +798,17 @@ def test_search_band_guowang():
         "gw_1202_search at 1202.025 MHz on its own comb, the site's settings (rc %d %s)"
         % (rc, err.strip()[-200:]),
     )
+    rc, out, _ = run_gen(
+        "--base", BASE, "--node", "cx19", *agg, *band, "--aggregator-pass-interval-s", "1"
+    )
+    c = yaml.safe_load(out) if rc == 0 else {}
+    want = yaml.safe_load(yaml.safe_dump(b))
+    want.get("gps_search", {}).update(pass_interval_s=1.0, hold_snapshots=1)
+    check(
+        rc == 0 and "gps_search" in c and c == want,
+        "--aggregator-pass-interval-s paces the searches that have no interval of their own, and "
+        "changes nothing else (rc %d)" % rc,
+    )
     check(
         s.get("doppler_step") == 62.5
         and "doppler_min" not in s

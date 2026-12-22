@@ -4382,6 +4382,19 @@ def build_aggregator_instance(cfg, nodes, args, port, spds=8192):
             out[key]["channel_ids_max"] = n_union
     for spec in getattr(args, "aggregator_band_search", None) or []:
         _aggregator_band_search(cfg, nodes, args, out, cores, spec, nth, pool)
+    # Back to back, the L5 search ran 10 passes a second and CentiSpace's 24 (12-21), for a broker
+    # that reads the detections every 2 s. A miss holds the last detection for hold_snapshots
+    # passes, which at 5 was half a second and here would be 5 s.
+    interval = getattr(args, "aggregator_pass_interval_s", 0.0)
+    if interval > 0:
+        for stage in out.values():
+            if (
+                isinstance(stage, dict)
+                and stage.get("kotekan_stage") == "GnssChannelizedSearch"
+                and "pass_interval_s" not in stage  # SEARCH_BAND_STAGE's own
+            ):
+                stage["pass_interval_s"] = interval
+                stage["hold_snapshots"] = 1
     unknown = set(args.aggregator_nh_sync) - {
         s.partition(":")[0]
         for s in (args.aggregator_extra_search or [])
@@ -6521,6 +6534,14 @@ def main():
         "kotekan's Stage reads cpu_affinity with a required get, so a core the host "
         "lacks fails the pin with EINVAL on each stage. A single-socket host wants all "
         "of its cpus listed.",
+    )
+    ap.add_argument(
+        "--aggregator-pass-interval-s",
+        type=float,
+        default=0.0,
+        help="data time between the starts of two passes of every aggregator search "
+        "(--aggregator-instance) that has no interval of its own (SEARCH_BAND_STAGE); above 0 "
+        "a missed detection is held for one pass more. Default 0: back to back.",
     )
     ap.add_argument(
         "--aggregator-pool-cores",
