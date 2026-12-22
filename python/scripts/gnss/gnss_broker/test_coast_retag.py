@@ -135,14 +135,37 @@ def test_rate_change_only():
     check(abs(err) < TOL, "...and the phase at now is kept (moved %+.4f chips)" % err)
 
 
+def test_second_rate_dropped():
+    """A seed with doppler_rate2_hz_s2 (--dr-doppler-rate2): the forecast has none, so the
+    re-tagged seed has none, at the forecast's Doppler and the same phase now."""
+    for forecast_news, rate in ((0.5, 0.1), (0.0, 0.3)):
+        seed = _seed(0.3)
+        seed.put("test", epoch=H0, doppler_rate2_hz_s2=0.04)
+        before = phase_now(dict(seed))
+        forecast = DOP0 + 0.3 * AGE + 0.5 * 0.04 * AGE * AGE + forecast_news
+        after = coast(seed, forecast, rate)
+        rate2 = after["doppler_rate2_hz_s2"]
+        applied = after["doppler_hz"] + rate * AGE + 0.5 * rate2 * AGE * AGE
+        check(
+            rate2 == 0.0 and abs(applied - forecast) < 1e-9,
+            "second rate, news %.1f Hz, rate %.1f Hz/s: the tracker applies the forecast at "
+            "now (%.6f Hz, want %.6f)" % (forecast_news, rate, applied, forecast),
+        )
+        err = _wrap(phase_now(after) - before)
+        check(abs(err) < TOL, "...and the phase at now is kept (moved %+.4f chips)" % err)
+    seed = coast(_seed(0.3), DOP0, 0.1)
+    check("doppler_rate2_hz_s2" not in seed, "a seed without the key does not get it")
+
+
 def test_rate_change_negative_sign():
     """The same at code_doppler_sign -1: the Doppler's linear term flips with the sign, the
-    rate's quadratic term (propagate_seed's) does not."""
+    rates' quadratic and cubic terms (propagate_seed's) do not."""
     global SGN
     saved, SGN = SGN, -1.0
     try:
         test_rate_change()
         test_rate_change_only()
+        test_second_rate_dropped()
     finally:
         SGN = saved
 
@@ -168,6 +191,7 @@ def main():
     for fn in (
         test_rate_change,
         test_rate_change_only,
+        test_second_rate_dropped,
         test_rate_change_negative_sign,
         test_same_rate_unchanged,
     ):

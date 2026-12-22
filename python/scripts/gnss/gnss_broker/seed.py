@@ -61,6 +61,7 @@ class Seed(dict):
             "code_phase_rate": "rate",
             "ref_hop": "ref",
             "doppler_rate_hz_s": "drate",
+            "doppler_rate2_hz_s2": "drate2",
             "code_phase_at_ref_chips": "aref",
         }
         return " ".join(
@@ -80,7 +81,12 @@ class Seed(dict):
         epoch claim, and a writer like `translate` re-expresses them so a mixed-looking tuple
         is valid by construction. Judging them would flag every translated seed.
         """
-        EPOCHED = ("doppler_hz", "doppler_rate_hz_s", "code_phase_at_ref_chips")
+        EPOCHED = (
+            "doppler_hz",
+            "doppler_rate_hz_s",
+            "doppler_rate2_hz_s2",
+            "code_phase_at_ref_chips",
+        )
         ref = self.get("ref_hop")
         if ref is None:
             return {}

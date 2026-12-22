@@ -227,16 +227,9 @@ class Group:
                 np.nan_to_num(el, nan=float(np.nanmedian(el))),
             )
         self.lib = {}  # catnum -> (name, prn)
+        self.lib_mtime = None
         if spec.get("library"):
-            with open(spec["library"]) as fh:
-                lib = json.load(fh)["satellites"]
-            for name, v in lib.items():
-                if (
-                    v.get("status") == "transmitting"
-                    and v.get("catnum")
-                    and v.get("g2_phase") is not None
-                ):
-                    self.lib[int(v["catnum"])] = (name, int(v["g2_phase"]) + 1)
+            self.read_library()
         self.sats = sats or []  # [(name, prn, satellite)]
         self.elements, self.elements_t = None, -1e18
         self.near, self.near_t = [], -1e18
@@ -249,11 +242,37 @@ class Group:
         m = float(np.interp(az % 360.0, self.mask[0], self.mask[1], period=360.0))
         return max(self.el_min, m - self.margin)
 
+    def read_library(self):
+        """The library's transmitting satellites, when its file changed: True if they were read.
+        The first read raises on a bad file; a later one keeps the last list."""
+        first = self.lib_mtime is None
+        try:
+            mtime = os.stat(self.spec["library"]).st_mtime_ns
+            if mtime == self.lib_mtime:
+                return False
+            with open(self.spec["library"]) as fh:
+                sats = json.load(fh)["satellites"]
+            lib = {
+                int(v["catnum"]): (name, int(v["g2_phase"]) + 1)
+                for name, v in sats.items()
+                if v.get("status") == "transmitting"
+                and v.get("catnum")
+                and v.get("g2_phase") is not None
+            }
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            if first:
+                raise
+            return False  # read again at the next look
+        self.lib, self.lib_mtime = lib, mtime
+        return True
+
     def load_elements(self, t):
         """The satellites of the newest element file, when it changed."""
         if t - self.elements_t < GROUP_ELEMENTS_S or not self.spec.get("elements"):
             return
         self.elements_t = t
+        if self.spec.get("library") and self.read_library():
+            self.elements = None  # the satellites are matched to the new library
         files = sorted(glob.glob(self.spec["elements"]), key=os.path.getmtime)
         if not files or files[-1] == self.elements:
             return

@@ -311,10 +311,11 @@ def dr_seed_phys(seed, h1, hops_per_sec, chip_hz, carrier_hz, code_doppler_sign,
 
     The exact inverse of dr_cp0 plus the tracker's own extrapolation terms: the back-reference
     undone at the seed's Doppler (the mapping is defined by the Doppler the seed carries, not the
-    one the sky has), the residual clock slope, and the dop_rate quadratic. It models the cp0
-    argument only; for a seed carrying code_phase_at_ref_chips, which propagate_seed prefers,
-    tracker_phase_at is the model, and held_phase picks between the two for the slewed refresh,
-    which measures how far the live model has walked from what a held seed is despreading at."""
+    one the sky has), the residual clock slope, the dop_rate quadratic and the second rate's
+    cubic. It models the cp0 argument only; for a seed carrying code_phase_at_ref_chips, which
+    propagate_seed prefers, tracker_phase_at is the model, and held_phase picks between the two
+    for the slewed refresh, which measures how far the live model has walked from what a held
+    seed is despreading at."""
     t1 = h1 / hops_per_sec
     dt = (h1 - seed["ref_hop"]) / hops_per_sec
     return (
@@ -326,6 +327,12 @@ def dr_seed_phys(seed, h1, hops_per_sec, chip_hz, carrier_hz, code_doppler_sign,
         * (seed.get("doppler_rate_hz_s", 0.0) or 0.0)
         * dt
         * dt
+        + (chip_hz / carrier_hz)
+        * (seed.get("doppler_rate2_hz_s2", 0.0) or 0.0)
+        * dt
+        * dt
+        * dt
+        / 6.0
     ) % mod
 
 
@@ -433,6 +440,12 @@ def tracker_phase_at(
         * (seed.get("doppler_rate_hz_s", 0.0) or 0.0)
         * dt
         * dt
+        + (chip_hz / carrier_hz)
+        * (seed.get("doppler_rate2_hz_s2", 0.0) or 0.0)
+        * dt
+        * dt
+        * dt
+        / 6.0
     ) % mod
 
 

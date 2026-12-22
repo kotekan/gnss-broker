@@ -736,7 +736,7 @@ chains:
   # projection needs a lane of every satellite in the sky, and one that passes 20 deg from the
   # boresight leaves as much in the N2 as one that crosses it. The defaults' mask (a slot from
   # the horizon) holds up to 23 satellites with a known code at once, 13 in the median, against
-  # the row's 21 satellite slots.
+  # the row's 29 satellite slots.
     gw_1202:
     # The fleet ADR folds the plain prompt on the records whose replica had every data sign
     # (fadr-full-cycle 2, REC_SIGNS; 12-15, KV): see the fleet table's adr-full-cycle signs.
@@ -826,6 +826,9 @@ chains:
     # with neither neighbouring scan are below 50, and 2 of the 54,789 above.
         detectors: http://localhost:12050/cs_1176_search
         detectors-prns: "25,53,239,456,462,1437,1458,4,1556,24,1320,1365,1368,1696,1965,1524,226,231,1500,484"
+        # A satellite new in the table joins these two lists, and its pilot the search's, by itself
+        # (tablecodes.py): the lists here are the start.
+        detectors-prns-from-table: true
         detections-pair: "25:1365,53:1368,239:1696,456:1965,462:1524,1437:226,1458:231,4:1500,1556:484"
         acquire-snr: 50
         narrow-search: true
@@ -1196,7 +1199,14 @@ chains:
   # (gnss_ephemeris.group_delay_s). Six GPUs hold two of the 22 channels, ten one; the fleet
   # loop sums them coherently, as on L2C.
     bds_b1i:
+    # The fleet ADR folds the plain prompt on the records whose replica had every data sign
+    # (fadr-full-cycle 2, REC_SIGNS), as on bds_b3i.
+        fadr-full-cycle: 2
         signal: bds_b1i
+        # The streamed D1 symbols' index on every seed, as on bds_b3i: B1I carries B3I's D1
+        # message, so the site's B3I stream (NSYM sig 7) wipes it too (KV 12-21). 20 ms bits over
+        # the 1 ms primary (BDS_B1I_NH: nav_frame_chips 2046, nav_symbol_chips 40920), in BDT.
+        dr-nav-symbols: true
         presence-admit-displaced: true
         seed-phase-transport: true
         dr-clock-adopt: true

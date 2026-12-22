@@ -64,6 +64,7 @@ from gnss_broker.transport import (  # noqa: E402
     _TranscriptDone,
     _TR,
     _now,
+    axis_now,
     _get,
     _post,
     _log,
@@ -71,6 +72,7 @@ from gnss_broker.transport import (  # noqa: E402
     resolve_prefix,
     parse_endpoints,
     node_bases,
+    now_utc_s,
     time0_from_any,
     log_tag,
     install_dns_cache,
@@ -98,6 +100,7 @@ from gnss_broker.cli import (
     _FROZEN,
     SIGNAL_IMPLIED,
     check_coherent_cpp,
+    check_seed_lead,
     parse_joint_consume,
     telem_gather_endpoint,
 )  # noqa: E402
@@ -117,6 +120,7 @@ from gnss_broker import ratefeed  # noqa: E402  (the carrier-rate feeds)
 from gnss_broker import trimarm  # noqa: E402  (C++ trim arming)
 from gnss_broker import prnmap  # noqa: E402  (live PRN membership)
 from gnss_broker import searchhint  # noqa: E402  (narrow the search)
+from gnss_broker import tablecodes  # noqa: E402  (detection lists from --gw-table)
 from gnss_broker import seeding  # noqa: E402  (detections -> seeds)
 from gnss_broker import navbits  # noqa: E402  (idle: no combiner exports nav_obs)
 from gnss_broker import fleetdll  # noqa: E402  (the fleet DLL shell)
@@ -246,6 +250,7 @@ def main(argv=None, rx=None, publisher=None):
                 % (args.signal, len(args.fdma_df))
             )
     check_coherent_cpp(args)
+    check_seed_lead(args)
     if args.transcript_write and args.transcript_read:
         ap.error("--transcript-write and --transcript-read are mutually exclusive")
     if args.transcript_write:
@@ -1628,6 +1633,11 @@ def main(argv=None, rx=None, publisher=None):
             "the idle ones leave the lists" % (len(trackers), _combs.STAGE_VERB)
         )
 
+    # The detection lists of a TLE-table chain follow its table (--detectors-prns-from-table).
+    _table_codes = None
+    if args.detectors_prns_from_table and args.gw_table:
+        _table_codes = tablecodes.TableCodes()
+
     # The first cycle's clock: ctx.uptime_s counts from it, on the cycle clock (context.py).
     t_first = None
     site_seq = rx.site_req["seq"]  # the newest live site move this chain has adopted
@@ -1777,6 +1787,15 @@ def main(argv=None, rx=None, publisher=None):
             )
         _ctx.up = None
         almanac_stage.stage_almanac_predict(_ctx)
+        if _table_codes is not None and brdc_alm is not None:
+            tablecodes.stage_table_codes(
+                _ctx,
+                _table_codes,
+                brdc_alm["eph"],
+                brdc_alm["mod"].gpst_of_utc(
+                    datetime.fromtimestamp(now_utc_s(_ctx), timezone.utc)
+                ),
+            )
 
         # 2b. Narrow the search (--narrow-search): push each predicted, visible PRN's Doppler to
         # the detectors, so each scans doppler +- margin instead of its blind grid; that is what
@@ -2549,6 +2568,7 @@ def main(argv=None, rx=None, publisher=None):
                         "code_phase_rate",
                         "ref_hop",
                         "doppler_rate_hz_s",
+                        "doppler_rate2_hz_s2",
                     )
                     if k in d
                 }
@@ -2685,6 +2705,19 @@ def main(argv=None, rx=None, publisher=None):
         # unless --prn-reconfig apply.
         prnmap.stage_prn_membership(_ctx)
 
+        # --seed-at-lead-s: one hop for the whole payload, so every change in it (Doppler,
+        # rate, phase, carrier trim) goes live on the same frame of every instance. Counted
+        # from here, not from the pass's clock: the pass itself takes 1-5 s. The axis is read
+        # at t0, not at t_wall: the instance lists refreshed between them can take seconds. A
+        # replay has no elapsed time, so its hop is the pass's own.
+        _into = 0.0 if _TR.mode == "read" else time.time() - t0
+        _at_hop = seeding.seed_at_hop(
+            axis_now(_ctx), _into, args.seed_at_lead_s, args.hops_per_sec
+        )
+        if _at_hop is not None:
+            for d in _ctx.payload:
+                d["at_hop"] = _at_hop
+
         ok, down = 0, 0
         for t_ep in trackers:
             try:
@@ -2694,6 +2727,24 @@ def main(argv=None, rx=None, publisher=None):
                 down += 1  # logged once, by the tracker
             except Exception as e:
                 _log("set_seeds %s failed: %s" % (t_ep, e))
+        if _at_hop is not None and _TR.mode != "read":
+            # What was left of the lead when the last POST returned, on the broker's axis.
+            # The trackers' frames run behind that axis, which leaves a seed more time than
+            # this; their seeds_late is the verdict.
+            _took = time.time() - t0 - _into
+            _log_rl(
+                "seedat",
+                "SEED-AT: %d seed(s) for hop %d; the POSTs took %.2f s and left %.2f s of "
+                "the %.2f s lead"
+                % (
+                    len(_ctx.payload),
+                    _at_hop,
+                    _took,
+                    args.seed_at_lead_s - _took,
+                    args.seed_at_lead_s,
+                ),
+                every_s=60.0,
+            )
 
         _log_rl(
             "active",

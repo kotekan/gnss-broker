@@ -720,6 +720,16 @@ def check_coherent_cpp(args):
         raise SystemExit("--coherent-cpp needs %s" % ", ".join(missing))
 
 
+def check_seed_lead(args):
+    """SystemExit when --seed-at-lead-s is as long as the pass interval: every seed would act
+    only after the next one is posted, so the loops would steer on commands not yet applied."""
+    if args.seed_at_lead_s > 0.0 and args.seed_at_lead_s >= args.interval:
+        raise SystemExit(
+            "--seed-at-lead-s %g must be shorter than --interval %g"
+            % (args.seed_at_lead_s, args.interval)
+        )
+
+
 def parse_coherent_mode(text, chain):
     """A --coherent-cpp-mode-file's text -> `chain`'s mode (a COHERENT_MODES value).
 
@@ -824,6 +834,14 @@ def build_parser(description):
         "holds only the pilot. Each cycle a pilot's detection, when the partner has none of "
         "its own, is also taken as the partner's (same Doppler, same code phase). List the "
         "partners in --detectors-prns too, so the detections own their seeds.",
+    )
+    ap.add_argument(
+        "--detectors-prns-from-table",
+        action="store_true",
+        help="with --gw-table: also take detections for every code the table's records name "
+        "(P1 the pilot, P2 its partner), pair them, and give the search the pilots that are "
+        "up or about to rise, in the places of codes that are not (tablecodes.py). "
+        "--detectors-prns and --detections-pair stay the floor.",
     )
     ap.add_argument(
         "--detectors-monitor",
@@ -1880,6 +1898,18 @@ def build_parser(description):
         "--combiner's status. 0 (default) = seeds for now.",
     )
     ap.add_argument(
+        "--dr-doppler-rate2",
+        action="store_true",
+        help="dead-reckon births, re-pins and slews also carry doppler_rate2_hz_s2, "
+        "the slope of the Doppler rate at ref_hop (Hz/s^2): the second difference of "
+        "the model's range rate over the three epochs the rate already uses. The "
+        "tracker's propagate_seed then follows the Doppler's curvature between seeds. "
+        "With the rate alone a seed is off by rate2 x dt^2 / 2 when the next one "
+        "replaces it (on gw_1202 at 2.1 s: 0.35 Hz median, 1.5 Hz at most), a step the "
+        "instances take on different frames. Only with trackers that read the field: "
+        "fits.tracker_phase_at counts its code term whether or not they do.",
+    )
+    ap.add_argument(
         "--decoded-eph-file",
         help="comma-separated decoded-ephemeris files (nav_decode.py --eph-out) or ephemeris "
         "cache directories (eph_cache.py, every *.json in it): their ephemerides join this "
@@ -1933,6 +1963,23 @@ def build_parser(description):
         "deweights the satellite's coarse measurements like a fine one "
         "(--rrate-coarse-deweight). Logged as JRR-KCOH. Needs --rrate-state; KCOH "
         "itself needs --telem-gather and noise probes. 0 (default) = off.",
+    )
+    ap.add_argument(
+        "--seed-at-lead-s",
+        type=float,
+        default=0.0,
+        help="schedule each pass's seeds: every seed carries at_hop, the F-engine hop "
+        "this many seconds after the POST, and each tracker switches to it on its "
+        "first frame at or after that hop, the same frame on every instance. "
+        "Unscheduled, a seed goes live on whichever frame each instance is building, a "
+        "frame or two apart, and until the last has it their replicas run on different "
+        "Dopplers. The lead must cover the POSTs to every tracker (the SEED-AT line "
+        "gives their time). The trackers' frames run behind the broker's hop axis, by "
+        "0.2-0.5 s on CHORD: that adds to the time a seed has to arrive, and to the "
+        "delay before it acts. A seed that arrives after its hop is applied at once and "
+        "counted by the tracker (get_prns seeds_late, the SEED-AT line). A tracker "
+        "without the field applies every seed at once. Needs the hop axis, and must be "
+        "shorter than --interval. 0 (default) = unscheduled.",
     )
     ap.add_argument(
         "--seed-phase-transport",

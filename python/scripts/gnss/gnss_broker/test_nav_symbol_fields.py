@@ -116,7 +116,7 @@ class IndexAtTheShippedPhase(unittest.TestCase):
             )
 
 
-def _push(seed, lc_seg, trim=0.0):
+def _push(seed, lc_seg, trim=0.0, code_len=10230):
     """stage_push_seeds on one seed: the posted copy."""
     from gnss_broker import seeding
 
@@ -124,7 +124,7 @@ def _push(seed, lc_seg, trim=0.0):
         seeds={7: dict(seed)},
         dls=types.SimpleNamespace(trim={7: trim} if trim else {}),
         lc_seg=lc_seg,
-        code_len=10230,
+        code_len=code_len,
         jrc=None,
         probe_set=set(),
         args=types.SimpleNamespace(rrate_command=False),
@@ -184,6 +184,23 @@ class OverlayIndexOverLongPhase(unittest.TestCase):
         frame0, per = d["nav_frame_at_ref"], 20
         a, r = frame0 // per, frame0 % per
         node = a + int((r * 10230 + d["code_phase_at_ref_chips"]) // 204600)
+        self.assertEqual(node, bdt_ms // 20)
+
+    def test_b1i_symbol_is_the_bdt_bit(self):
+        """bds_b1i (BDS_B1I_NH: lc_seg 20, B3I's D1 bit per NH period at 2046 chips a period):
+        the node's symbol index is floor(BDT ms / 20), the site's B3I sym0."""
+        k, within, bdt_ms = 13, 1234.5, 20 * 5_000_000 + 13
+        seed = dict(
+            code_phase_chips=k * 2046 + within,
+            code_phase_at_ref_chips=k * 2046 + within,
+            nav_frame_at_ref=bdt_ms,
+            nav_phase_at_ref=within,
+            nav_frame_chips=2046,
+        )
+        d = _push(seed, 20, code_len=2046)
+        frame0, per = d["nav_frame_at_ref"], 20
+        a, r = frame0 // per, frame0 % per
+        node = a + int((r * 2046 + d["code_phase_at_ref_chips"]) // 40920)
         self.assertEqual(node, bdt_ms // 20)
 
     def test_one_period_chain_unchanged(self):

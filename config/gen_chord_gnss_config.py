@@ -3267,8 +3267,8 @@ def rows_subtract_form(out, cfg, args, gpu, node):
 # Streamed data symbols that are not one code period, by tracker descriptor, in component chips:
 # the unit of the broker's nav_frame_at_ref (its primary period) and the symbol the stream sends
 # (gnssTrackChain.hpp nav_frame_chips, nav_symbol_chips). GLONASS P: 1 ms periods of a 1 s code,
-# 4 ms symbols on the GLONASS second. B3I: 1 ms periods of the NH20-tiled 20 ms code, one D1
-# symbol per 20 ms.
+# 4 ms symbols on the GLONASS second. B3I and B1I: 1 ms periods of the NH20-tiled 20 ms code, one
+# D1 symbol per 20 ms.
 NAV_SYMBOL_CHIPS = {
     "GLO_L2P": {"nav_frame_chips": 5110, "nav_symbol_chips": 20440},
     # GLONASS L2OF / L1OF: the broker counts 1 ms C/A periods (511 chips); the standalone's
@@ -3276,6 +3276,7 @@ NAV_SYMBOL_CHIPS = {
     "GLO_L2OF_MC": {"nav_frame_chips": 511, "nav_symbol_chips": 5110},
     "GLO_L1OF_MC": {"nav_frame_chips": 511, "nav_symbol_chips": 5110},
     "BDS_B3I_NH": {"nav_frame_chips": 10230, "nav_symbol_chips": 204600},
+    "BDS_B1I_NH": {"nav_frame_chips": 2046, "nav_symbol_chips": 40920},
     # SBAS L5: the broker counts 1 ms periods (10230 chips); a symbol is the 2 ms pair-tiled code.
     "SBAS_L5_I_MC": {"nav_frame_chips": 10230, "nav_symbol_chips": 20460},
 }
