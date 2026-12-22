@@ -136,6 +136,10 @@ class StageCase(unittest.TestCase):
             o = out.setdefault(k, dict(nwin=0, nodir=0, csum=0, aband=0, wsum=0, n=0))
             for c in ("nwin", "nodir", "csum", "aband", "wsum"):
                 o[c] = o[c] + r[c][i]
+            self.assertEqual(
+                o.get("wmask", 0) & int(r["wmask"][i]), 0
+            )  # no window twice
+            o["wmask"] = o.get("wmask", 0) | int(r["wmask"][i])
             o["n"] += 1
             o["utc0_ms"] = min(o.get("utc0_ms", r["utc0_ms"][i]), r["utc0_ms"][i])
         return out
@@ -149,7 +153,7 @@ class TestSums(StageCase):
         rows = self.rows(st)
         self.assertEqual(sorted(rows), [(2, 3), (2, 7), (3, 3), (3, 7)])
         for r in rows.values():
-            self.assertEqual(r["nwin"], 12)
+            self.assertEqual((r["nwin"], r["wmask"]), (12, 0xFFF))
             np.testing.assert_allclose(
                 r["csum"], 12 * np.tile(MODEL, (N_BIN, 1)), atol=2e-4
             )
@@ -164,7 +168,7 @@ class TestSums(StageCase):
         self.feed(st, range(31, 36))
         st.flush()
         r = self.rows(st)[(2, 3)]
-        self.assertEqual((r["n"], r["nwin"]), (2, 12))
+        self.assertEqual((r["n"], r["nwin"], r["wmask"]), (2, 12, 0xFFF))
         np.testing.assert_allclose(
             r["csum"], 12 * np.tile(MODEL, (N_BIN, 1)), atol=2e-4
         )
@@ -182,6 +186,28 @@ class TestSums(StageCase):
         h, a = frame(24)
         raw = (a["coh_re"] + 1j * a["coh_im"])[0]
         self.assertGreater(np.abs(raw / MODEL - (raw / MODEL)[0, 0]).max(), 0.5)
+
+
+class TestWindowMask(StageCase):
+    def test_mask_names_the_windows_in_the_sum(self):
+        st = self.stage()
+        self.feed(
+            st, [24, 25, 29, 35, 36]
+        )  # block 2 lacks most windows, block 3 has one
+        st.flush()
+        rows = self.rows(st)
+        self.assertEqual(rows[(2, 3)]["wmask"], 0b100000100011)
+        self.assertEqual((rows[(3, 7)]["wmask"], rows[(3, 7)]["nwin"]), (1, 1))
+
+    def test_a_window_off_the_grid_is_left_out(self):
+        st = self.stage()
+        self.feed(st, range(24, 36))
+        h, a = frame(36)
+        h["wstart0"] += 12345  # as the first window after a start
+        st.add(h, a, T0 + 36 + 12345 / SR, "p0", cc.sender_name(h["chain"]), DAY)
+        st.flush()
+        self.assertEqual(sorted(self.rows(st)), [(2, 3), (2, 7)])
+        self.assertEqual(st.stats["offgrid"], 1)
 
 
 class TestLeftOut(StageCase):

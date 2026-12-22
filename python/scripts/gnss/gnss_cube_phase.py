@@ -17,11 +17,15 @@ Rows of a file (one per (F-engine epoch, block, satellite) and flush):
   orbit_src           the geometry's mark (1 broadcast, 2 marked unhealthy, 3 predicted)
   provisional         1: steered with a table made before the day's final broadcast file was archived
   ref_id              which ref/<ref_id>/ (element phasors, positions) formed the array sum
+  wmask               bit k set: window idx = 12 blk + k is in the sums; its start is exactly
+                      fe_utc0 + (12 blk + k) * win_samples / sample_rate, which is how a row joins
+                      to 1-s products (blocks are often not whole: the archiver drops windows)
   csum [bin, element] SUM over windows of the steered element against the X-pol array sum of its bin
   aband [bin, pol]    SUM of the array sum of each bin against the X-pol sum over this sender's bins
   wsum [bin]          SUM of |X-pol array sum|
-A block that straddles a flush or a day is written as two rows with the same key: every column but
-utc0_ms, orbit_src and provisional is a plain sum, so a reader adds rows with equal (fe_utc0, blk, prn, ref_id).
+A block that straddles a flush or a day is written as two rows with the same key. Every column
+but utc0_ms, orbit_src, provisional and wmask is a plain sum, so a reader adds rows with equal
+(fe_utc0, blk, prn, ref_id) and ORs their wmask.
 
 The array sum is formed with one fixed phasor per element (an element model's): without it the
 instrument phases add at random and the reference is no better than one element. The phasors and
@@ -57,6 +61,7 @@ ROWS = (
     ("orbit_src", np.int8, ()),
     ("provisional", np.int8, ()),
     ("ref_id", np.int64, ()),
+    ("wmask", np.uint16, ()),
     ("csum", np.complex64, ("b", "e")),
     ("aband", np.complex64, ("b", 2)),
     ("wsum", np.float32, ("b",)),
@@ -171,7 +176,9 @@ class PhaseStage:
         self.acc = {}  # (pointing, sender, day) -> {(fe_utc0, blk, prn): row lists}
         self.meta = {}  # (pointing, sender, day) -> attributes of a new file
         self.senders = {}  # chain -> (system, band, fhz, phasor) or None (skipped)
-        self.stats = dict(frames=0, windows=0, nodir=0, rows=0, errors=0, skipped=0)
+        self.stats = dict(
+            frames=0, windows=0, nodir=0, rows=0, errors=0, skipped=0, offgrid=0
+        )
         self.seconds = 0.0  # spent in add(), the geometry included
         self.flush_seconds = 0.0
         self.files = {}  # (pointing, sender, day) -> open h5py.File
@@ -222,6 +229,11 @@ class PhaseStage:
         live = np.nonzero(a["n_rec"] > 0)[0]
         if not len(live):
             return
+        if int(h["wstart0"]) % int(round(h["win_samples"])):
+            # the first window after a start can begin off the window grid: its time is not
+            # the one its idx says, so it has no place in a block (a handful per sender-day)
+            self.stats["offgrid"] += 1
+            return
         self.stats["frames"] += 1
         nd = len(self.pos)
         prn = [int(p) for p in np.asarray(a["prn"])[live]]
@@ -245,6 +257,7 @@ class PhaseStage:
                 sample_rate=h["sample_rate"],
             )
         blk = int(h["idx"]) // BLOCK_WINDOWS
+        bit = 1 << (int(h["idx"]) - blk * BLOCK_WINDOWS)
         fe = float(h.get("utc0") or 0.0)
         c = None
         if ok.any():
@@ -267,7 +280,7 @@ class PhaseStage:
         for i in range(len(live)):
             r = rows.get((fe, blk, prn[i]))
             if r is None:
-                r = rows[(fe, blk, prn[i])] = [utc, 0, 0, 0, None, None, None, 0]
+                r = rows[(fe, blk, prn[i])] = [utc, 0, 0, 0, None, None, None, 0, 0]
             r[7] = max(r[7], prov)
             r[0] = min(r[0], utc)
             r[3] = max(r[3], int(src[i]))
@@ -282,6 +295,7 @@ class PhaseStage:
                 r[5] += ab[j]
                 r[6] += wa[j]
             r[1] += 1
+            r[8] |= bit
             j += 1
             self.stats["windows"] += 1
 
@@ -369,6 +383,7 @@ class PhaseStage:
                 nodir=[rows[k][2] for k in keys],
                 orbit_src=[rows[k][3] for k in keys],
                 provisional=[rows[k][7] for k in keys],
+                wmask=[rows[k][8] for k in keys],
                 ref_id=[m["ref_id"]] * len(keys),
                 csum=[rows[k][4] for k in keys],
                 aband=[rows[k][5] for k in keys],
@@ -404,7 +419,7 @@ class PhaseStage:
         return (
             "phase stage: %d frames in %.1f s (%.1f s of it geometry) + %.1f s of "
             "flushes, %d windows added, %d without a direction or below %.0f deg, %d rows "
-            "written, %d frames of skipped chains, %d errors"
+            "written, %d frames of skipped chains, %d off the window grid, %d errors"
             % (
                 s["frames"],
                 self.seconds,
@@ -415,6 +430,7 @@ class PhaseStage:
                 self.el_min_deg,
                 s["rows"],
                 s["skipped"],
+                s["offgrid"],
                 s["errors"],
             )
         )

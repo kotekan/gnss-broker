@@ -134,7 +134,7 @@ many windows each block actually had.
 Phase stage (`format = gnss_cube_phase`, `gnss_cube_phase.py`, written by `compact` itself when
 `--phase-model` is given, off otherwise): per (F-engine epoch, block, prn) row and flush —
 `blk` (= window idx // 12, the rung-12 block), `prn`, `fe_utc0`, `utc0_ms`, `nwin`, `nodir`,
-`orbit_src`, `provisional`, `ref_id`, `csum[bin, element]`, `aband[bin, pol]`, `wsum[bin]`. Each 1-s window is steered to
+`orbit_src`, `provisional`, `ref_id`, `wmask`, `csum[bin, element]`, `aband[bin, pol]`, `wsum[bin]`. Each 1-s window is steered to
 its satellite (direction at the window centre), every element is put on the phase of the steered
 X-pol array sum of its own bin, and the windows of a block are added. `cohref` adds windows
 unsteered: a MEO moves enough in 12 s to cost it coherence on the longer baselines (per-element
@@ -143,7 +143,11 @@ sum is formed with one fixed phasor per element (an element model's). The phasor
 used are stored under `ref/<ref_id>/` and every row names its `ref_id`: a row's phases are
 against that array sum, so the model file should change only when the instrument's phases did
 (an F-engine restart), and rows of two references do not add. A block split by a flush or by
-midnight is two rows with the same key: the sums add. Chains without an orbit here (GuoWang, the combs) are not
+midnight is two rows with the same key: the sums add. `wmask` bit k says window
+`idx = 12 blk + k` is in the sums; that window starts at
+`fe_utc0 + (12 blk + k) * win_samples / sample_rate` exactly, which is the join to 1-s products
+(a block often lacks windows: the archiver drops frames under load). A window that does not start
+on the window grid (the first after a start) is left out. Chains without an orbit here (GuoWang, the combs) are not
 written. A failure in the stage is counted and reported and never stops the fold; the stage has
 no manifest, so `--redo` needs the day's phase12 files deleted with its L0. `provisional` = 1
 marks rows steered before the day's final broadcast file was archived (a fold hours behind real
