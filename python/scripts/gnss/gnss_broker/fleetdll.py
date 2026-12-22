@@ -15,10 +15,18 @@ read as lock loss while the tracking is fine.
 """
 
 import math
+import threading
 
 from gnss_broker.sky import nearest_boresight
-from gnss_broker.transport import _now, _log, _log_rl, log_tag
-from gnss_broker.fleet import fleet_dll, fleet_coherent
+from gnss_broker.transport import _get, _now, _log, _log_rl, log_tag
+from gnss_broker.cli import COHERENT_MODES, parse_coherent_mode
+from gnss_broker.fleet import (
+    coherent_diff,
+    coherent_from_rest,
+    fenced_nodes,
+    fleet_coherent,
+    fleet_dll,
+)
 from gnss_broker.fits import q_stall_verdict, instance_stall_verdict
 from gnss_broker import instruments
 from gnss_broker import codeloop
@@ -128,6 +136,201 @@ def q_stall_notice(ctx):
                 )
 
 
+# -- fleet_coherent from the gather (--coherent-cpp) --------------------------------------
+#
+# Every function here runs on a chain's thread outside any catch but its own, and an exception
+# that leaves one stops that chain until the next broker restart. So each catches everything it
+# does with the file, the gather and the reply; what it hands on has been through
+# fleet.coherent_from_rest.
+
+_COH_MODE_NAMES = {v: k for k, v in COHERENT_MODES.items()}
+_coh_phase_lock = threading.Lock()
+_coh_phase_n = [0]  # chains given a check phase so far, in the whole process
+
+
+def coherent_cpp_mode(ctx):
+    """This pass's --coherent-cpp mode, into ctx.coh_cpp: the mode file's when one is set and
+    readable, else the flag's. A change is logged once.
+
+    Off while a transcript is written or read, and the file is then not opened: the replay has
+    no gather, and it must make the requests its recording made."""
+    st, args = ctx.coh_cpp, ctx.args
+    mode, src = args.coherent_cpp, "--coherent-cpp"
+    path = args.coherent_cpp_mode_file
+    if args.transcript_read or args.transcript_write or ctx.telem_client is None:
+        mode = 0
+    elif path:
+        try:
+            with open(path) as fh:
+                # Bounded: a wrong path must not be read without end on the chain's thread.
+                mode = parse_coherent_mode(fh.read(65536), ctx.telem_chain)
+            src = path
+        except Exception as e:
+            _log_rl(
+                "coh-cpp-file",
+                "COH-CPP: mode file %s: %s; --coherent-cpp %d (%s) holds"
+                % (path, e, mode, _COH_MODE_NAMES[mode]),
+                every_s=600.0,
+            )
+    if mode != st["mode"]:
+        _log(
+            "COH-CPP: mode %s (from %s), was %s"
+            % (_COH_MODE_NAMES[mode], src, _COH_MODE_NAMES[st["mode"]])
+        )
+    st["mode"] = mode
+    if not mode:
+        st["src"] = st["slot"] = None
+    return mode
+
+
+def _coherent_rest(ctx, prns, seed, win_hi=None):
+    """coherent_from_rest with this chain's parameters, the ones stage_fleet_dll gives
+    fleet_coherent."""
+    return coherent_from_rest(
+        _get,
+        ctx.args.fleet_trim_url,
+        ctx.telem_chain,
+        ctx.args.coh_min_instances,
+        ctx.args.coh_min_records,
+        prns=prns,
+        floor_margin=ctx.args.coh_floor_margin,
+        seed=seed,
+        hop_rate_hz=ctx.args.hops_per_sec,
+        n_win=ctx.args.telem_windows,
+        lag=1,
+        exclude=fenced_nodes(ctx.telem_chain),
+        win_hi=win_hi,
+    )
+
+
+def coherent_cpp_fetch(ctx):
+    """This cycle's fleet_coherent answer from the gather, or None (logged) for the caller to
+    compute it here."""
+    try:
+        return _coherent_rest(ctx, set(ctx.seeds) or None, int(_now()))[0]
+    except Exception as e:
+        _log_rl("coh-cpp-fallback", "COH-CPP: fallback (%s)" % e, every_s=30.0)
+        return None
+
+
+def coherent_combine(ctx):
+    """This cycle's fleet_coherent answer, into ctx.dllp.fcoh ({} when it could not be formed):
+    the gather's under --coherent-cpp 2 (coherent_cpp_fetch), else computed here. A gather that
+    did not answer costs no cycle: the answer is then computed here in this same one."""
+    mode = coherent_cpp_mode(ctx)
+    cpp = coherent_cpp_fetch(ctx) if mode == 2 else None
+    if mode:
+        ctx.coh_cpp["src"] = "py" if cpp is None else "cpp"
+    if cpp is not None:
+        ctx.dllp.fcoh = cpp
+        return
+    # With --telem-coherent, fleet_coherent reads this chain's windows from the gather
+    # (telem coherent_source) instead of polling /get_records. source=None, when the
+    # gather is down, restarting or not carrying this chain, falls back to the REST poll at
+    # the cost of a rate-limited log line.
+    _tsrc = None
+    if ctx.args.telem_coherent and ctx.telem_client is not None:
+        try:
+            _tsrc = ctx.telem_client.coherent_source(
+                ctx.telem_chain,
+                prns=set(ctx.seeds) or None,
+                n_win=ctx.args.telem_windows,
+                lag=1,
+            )
+            if not _tsrc[0]:
+                _tsrc = None
+                _log_rl(
+                    "telem-empty",
+                    "telem: no windows for chain %r yet -- falling back to "
+                    "/get_records (gather stats: %s)"
+                    % (ctx.telem_chain, ctx.telem_client.stats()),
+                )
+        except Exception as e:
+            _tsrc = None
+            _log_rl("telem-src", "telem: source failed (%s); using /get_records" % e)
+    try:
+        ctx.dllp.fcoh = fleet_coherent(
+            ctx.dll_combiners,
+            ctx.args.coh_min_instances,
+            ctx.args.coh_min_records,
+            prns=set(ctx.seeds) or None,
+            floor_margin=ctx.args.coh_floor_margin,
+            seed=int(_now()),
+            # lets it fit the record-stream carrier rate (rate_hz) off
+            # the records it already fetched. Hops per second, not records:
+            # a record's first tuple element is a hop count.
+            hop_rate_hz=ctx.args.hops_per_sec,
+            # when set, the poll is skipped and the same estimator runs on
+            # the gathered records
+            source=_tsrc,
+        )
+    except Exception as e:
+        _log_rl("fleet-coh", "fleet coherent: skipped this cycle (%s)" % e)
+
+
+def coherent_check_due(st, now, period_s):
+    """Whether this chain's COH-CPP check runs in this pass: once per `period_s` of the cycle
+    clock, at the chain's own phase of the period.
+
+    The phases are successive multiples of the golden ratio, which stay far apart however many
+    chains there are (27 chains over 60 s: 1.3 s or more). They matter because the chains start
+    together, and a mode file switches them on in the same second: counted from there, every
+    chain's check would land on the gather's one REST thread at once. The first pass after the
+    mode leaves off only notes the period it is in."""
+    if st["phase"] is None:
+        with _coh_phase_lock:
+            n = _coh_phase_n[0]
+            _coh_phase_n[0] = n + 1
+        st["phase"] = n * 0.6180339887498949 % 1.0
+    slot = math.floor(now / period_s - st["phase"])
+    due = st["slot"] is not None and slot != st["slot"]
+    st["slot"] = slot
+    return due
+
+
+def coherent_cpp_check(ctx):
+    """The COH-CPP check: both fleet_coherent answers over the same windows with the same seed,
+    compared in one log line (fleet.coherent_diff). It changes nothing served.
+
+    It is for what the offline gate cannot see: a chain name, depth or instance mismatch gives
+    two self-consistent answers about different data. The records are read here first and the
+    gather is asked for those windows at once, so the two differ only by frames landing in
+    between, and the windows are still in the gather's deeper ring. When it cannot answer over
+    the same ones there is nothing to compare, and the line says so."""
+    st = ctx.coh_cpp
+    if not st["mode"]:
+        return
+    try:
+        if not coherent_check_due(st, _now(), ctx.args.coherent_cpp_check_s):
+            return
+        prns, seed = set(ctx.seeds) or None, int(_now())
+        wins = ctx.telem_client.windows(ctx.telem_chain, lag=1)
+        wins = wins[-int(ctx.args.telem_windows) :]
+        if not wins:
+            raise ValueError("no gathered windows here")
+        src = ctx.telem_client.coherent_source(ctx.telem_chain, prns=prns, wins=wins)
+        cpp, got = _coherent_rest(ctx, prns, seed, win_hi=wins[-1])
+        if got != (wins[0], wins[-1]):
+            raise ValueError(
+                "windows differ: gather %d..%d, here %d..%d"
+                % (got + (wins[0], wins[-1]))
+            )
+        py = fleet_coherent(
+            (),
+            ctx.args.coh_min_instances,
+            ctx.args.coh_min_records,
+            prns=prns,
+            floor_margin=ctx.args.coh_floor_margin,
+            seed=seed,
+            hop_rate_hz=ctx.args.hops_per_sec,
+            source=src,
+        )
+        msg = coherent_diff(cpp, py)
+    except Exception as e:
+        msg = "check skipped (%s)" % e
+    _log("COH-CPP %s: %s" % (ctx.telem_chain, msg))
+
+
 def stage_fleet_dll(ctx):
     """3c: the fleet delay-lock loop -- the instrument suite, then the control loop.
 
@@ -225,11 +428,6 @@ def stage_fleet_dll(ctx):
         # published for the viewer and the beam map, and its record-stream rate (rate_hz) is
         # the rate the KCOH fold derotates with next cycle. A failure costs this cycle's rows.
         ctx.dllp.fcoh = {}
-        # With --telem-coherent, fleet_coherent reads this chain's windows from the gather
-        # (telem coherent_source) instead of polling /get_records. source=None, when the
-        # gather is down, restarting or not carrying this chain, falls back to the REST poll at
-        # the cost of a rate-limited log line.
-        _tsrc = None
         if ctx.telem_client is not None:
             # The telemetry alignment check. `spread` is max-min of the live instances' newest
             # window index: 0 or 1 is the transport working. Logged whether or not anything
@@ -272,45 +470,7 @@ def stage_fleet_dll(ctx):
                 ),
                 every_s=30.0,
             )
-        if ctx.args.telem_coherent and ctx.telem_client is not None:
-            try:
-                _tsrc = ctx.telem_client.coherent_source(
-                    ctx.telem_chain,
-                    prns=set(ctx.seeds) or None,
-                    n_win=ctx.args.telem_windows,
-                    lag=1,
-                )
-                if not _tsrc[0]:
-                    _tsrc = None
-                    _log_rl(
-                        "telem-empty",
-                        "telem: no windows for chain %r yet -- falling back to "
-                        "/get_records (gather stats: %s)"
-                        % (ctx.telem_chain, ctx.telem_client.stats()),
-                    )
-            except Exception as e:
-                _tsrc = None
-                _log_rl(
-                    "telem-src", "telem: source failed (%s); using /get_records" % e
-                )
-        try:
-            ctx.dllp.fcoh = fleet_coherent(
-                ctx.dll_combiners,
-                ctx.args.coh_min_instances,
-                ctx.args.coh_min_records,
-                prns=set(ctx.seeds) or None,
-                floor_margin=ctx.args.coh_floor_margin,
-                seed=int(_now()),
-                # lets it fit the record-stream carrier rate (rate_hz) off
-                # the records it already fetched. Hops per second, not records:
-                # a record's first tuple element is a hop count.
-                hop_rate_hz=ctx.args.hops_per_sec,
-                # when set, the poll is skipped and the same estimator runs on
-                # the gathered records
-                source=_tsrc,
-            )
-        except Exception as e:
-            _log_rl("fleet-coh", "fleet coherent: skipped this cycle (%s)" % e)
+        coherent_combine(ctx)
         # Path B (--n2-combiners): the same estimator on a separate population, reported beside
         # path A in the FLEET-COH line rather than merged. Merging would hide the comparison, and
         # both despread the same antenna voltages, so their noise is not independent and a merged
@@ -820,3 +980,5 @@ def stage_fleet_dll(ctx):
             if k not in ctx.seeds:
                 del ctx.dls.trim[k]
                 ctx.dls.last_hop.pop(k, None)
+        # Last, so that neither its fold nor a gather slow to answer delays this cycle's trims.
+        coherent_cpp_check(ctx)

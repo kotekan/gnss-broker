@@ -92,6 +92,11 @@ ROLES = {
         "rest/tap",
         "rest/host_rows",
     ),
+    # Not here on purpose: rest/fleet_coherent (GET <fleet-trim-url>/get_coherent, --coherent-cpp).
+    # The broker computes the same answer itself when the gather does not serve it, and with the
+    # leaf in this scope a gather binary built before it would be a MISMATCH: the preflight
+    # (run_component.sh) would refuse to start it, and rolling the gather back would leave the
+    # fleet without telemetry, trims or lane plans.
     "gather": (
         "telem",
         "record.row",

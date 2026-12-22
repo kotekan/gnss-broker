@@ -51,7 +51,11 @@ def instr_coherent_rows(ctx):
     The best single instance's snr is printed beside the fleet number on purpose: the fleet
     total alone cannot distinguish "the combine worked" from "one instance was already
     strong", and those have opposite implications for any conclusion drawn from a coherent
-    gain."""
+    gain.
+
+    Under --coherent-cpp 1 or 2 the FLEET-COH line ends in path A's source, "src cpp" (the
+    gather's C++) or "src py" (computed here), so a fallback shows. Last and once per line:
+    offline tools parse the rows by regex."""
     if ctx.dllp.fcoh or ctx.dllp.fcoh_n2:
         # One line, both paths, only PRNs one of them detected.
         rows = []
@@ -77,7 +81,8 @@ def instr_coherent_rows(ctx):
 
             rows.append("PRN %d A %s | B %s" % (prn, _f(a), _f(b)))
         if rows:
-            _log("FLEET-COH: " + "; ".join(rows))
+            _src = " src %s" % ctx.coh_cpp["src"] if ctx.coh_cpp["mode"] else ""
+            _log("FLEET-COH: " + "; ".join(rows) + _src)
         # FLEET-INST: FLEET-COH reduces the instances to a max, which cannot separate a
         # common fluctuation (sky, or the shared broker seed) from independent
         # per-instance noise. Log every instance's own deep snr and the alignment, so
