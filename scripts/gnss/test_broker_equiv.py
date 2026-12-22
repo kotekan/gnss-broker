@@ -13,6 +13,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -121,6 +122,30 @@ def test_replay_never_reaches_a_live_gather():
             )
     finally:
         lis.close()
+
+
+def test_replay_writes_to_no_recorded_path():
+    """A recording names the production files its broker wrote; a replay gets its own."""
+    with tempfile.TemporaryDirectory() as tmp:
+        live = os.path.join(tmp, "production")
+        for flag in be.OUTPUT_FLAGS:
+            for header in ([flag, live], [flag + "=" + live]):
+                cmd = _replay_cmd(tmp, ["--signal", "gps_l5"] + header)
+                check(
+                    live not in " ".join(cmd) and flag in cmd,
+                    "%s: redirected away from the recorded path" % header[0],
+                )
+        cmd = _replay_cmd(tmp, ["--signal", "gps_l5", "--element-archive-dir", ""])
+        check(cmd.count("") == 1, "an output that was off stays off")
+    # Every path-valued flag of the broker that is an output must be in the table: the ones
+    # whose help says so (a new one shows up here).
+    sys.path.insert(0, os.path.join(HERE, "..", "..", "python", "scripts", "gnss"))
+    src = open(
+        os.path.join(HERE, "..", "..", "python", "scripts", "gnss", "gnss_broker", "cli.py")
+    ).read()
+    named = set(re.findall(r'"(--[a-z0-9-]+-(?:out|dir|ledger|write|archive))"', src))
+    known = set(be.OUTPUT_FLAGS) | set(be.RETIRED_FLAGS)
+    check(named <= known, "no unlisted output flag in cli.py (%s)" % sorted(named - known))
 
 
 def test_replay_pins_the_igs_registry_snapshot():
@@ -373,6 +398,7 @@ def test_tree_state_covers_the_broker_imports():
 
 def main():
     test_replay_never_reaches_a_live_gather()
+    test_replay_writes_to_no_recorded_path()
     test_replay_pins_the_igs_registry_snapshot()
     test_replay_pins_the_boresight_a_recording_ran_under()
     test_a_request_to_another_chains_row_fails()
