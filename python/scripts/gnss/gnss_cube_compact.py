@@ -53,6 +53,7 @@ import glob
 import json
 import os
 import re
+import struct
 import sys
 import time
 
@@ -410,24 +411,31 @@ class ReadPace:
         self.take(os.path.getsize(path))
 
 
+def read_frames(path):
+    """The frames of one raw file, or the exception that says it is not one (iter_frames raises on
+    a bad version or length). A failed read (OSError) is not about the file and is raised."""
+    try:
+        return list(raw.iter_frames(path, expand=False))
+    except (SystemExit, KeyError, ValueError, struct.error) as e:
+        return e
+
+
 def prefetched(paths, readers, mbps=0.0):
-    """(path, frames) for each path in order, with up to `readers` files read and parsed ahead
+    """(path, read_frames) for each path in order, with up to `readers` files read and parsed ahead
     on threads. Reading the raw store is the bound (a 356 MB file takes ~17 s cold, its fold
     ~2 s), and parallel reads raise its throughput."""
     pace = ReadPace(mbps)
     if readers <= 1:
         for p in paths:
             pace.wait(p)
-            yield p, list(raw.iter_frames(p, expand=False))
+            yield p, read_frames(p)
         return
     with concurrent.futures.ThreadPoolExecutor(readers) as ex:
         it = iter(paths)
         ahead = collections.deque()
         for p in it:
             pace.wait(p)
-            ahead.append(
-                (p, ex.submit(lambda q=p: list(raw.iter_frames(q, expand=False))))
-            )
+            ahead.append((p, ex.submit(read_frames, p)))
             if len(ahead) == readers:
                 break
         while ahead:
@@ -435,12 +443,7 @@ def prefetched(paths, readers, mbps=0.0):
             nxt = next(it, None)
             if nxt is not None:
                 pace.wait(nxt)
-                ahead.append(
-                    (
-                        nxt,
-                        ex.submit(lambda q=nxt: list(raw.iter_frames(q, expand=False))),
-                    )
-                )
+                ahead.append((nxt, ex.submit(read_frames, nxt)))
             yield p, fut.result()
 
 
@@ -615,7 +618,7 @@ def cmd_compact(args):
     stage = phase_stage(args, h5py)
     open_files = {}  # (pointing, sender, day, n_bin, n_elem) -> L0File
     claimed = {}  # plain L0 path -> (n_bin, n_elem) it holds
-    stats = dict(frames=0, rows=0, files=0, refused=0)
+    stats = dict(frames=0, rows=0, files=0, refused=0, unread=0)
     t_start = time.time()
     batch_sources = []
 
@@ -634,6 +637,12 @@ def cmd_compact(args):
     ):
         key = os.path.basename(path)
         st = os.stat(path)
+        if isinstance(frames, BaseException):
+            # Not recorded, so the file stays where it is and is tried again: only a person can
+            # say what it is, and the files after it must not wait for that.
+            print(f"✗ {key}: cannot be parsed ({frames!r}); left alone", file=sys.stderr)
+            stats["unread"] += 1
+            continue
         if not frames:
             record(
                 key, dict(size=st.st_size, mtime=st.st_mtime, frames=0, note="empty")
@@ -779,6 +788,7 @@ def cmd_compact(args):
     print(
         f"done: {stats['files']} raw files, {stats['frames']} frames, {stats['rows']} live rows "
         f"in {el:.0f} s; {stats['refused']} refused"
+        + (f"; {stats['unread']} NOT READABLE, left alone" if stats["unread"] else "")
         + (
             f"; {reskipped} previously-refused skipped (--redo to retry)"
             if reskipped

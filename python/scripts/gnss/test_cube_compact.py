@@ -156,6 +156,36 @@ class TestLastFileSkipped(CompactCase):
         self.assertEqual(self.l0_rows(), 4, "a.raw's rows were dropped")
 
 
+class TestUnreadableFile(CompactCase):
+    """A file that is not a raw file is left alone, and the files after it are folded."""
+
+    def test_the_others_are_folded(self):
+        self.add_raw("a.raw", [frame(0)], T0 + 2)
+        self.add_raw("b.raw", None, T0 + 2)
+        self.add_raw("c.raw", [frame(1)], T0 + 2)
+
+        def read(path, want_arrays=True, expand=True):
+            if path.endswith("b.raw"):
+                raise SystemExit("frame at 0 claims a -1 B length")
+            return list(self.frames[os.path.basename(path)])
+
+        cc.raw.iter_frames = read  # tearDown restores it
+        for readers in (1, 3):
+            m = self.compact(readers=readers)
+            self.assertEqual(sorted(m), ["a.raw", "c.raw"])
+            self.assertEqual(self.l0_rows(), 4)
+
+    def test_a_failed_read_stops_the_pass(self):
+        self.add_raw("a.raw", [frame(0)], T0 + 2)
+
+        def read(path, want_arrays=True, expand=True):
+            raise OSError("stale file handle")
+
+        cc.raw.iter_frames = read
+        with self.assertRaises(OSError):
+            self.compact()
+
+
 class TestSizeChanged(CompactCase):
     """A file whose size changed since the manifest saw it."""
 
