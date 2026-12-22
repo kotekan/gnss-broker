@@ -118,6 +118,7 @@ class PrnMapState(object):
         "applied",
         "resync_t",
         "blocks",
+        "seeds_late",
     )
 
     def __init__(self):
@@ -126,6 +127,7 @@ class PrnMapState(object):
         # Read and dropped with the map, so a node restarted on another binary is asked anew.
         self.blocks = {}
         self.pending = {}  # endpoint -> a staged swap had not crossed when it was read
+        self.seeds_late = {}  # endpoint -> its get_prns seeds_late when last read
         self.applied = None  # the last map this broker posted and a node accepted
         self.resync_t = {}  # endpoint -> t of the last resync posted to it
         self.poll_t = 0.0  # when _poll last ran
@@ -216,6 +218,22 @@ def _poll(ctx, st, eps):
                 "calls note_frame_hop()." % (log_tag() or ctx.args.signal, ep, _lh),
                 every_s=600.0,
             )
+        # --seed-at-lead-s: the seeds that reached this tracker after the hop they were
+        # scheduled for, which it applied at once. A count that grows means the lead is too
+        # short for this instance; one that fell is a restarted tracker.
+        _sl = r.get("seeds_late")
+        if _sl is not None:
+            _was = st.seeds_late.get(ep)
+            st.seeds_late[ep] = int(_sl)
+            if _was is not None and int(_sl) > _was:
+                _log_rl(
+                    "seedat-late",
+                    "SEED-AT %s: %s applied %d seed(s) LATE since its last poll (%d since "
+                    "it started): they arrived after their at_hop, so it switched on a "
+                    "later frame than the fleet. Raise --seed-at-lead-s."
+                    % (log_tag() or ctx.args.signal, ep, int(_sl) - _was, int(_sl)),
+                    every_s=60.0,
+                )
     except Exception as e:
         st.err = "%s: %s" % (ep, e)
         st.maps.pop(ep, None)
@@ -229,6 +247,8 @@ def _poll(ctx, st, eps):
         st.blocks.pop(gone, None)
     for gone in [k for k in st.tried if k not in eps]:
         st.tried.pop(gone, None)
+    for gone in [k for k in st.seeds_late if k not in eps]:
+        st.seeds_late.pop(gone, None)
 
 
 def _answered(st, eps):

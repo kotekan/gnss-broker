@@ -2606,6 +2606,12 @@ def dr_seed(ctx):
             # the seed as a ramp, and drate has one sign on every satellite (Doppler falls through
             # a pass), so the ramps add up to what looks like a constellation-common drift.
             drate = 0.0
+            # --dr-doppler-rate2: the rate's own slope (Hz/s^2), the second difference over the
+            # same three epochs. With the rate alone the tracker's Doppler is off by
+            # drate2 * dt^2 / 2 by the time the next seed replaces it, and the replacement is a
+            # step. Not for a seed from another chain's track, whose Doppler is that track's.
+            drate2 = 0.0
+            _want2 = getattr(ctx.args, "dr_doppler_rate2", False)
             v0 = (ctx.dr_state.get("pd0") or {}).get((ctag, prn))
             if v2 is not None and v0 is not None:
                 drate = (
@@ -2614,6 +2620,20 @@ def dr_seed(ctx):
                     / ctx.dr_eph_mod.C_LIGHT
                     * f_sat
                 )
+                if _want2 and _xs is None:
+                    drate2 = (
+                        ctx.args.doppler_sign
+                        * (
+                            -(
+                                v2["range_rate_mps"]
+                                - 2.0 * v["range_rate_mps"]
+                                + v0["range_rate_mps"]
+                            )
+                            / 4.0
+                        )
+                        / ctx.dr_eph_mod.C_LIGHT
+                        * f_sat
+                    )
             elif v2 is not None:
                 drate = (
                     ctx.args.doppler_sign
@@ -2625,6 +2645,12 @@ def dr_seed(ctx):
             if _xs is not None:
                 f_ratio = ctx.args.carrier_hz / _xs["src"].carrier_hz
                 dop_seed = _xs["dop"] * f_ratio + drate * (ctx.drp.t_fc_abs - _xs["t"])
+            elif drate2:
+                # The curvature over the lead, and the rate at the label.
+                _lead = ctx.drp.t_fc_abs - ctx.drp.t_now_abs
+                dop_seed += 0.5 * drate2 * _lead * _lead
+                drate += drate2 * _lead
+            _rate2 = {"doppler_rate2_hz_s2": drate2} if _want2 else {}
             # cp0, the seed currency: the model's physical code phase plus _off at the forecast
             # epoch, back-referenced to sample 0 (removing the nominal advance and the code-Doppler
             # drift: the inverse of cp_loc in stage_dead_reckon).
@@ -2828,6 +2854,7 @@ def dr_seed(ctx):
                     ),
                     ref_hop=h1,
                     doppler_rate_hz_s=drate,
+                    **_rate2,
                 )
                 # --seed-phase-transport: also ship the phase at ref_hop. propagate_seed prefers it,
                 # and it has no sample-0 lever, so a later Doppler edit cannot desynchronise the
@@ -2905,6 +2932,7 @@ def dr_seed(ctx):
                 ),
                 ref_hop=_rh_birth,
                 doppler_rate_hz_s=drate,
+                **_rate2,
             )
             # Birth and re-pin arm: the shipped phase is the model's at the labelled hop
             # _rh_birth, not at t_fc_abs. Without --dr-forecast-lead-s, t_fc_abs is not a whole

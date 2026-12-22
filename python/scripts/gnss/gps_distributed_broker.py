@@ -64,6 +64,7 @@ from gnss_broker.transport import (  # noqa: E402
     _TranscriptDone,
     _TR,
     _now,
+    axis_now,
     _get,
     _post,
     _log,
@@ -2565,6 +2566,7 @@ def main(argv=None, rx=None, publisher=None):
                         "code_phase_rate",
                         "ref_hop",
                         "doppler_rate_hz_s",
+                        "doppler_rate2_hz_s2",
                     )
                     if k in d
                 }
@@ -2701,6 +2703,18 @@ def main(argv=None, rx=None, publisher=None):
         # unless --prn-reconfig apply.
         prnmap.stage_prn_membership(_ctx)
 
+        # --seed-at-lead-s: one hop for the whole payload, so every change in it (Doppler,
+        # rate, phase, carrier trim) goes live on the same frame of every instance. Counted
+        # from here, not from the pass's clock: the pass itself takes 1-5 s. A replay has no
+        # elapsed time, so its hop is the pass's own.
+        _into = 0.0 if _TR.mode == "read" else time.time() - t_wall
+        _at_hop = seeding.seed_at_hop(
+            axis_now(_ctx), _into, args.seed_at_lead_s, args.hops_per_sec
+        )
+        if _at_hop is not None:
+            for d in _ctx.payload:
+                d["at_hop"] = _at_hop
+
         ok, down = 0, 0
         for t_ep in trackers:
             try:
@@ -2710,6 +2724,23 @@ def main(argv=None, rx=None, publisher=None):
                 down += 1  # logged once, by the tracker
             except Exception as e:
                 _log("set_seeds %s failed: %s" % (t_ep, e))
+        if _at_hop is not None and _TR.mode != "read":
+            # What was left of the lead when the last POST returned, on the broker's axis.
+            # The trackers' frames run ahead of that axis; their seeds_late is the verdict.
+            _took = time.time() - t_wall - _into
+            _log_rl(
+                "seedat",
+                "SEED-AT: %d seed(s) for hop %d; the POSTs took %.2f s and left %.2f s of "
+                "the %.2f s lead"
+                % (
+                    len(_ctx.payload),
+                    _at_hop,
+                    _took,
+                    args.seed_at_lead_s - _took,
+                    args.seed_at_lead_s,
+                ),
+                every_s=60.0,
+            )
 
         _log_rl(
             "active",

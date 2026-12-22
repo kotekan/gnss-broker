@@ -481,6 +481,15 @@ def stage_coast_drop(ctx):
                 ctx.hold.low_hits.pop(prn, None)
 
 
+def seed_at_hop(axis_now_s, into_pass_s, lead_s, hops_per_sec):
+    """The F-engine hop this pass's seeds go live on (--seed-at-lead-s), or None for
+    unscheduled: lead_s after the POST, which is into_pass_s after the pass's hop-axis now
+    (transport.axis_now). None with the option off or without an axis."""
+    if lead_s <= 0.0 or axis_now_s is None:
+        return None
+    return int(round((axis_now_s + into_pass_s + lead_s) * hops_per_sec))
+
+
 def _dr_dop_rate(ctx, prn, v_dr):
     """The dead-reckon model's Doppler rate (Hz/s, signed like doppler_hz) at its epoch: the
     central difference of range rate over pd0/pd2 (2 s either side), else a forward difference
