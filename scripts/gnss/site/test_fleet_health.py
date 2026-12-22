@@ -28,11 +28,13 @@ def check(ok, what):
 
 
 def node_metrics(packed, off):
-    """What a node's /metrics says of its record stream, among other things."""
-    line = 'kotekan_gnss_rec_stream_frames_total{stage_name="/gnss%d_rec_stream",result="%s"} %s 1\n'
-    text = 'kotekan_gnss_n2project_frames_total{stage_name="/gnss0_x"} 1234 1\n'
+    """What a node's /metrics says of its record stream, among other things. kotekan leaves out a
+    counter that was never raised."""
+    line = 'kotekan_gnss_rec_stream_frames_total{stage_name="/gnss%d_rec_stream",result="%s"} %s\n'
+    text = 'kotekan_gnss_n2project_frames_total{stage_name="/gnss0_x"} 1234\n'
     for half in (0, 1):
-        text += line % (half, "packed", packed[half]) + line % (half, "off", off)
+        text += line % (half, "packed", packed[half]) if packed[half] else ""
+        text += line % (half, "off", off)
         text += line % (half, "late", 3)
     return text.encode()
 
@@ -53,11 +55,11 @@ def rec():
         if not met["up"]:
             raise OSError("connection refused")
         assert url == "http://h:1/metrics"
-        text = 'kotekan_gnss_rec_sum_writing{stage_name="/gnss_rec_sum"} %d 1\n' % met["writing"]
+        text = 'kotekan_gnss_rec_sum_writing{stage_name="/gnss_rec_sum"} %d\n' % met["writing"]
         for (n, h), age in met["ages"].items():
             text += (
                 'kotekan_gnss_rec_sum_half_age_seconds{stage_name="/gnss_rec_sum",node="%s",'
-                'half="%s"} %s 1\n' % (n, h, age)
+                'half="%s"} %s\n' % (n, h, age)
             )
         return text.encode()
 

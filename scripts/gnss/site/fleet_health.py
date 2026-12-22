@@ -317,13 +317,16 @@ def check_cube(spool, max_fold_age, loop_log):
 
 def rec_senders(nodes, prev):
     """The GPUs, [(node, "0"), ...], whose record stream was on from the last look to this one:
-    the count of packed frames rose and that of frames passed over while off did not."""
+    the count of packed frames rose and that of frames passed over while off did not. kotekan
+    leaves out a counter that was never raised, so one missing beside the other is 0."""
     on = []
     for n, r in sorted(nodes.items()):
         now, was = r.get("rec_stream") or {}, (prev.get(n) or {}).get("rec_stream") or {}
         for h in ("0", "1"):
             p, o = h + "/packed", h + "/off"
-            if p in now and p in was and now[p] > was[p] and now.get(o) == was.get(o):
+            if not (p in was or o in was):
+                continue
+            if now.get(p, 0) > was.get(p, 0) and now.get(o, 0) == was.get(o, 0):
                 on.append((n, h))
     return on
 
