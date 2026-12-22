@@ -17,7 +17,7 @@ import sys
 import types
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from gnss_broker import seeding  # noqa: E402
+from gnss_broker import cli, seeding  # noqa: E402
 from gnss_broker import test_jointsource as tj  # noqa: E402
 from gnss_broker.fits import dr_seed_phys, held_phase, tracker_phase_at  # noqa: E402
 
@@ -80,6 +80,17 @@ def test_pass_time():
             abs(h / tj.HPS - want) < 1e-4,
             "lists refreshed in %.0f s: hop of %.3f s (want %.3f)" % (upd, h / tj.HPS, want),
         )
+
+
+def test_lead_check():
+    print("--seed-at-lead-s must be shorter than the pass interval")
+    for lead, ok in ((0.0, True), (0.5, True), (1.9, True), (2.0, False), (3.0, False)):
+        try:
+            cli.check_seed_lead(types.SimpleNamespace(seed_at_lead_s=lead, interval=2.0))
+            got = True
+        except SystemExit:
+            got = False
+        check(got == ok, "lead %.1f s, interval 2 s: %s" % (lead, "taken" if got else "refused"))
 
 
 def test_phase_mirrors():
@@ -176,6 +187,7 @@ def test_dr_seed_rate2():
 def main():
     test_at_hop()
     test_pass_time()
+    test_lead_check()
     test_phase_mirrors()
     test_dr_seed_rate2()
     if _fails:

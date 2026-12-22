@@ -100,6 +100,7 @@ from gnss_broker.cli import (
     _FROZEN,
     SIGNAL_IMPLIED,
     check_coherent_cpp,
+    check_seed_lead,
     parse_joint_consume,
     telem_gather_endpoint,
 )  # noqa: E402
@@ -249,6 +250,7 @@ def main(argv=None, rx=None, publisher=None):
                 % (args.signal, len(args.fdma_df))
             )
     check_coherent_cpp(args)
+    check_seed_lead(args)
     if args.transcript_write and args.transcript_read:
         ap.error("--transcript-write and --transcript-read are mutually exclusive")
     if args.transcript_write:
@@ -2727,7 +2729,8 @@ def main(argv=None, rx=None, publisher=None):
                 _log("set_seeds %s failed: %s" % (t_ep, e))
         if _at_hop is not None and _TR.mode != "read":
             # What was left of the lead when the last POST returned, on the broker's axis.
-            # The trackers' frames run ahead of that axis; their seeds_late is the verdict.
+            # The trackers' frames run behind that axis, which leaves a seed more time than
+            # this; their seeds_late is the verdict.
             _took = time.time() - t0 - _into
             _log_rl(
                 "seedat",
