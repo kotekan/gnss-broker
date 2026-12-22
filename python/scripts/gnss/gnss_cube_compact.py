@@ -40,6 +40,8 @@ counts (`w`), so cells still add; a rung is a sum of sums. The one derived quant
 windows needs a common phase reference (phi0 is per window), while the cross-element product
 is blind to that common phase and is the per-element relative response the phased-array
 calibration wants. `ref_elem` is recorded in the attrs; `cohpow` = SUM_windows |coh|^2.
+The reference must carry the signal in every window it multiplies: rung_reference() chooses it
+by how well the windows of a block add against it, never by its power.
 
 @author Keith Vanderlinde
 """
@@ -926,6 +928,117 @@ def paced_read(ds, pace, chunk_bytes=64 << 20):
     return out
 
 
+# The rung's phase reference (rung_reference). K is judged above its noise floor: an input
+# counts as carrying the signal while (K - floor) is within REF_NEAR of the best input's;
+# with the best K less than REF_WEAK above the floor no input stands out from the noise and
+# the file's cohref is flagged weak.
+REF_NEAR = 0.75
+REF_WEAK = 0.10
+REF_BLOCKS = 300
+REF_BLOCK_N = 12
+REF_CHUNKS = 8
+
+
+def rung_reference(rows, max_blocks=REF_BLOCKS):
+    """(ref, K, info): the input cohref is formed against, and every input's K.
+
+    cohref multiplies each window by conj(coh[ref]) before the block sum, so ref must carry
+    the signal in every window. K[r] says how well a block's windows add against input r:
+
+        K[r] = SUM |SUM_k u[e] conj(u[r])| / SUM (windows in the sum),   u = coh / |coh|
+
+    summed over a sample of blocks (REF_BLOCK_N windows of one slot and prn), over the bins
+    and over the other inputs e. It needs no geometry and no model. An input with the signal
+    keeps a large share (0.63-0.67 for GPS L5 on 2026-12-17); one without it falls to the
+    noise floor, sqrt(pi / 4n) for n windows (0.27; measured 0.31-0.37), however much power
+    it has. Only phases enter, so a window in which one input is far stronger than the rest
+    counts as any other.
+
+    level = what an input with the signal keeps above the floor: the median of the best
+    quarter of the inputs over the whole sample (never one input's luck). q[r] = (K - floor)
+    / level. An input can lose or gain the signal inside a day, so the sample is also judged
+    in up to REF_CHUNKS stretches of the file, each against the median of the inputs still
+    held good, with allowance for that stretch's noise; q is the lowest ratio met.
+    ref = the FIRST input held good throughout, so the reference holds the signal through the
+    file and stays the same input from file to file while that input is healthy; its change
+    shows when it is not. (Until 2026-12-22 ref was the input with the largest summed incoh.
+    On 12-17 that chose dish 34, which had no signal that morning and was the brightest
+    input by the next, and cohref lost almost half its sensitivity.)
+
+    weak: level < REF_WEAK. The signal in one window of one input is then too faint for any
+    reference to make a good cohref. The stretches are too noisy to judge at that level, so
+    ref is the first input within REF_NEAR of the level over the whole sample and low is
+    left empty. A file with no block to judge by, or with no input good throughout, is weak
+    too (ref = the brightest input, or the best there is).
+
+    info: blocks (sampled), n_win (mean windows per sampled block), floor, level, q (per
+    input), low (inputs not held good: without the signal, or with little of it, in some
+    stretch), weak."""
+    R, ne = len(rows["idx"]), rows["coh"].shape[2]
+    ep = np.asarray(rows["ep"], np.int64) if "ep" in rows else np.zeros(R, np.int64)
+    key = np.stack(
+        [ep, rows["idx"].astype(np.int64) // REF_BLOCK_N, rows["slot"], rows["prn"]],
+        axis=1,
+    )
+    _, inv, cnt = np.unique(key, axis=0, return_inverse=True, return_counts=True)
+    inv = inv.ravel()
+    ok = np.flatnonzero(cnt >= max(2, min(8, cnt.max())))
+    if not len(ok):
+        ref = int(np.argmax(rows["incoh"].sum(axis=(0, 1))))
+        none, zero = np.zeros(0, np.int64), np.zeros(ne, np.float32)
+        info = dict(blocks=0, n_win=0.0, floor=0.0, level=0.0, q=zero, low=none)
+        return ref, zero, dict(info, weak=True)
+    pick = ok[
+        np.unique(np.linspace(0, len(ok) - 1, min(len(ok), max_blocks)).astype(int))
+    ]
+    sel = np.flatnonzero(np.isin(inv, pick))
+    sel = sel[np.argsort(inv[sel], kind="stable")]
+    cut = np.flatnonzero(np.r_[True, inv[sel][1:] != inv[sel][:-1], True])
+    nch = max(1, min(REF_CHUNKS, len(pick) // 25))
+    num, den, rnd = np.zeros((nch, ne)), np.zeros((nch, ne)), np.zeros((nch, 2))
+    for i, (a, b) in enumerate(zip(cut[:-1], cut[1:])):
+        j = i * nch // len(pick)
+        c = rows["coh"][np.sort(sel[a:b])].astype(np.complex64)
+        mag = np.abs(c)
+        live = (mag > 0).astype(np.float32).transpose(1, 2, 0)
+        u = (c / np.maximum(mag, 1e-30)).transpose(1, 2, 0)
+        # [bin, e, r]: the block's sum of u[e] conj(u[r]), and how many windows went into it
+        m = np.abs(u @ np.conj(u).transpose(0, 2, 1))
+        n = live @ live.transpose(0, 2, 1)
+        num[j] += m.sum(axis=(0, 1)) - np.einsum("bee->e", m)
+        den[j] += n.sum(axis=(0, 1)) - np.einsum("bee->e", n)
+        # what unit phasors with random phases keep: mean |sum of n| = sqrt(pi n) / 2
+        rnd[j] += np.sqrt(np.pi * (b - a)) / 2, b - a
+    K = (num.sum(0) / np.maximum(den.sum(0), 1e-30)).astype(np.float32)
+    floor = float(rnd[:, 0].sum() / rnd[:, 1].sum())
+    level = float(np.median(np.sort(K - floor)[-max(1, ne // 4) :]))
+    weak = level < REF_WEAK
+    q = (K - floor) / max(level, 1e-30)
+    good = q >= REF_NEAR
+    if not weak:
+        above = num / np.maximum(den, 1e-30) - (rnd[:, 0] / rnd[:, 1])[:, None]
+        for a in above if nch > 1 else ():
+            if not good.any():
+                break
+            h = float(np.median(a[good]))
+            if h < 0.5 * level:
+                continue  # the signal itself is faint in this stretch: no verdict from it
+            spread = 1.4826 * float(np.median(np.abs(a[good] - h)))
+            q = np.minimum(q, a / h)
+            good &= a >= min(REF_NEAR * h, h - 5 * spread)
+    near = np.flatnonzero(good)
+    info = dict(
+        blocks=len(pick),
+        n_win=float(cnt[pick].mean()),
+        floor=floor,
+        level=level,
+        q=q.astype(np.float32),
+        low=np.flatnonzero(~good) if not weak else np.zeros(0, np.int64),
+        weak=bool(weak or not len(near)),
+    )
+    return int(near[0] if len(near) else np.argmax(q)), K, info
+
+
 def rung_rows(ns, rows, ref):
     """{n: (uk, out)}: the L0 rows summed per (epoch, block = idx // n, slot, prn) for each n,
     uk in sorted key order. A prn change inside a block makes a second row. The sums are a
@@ -935,7 +1048,9 @@ def rung_rows(ns, rows, ref):
     rows["ep"] (optional, default one epoch) numbers the F-engine start each row's window
     counts from: idx restarts there, so blocks of two epochs with the same idx // n are
     different blocks, hours apart. rows["utc"] (optional), each row's window UTC, gives
-    out["utc0"], out["utc1"]: the first and last window of the rung row."""
+    out["utc0"], out["utc1"]: the first and last window of the rung row, and out["utc_mean"]:
+    the mean over the windows it holds (not (utc0 + utc1) / 2 when windows are missing; it
+    is the instant an unsteered sum has to be steered at)."""
     import scipy.sparse
 
     R = len(rows["idx"])
@@ -966,6 +1081,10 @@ def rung_rows(ns, rows, ref):
             out["utc1"] = np.full(m, -np.inf)
             np.minimum.at(out["utc0"], inv, rows["utc"])
             np.maximum.at(out["utc1"], inv, rows["utc"])
+            # about the first window, so the mean keeps the microseconds
+            dt = np.zeros(m)
+            np.add.at(dt, inv, rows["utc"] - out["utc0"][inv])
+            out["utc_mean"] = out["utc0"] + dt / out["n_win"]
         group = scipy.sparse.csr_matrix((np.ones(R), (inv, np.arange(R))), shape=(m, R))
         res[n] = (uk, out, group)
 
@@ -1041,8 +1160,8 @@ def cmd_rung(args):
             near = known[np.abs(known[None] - fe_utc0[:, None]).argmin(axis=1)]
             fe_utc0 = np.where(np.abs(near - fe_utc0) < 2e-3, near, fe_utc0)
         rows["ep"], rows["utc"] = wep[wpos], wutc[wpos]
-        # -- reference element: the largest total incoh over the file ---------------------------
-        ref = int(np.argmax(rows["incoh"].sum(axis=(0, 1))))
+        # -- reference element: the first input the block sums stay coherent against -------------
+        ref, ref_k, ref_info = rung_reference(rows)
         for n, (uk, out) in rung_rows(args.n, rows, ref).items():
             dst = dsts[n]
             m = len(uk)
@@ -1065,6 +1184,23 @@ def cmd_rung(args):
                 g.attrs["format"] = f"gnss_cube_rung"
                 g.attrs["rung_n"] = n
                 g.attrs["ref_elem"] = ref
+                g.attrs["ref_rule"] = (
+                    "first input with K - floor >= %.2f of the level of the inputs with the "
+                    "signal, in every stretch of the file; K = share of amplitude kept by a "
+                    "%d-window sum of unit phasors against the input (rung_reference)"
+                    % (REF_NEAR, REF_BLOCK_N)
+                    if ref_info["blocks"]
+                    else "largest summed incoh (no block to judge K by)"
+                )
+                g.attrs["ref_k"] = float(ref_k[ref])
+                g.attrs["ref_k_all"] = ref_k
+                g.attrs["ref_k_floor"] = ref_info["floor"]
+                g.attrs["ref_k_level"] = ref_info["level"]
+                g.attrs["ref_q_all"] = ref_info["q"]
+                g.attrs["ref_k_blocks"] = ref_info["blocks"]
+                g.attrs["ref_k_n_win"] = ref_info["n_win"]
+                g.attrs["ref_low"] = ref_info["low"].astype(np.int16)
+                g.attrs["ref_weak"] = int(ref_info["weak"])
                 g.attrs["source_l0"] = p
                 # The covering channels, from the L0 window table (constant over a file unless
                 # the F-engine was reconfigured mid-day): a rung has no window table of its own.
@@ -1097,7 +1233,9 @@ def cmd_rung(args):
             split = int(np.sum(np.unique(uk[:, :3], axis=0, return_counts=True)[1] > 1))
             print(
                 f"{dst}: {m} rows from {len(rows['idx'])} L0 rows, {len(ub)} blocks, "
-                f"ref_elem {ref}, "
+                f"ref_elem {ref} (K {ref_k[ref]:.2f}, floor {ref_info['floor']:.2f}, "
+                f"level {ref_info['level']:.3f} above it, {len(ref_info['low'])} inputs low"
+                f"{', WEAK' if ref_info['weak'] else ''}), "
                 f"{split} (block,slot) pairs split by a prn swap, "
                 f"{os.path.getsize(dst) / 1e6:.1f} MB (L0 {os.path.getsize(p) / 1e6:.1f} MB)"
             )
@@ -1106,6 +1244,105 @@ def cmd_rung(args):
 # ---------------------------------------------------------------------------------------------
 # verify
 # ---------------------------------------------------------------------------------------------
+def day_references(h5py, out, n, day):
+    """One day's rung files as (path, ref_elem, new_rule, weak, low inputs), and the inputs
+    that are low in more than half of the files cut by rung_reference that are not weak:
+    dishes without the signal for the whole fleet, not one chain's trouble."""
+    files, votes, judged = [], {}, 0
+    for p in sorted(glob.glob(os.path.join(out, f"rung{n}", "*", "*", day + ".h5"))):
+        try:
+            with h5py.File(p, "r", locking=False) as f:
+                a = f.attrs
+                new = "ref_rule" in a
+                weak = bool(a["ref_weak"]) if new else False
+                low = [int(e) for e in a["ref_low"]] if new else []
+                files.append((p, int(a["ref_elem"]), new, weak, low))
+        except (OSError, KeyError) as e:
+            print(f"{p}: not read ({e})")
+            continue
+        if new and not weak:
+            judged += 1
+            for e in low:
+                votes[e] = votes.get(e, 0) + 1
+    return files, sorted(e for e, v in votes.items() if 2 * v > judged), judged
+
+
+def cmd_refcheck(args):
+    """Is every cohref of the day against an input that carries the signal?
+
+    Prints 'refcheck DAY: OK ...' or 'refcheck DAY: ATTENTION ...' and exits 1 on ATTENTION,
+    so a cron or the rung loop can raise it. ATTENTION is: a file cut by the old rule (no
+    ref_rule attr; it chose by power) whose ref_elem is one of the day's low inputs: its
+    cohref needs a re-cut; or a set of low inputs that differs from --prev's (a dish lost or
+    regained the signal); or nothing to say OK on: no rung file for the day, no file that
+    can judge the inputs (none cut by rung_reference that is not weak) and no --low given,
+    or most of the day's new files weak. A file cut by rung_reference is never told to
+    re-cut: a re-cut would choose the same input, and one weak file is counted, not raised.
+    A day with no file that can judge is checked against --low."""
+    h5py = h5py_mod()
+    files, low, judged = day_references(h5py, args.out, args.n, args.day)
+    if not judged:
+        low = sorted(args.low)
+    refs = {}
+    for _, ref, _, _, _ in files:
+        refs[ref] = refs.get(ref, 0) + 1
+    bad = [p for p, ref, new, _, _ in files if not new and ref in low]
+    old = sum(1 for f in files if not f[2])
+    weak = sum(1 for f in files if f[3])
+    notes = []
+    if not files:
+        notes.append("no rung file for the day")
+    elif not judged and not low:
+        notes.append(
+            "no file can judge the inputs (give --low, or cut by the new rule)"
+        )
+    if 2 * weak > max(len(files) - old, 1):
+        notes.append(f"{weak} of the {len(files) - old} new-rule files are weak")
+    if bad:
+        notes.append(
+            f"{len(bad)} old-rule files have cohref against a low input (re-cut them)"
+        )
+    if args.prev:
+        _, low_prev, judged_prev = day_references(h5py, args.out, args.n, args.prev)
+        if judged and judged_prev and low_prev != low:
+            gone = sorted(set(low) - set(low_prev))
+            back = sorted(set(low_prev) - set(low))
+            notes.append(
+                f"low inputs changed since {args.prev}: lost {gone}, back {back}"
+            )
+    top = sorted(refs.items(), key=lambda x: -x[1])[:5]
+    print(
+        f"refcheck {args.day}: {'ATTENTION' if notes else 'OK'} rung{args.n}: "
+        f"{len(files)} files ({old} cut by the old rule, {weak} weak), "
+        f"reference inputs {', '.join(f'{e} ({c})' for e, c in top)}; "
+        f"low inputs {'from --low ' if not judged else ''}{low}"
+        f"{'; ' + '; '.join(notes) if notes else ''}"
+    )
+    for p in bad[: args.show]:
+        print(f"   {p}")
+    if args.json:
+        tmp = args.json + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(
+                dict(
+                    day=args.day,
+                    rung=args.n,
+                    checked=iso(time.time()),
+                    ok=not notes,
+                    files=len(files),
+                    old_rule=old,
+                    weak=weak,
+                    low=low,
+                    bad=bad,
+                    notes=notes,
+                ),
+                f,
+            )
+        os.replace(tmp, args.json)
+    if notes:
+        raise SystemExit(1)
+
+
 def cmd_verify(args):
     h5py = h5py_mod()
     epochs = load_pointings(args.pointings)
@@ -1308,6 +1545,20 @@ def main():
         "<out>/rung<n>/ ('' = the file name only)",
     )
     p.set_defaults(fn=cmd_rung)
+    p = sub.add_parser("refcheck", help="a day's rungs: is cohref against a live input")
+    p.add_argument("day", help="YYYYMMDD")
+    p.add_argument("--n", type=int, default=12, choices=(12, 60))
+    p.add_argument("--out", default="/mnt/cs00/data/kvand/gnss_cube")
+    p.add_argument("--prev", help="YYYYMMDD: report a change of the low inputs since")
+    p.add_argument(
+        "--low",
+        type=lambda v: [int(x) for x in v.split(",") if x],
+        default=[],
+        help="inputs to hold low when the day has no file cut by rung_reference",
+    )
+    p.add_argument("--show", type=int, default=8, help="list this many bad files")
+    p.add_argument("--json", help="also write the result here (for a health check)")
+    p.set_defaults(fn=cmd_refcheck)
     p = sub.add_parser("verify", help="raw <-> L0 bit-for-bit round trip")
     p.add_argument("--raw", required=True)
     p.add_argument("--l0", default="/mnt/cs00/data/kvand/gnss_cube")

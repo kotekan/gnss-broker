@@ -123,22 +123,56 @@ attrs  chain, sender, gpu, n_bin, n_elem, bin_width, win_samples, sample_rate, u
 ```
 
 Rung (`format = gnss_cube_rung`, `rung_n`, `ref_elem`): per (block, slot, prn) row —
-`idx0/idx1`, `utc0/utc1`, `n_win`, `n_rec`, `n_reanchor`, `w`, `energy`, `incoh` (sums),
+`idx0/idx1`, `utc0/utc1`, `utc_mean`, `n_win`, `n_rec`, `n_reanchor`, `w`, `energy`, `incoh` (sums),
 `cohpow = Σ_windows |coh|²`, and `cohref = Σ_windows coh[e]·conj(coh[ref_elem])`. The last
 exists because a coherent sum ACROSS windows is meaningless — `phi0` is a per-window reference
 — while the cross-element product is blind to that common phase and is exactly the per-element
-relative response (amplitude AND phase) the phased-array calibration wants. `ref_elem` is the
-strongest mean-incoh element of the file and is recorded. `blk/n_win_present` says how
-many windows each block actually had.
+relative response (amplitude AND phase) the phased-array calibration wants. `blk/n_win_present`
+says how many windows each block actually had; `utc_mean` is the mean time of the windows a row
+holds, which is the instant to steer an unsteered sum at (`(utc0 + utc1) / 2` is wrong by a few
+tenths of a second when windows are missing).
+
+The reference input. `ref_elem` must carry the signal in every window it multiplies, so it is
+chosen by coherence, not power (`rung_reference`): `K[r]` = the share of amplitude a block's 12
+windows keep when their unit phasors are added against input `r`, over a sample of blocks. An
+input with the signal keeps a large share (0.63-0.67 for GPS L5); one without it falls to the
+noise floor (`ref_k_floor`, about 0.26 for 12 windows). `ref_k_level` is what the inputs with
+the signal keep above the floor (the median of the best quarter of the inputs), and `q` is an
+input's `K` above the floor against that level. A dish can lose or gain the signal inside a day,
+so the sample is also judged in up to 8 stretches of the file, each against the median of the
+inputs still held good and with allowance for the stretch's noise; `q` is the lowest ratio met.
+`ref_elem` is the first input held good throughout (`q >= 0.75`): it holds the signal through
+the file, and stays the same input from file to file while that input is healthy. Attrs:
+`ref_rule`, `ref_k` (the chosen input's), `ref_k_all` and `ref_q_all` (every input's),
+`ref_k_floor`, `ref_k_level`, `ref_low` (the inputs not held good: without the signal, or with
+little of it, in some stretch), `ref_weak`, `ref_k_blocks`, `ref_k_n_win`. `ref_weak` = 1 when
+`ref_k_level` is under 0.10: the signal in one window of one input is then too faint for any
+reference to make a good `cohref`. Such a file is still written (its power columns do not use
+the reference); its `ref_elem` is the first input near the level over the whole sample and its
+`ref_low` is empty, because the stretches are too noisy to judge.
+
+A rung file WITHOUT `ref_rule` was cut by the old rule (largest summed incoh), which from
+2026-12-17 chose inputs without the signal. `gnss_cube_compact.py refcheck DAY [--prev DAY]
+[--low 1,4,...] [--json FILE]` reads one day's rung attrs and exits 1 with an ATTENTION line
+when an old-rule file's `ref_elem` is one of the day's low inputs (re-cut it) or when the low
+inputs changed since `--prev` (a dish lost or regained the signal), and also when there is
+nothing to say OK on: no rung file for the day, no file that can judge the inputs and no `--low`,
+or most new-rule files weak. A file cut by the new rule is never told to re-cut, and one weak
+file is counted, not raised. On 2026-12-17, of 27 chains one was weak (qzss_l2c, level 0.03),
+the comb and GuoWang sat at 0.05-0.06, and the other 24 between 0.19 and 0.43.
 
 Phase stage (`format = gnss_cube_phase`, `gnss_cube_phase.py`, written by `compact` itself when
 `--phase-model` is given, off otherwise): per (F-engine epoch, block, prn) row and flush —
 `blk` (= window idx // 12, the rung-12 block), `prn`, `fe_utc0`, `utc0_ms`, `nwin`, `nodir`,
 `orbit_src`, `provisional`, `ref_id`, `wmask`, `csum[bin, element]`, `aband[bin, pol]`, `wsum[bin]`. Each 1-s window is steered to
 its satellite (direction at the window centre), every element is put on the phase of the steered
-X-pol array sum of its own bin, and the windows of a block are added. `cohref` adds windows
-unsteered: a MEO moves enough in 12 s to cost it coherence on the longer baselines (per-element
-scatter between adjacent blocks 2.8 mm unsteered, 1.7 mm steered, GPS L5, 12-17/18). The array
+X-pol array sum of its own bin, and the windows of a block are added. Against `cohref` (windows
+added unsteered against one input) the gain in noise is small when the rung's blocks are whole
+and its reference input is live: per-element scatter between blocks of one pass 1.5-1.7 mm for
+`cohref`, 1.4 mm here (GPS L5, 2026-12). What the stage adds is that it depends on neither: a
+block that lacks windows is still steered exactly, and no single input is the reference (the
+2.8 mm first measured for `cohref` on 12-17/18 was a reference input without the signal, not
+the unsteered sum). The array
 sum is formed with one fixed phasor per element (an element model's). The phasors and positions
 used are stored under `ref/<ref_id>/` and every row names its `ref_id`: a row's phases are
 against that array sum, so the model file should change only when the instrument's phases did
