@@ -401,10 +401,16 @@ def stage_coast_drop(ctx):
                 ctx.pred[prn][0] + ctx.cb.seed
             )  # the forecast at now, with the seed-side clock bias
             _old_rate = ctx.seeds[prn].get("doppler_rate_hz_s", 0.0)
+            # A forecast carries no second rate, so the re-tagged seed has none either: the old
+            # one's part of the Doppler and of the phase at now goes into the pair stored here.
+            _rate2 = ctx.seeds[prn].get("doppler_rate2_hz_s2", 0.0)
+            _dop2 = 0.5 * _rate2 * _age * _age
             # the Doppler the tracker is applying now
-            old_dop = ctx.seeds[prn].get("doppler_hz", new_dop) + _old_rate * _age
+            old_dop = (
+                ctx.seeds[prn].get("doppler_hz", new_dop) + _old_rate * _age + _dop2
+            )
             _d_rate = _rate_eff - _old_rate
-            if new_dop != old_dop or _d_rate != 0.0:
+            if new_dop != old_dop or _d_rate != 0.0 or _rate2 != 0.0:
                 # Re-express cp0 in the new Doppler's currency at every forecast update: cp0 means
                 # something only paired with its Doppler, and changing the Doppler alone walks the
                 # despread by t_abs*f_chip*ddop/f_carrier chips. retag_seed_doppler preserves the
@@ -414,7 +420,7 @@ def stage_coast_drop(ctx):
                 # cp0's partner is the stored Doppler, so ddop is the stored value's change: the
                 # change at now less d_rate*age when this write also changes the rate. The rate
                 # change moves the phase at now by its own quadratic term (tracker_phase_at), which
-                # cp0 absorbs too.
+                # cp0 absorbs too, as it does the dropped second rate's cubic one.
                 _t_retag = (
                     _ax
                     if _ax is not None
@@ -427,7 +433,7 @@ def stage_coast_drop(ctx):
                         retag_seed_doppler(
                             ctx.seeds[prn].get("code_phase_chips", 0.0),
                             old_dop,
-                            new_dop - _d_rate * _age,
+                            new_dop - _d_rate * _age + _dop2,
                             _t_retag,
                             ctx.args.chip_rate_hz,
                             ctx.args.carrier_hz,
@@ -439,10 +445,22 @@ def stage_coast_drop(ctx):
                         * _d_rate
                         * _age
                         * _age
+                        + (ctx.args.chip_rate_hz / ctx.args.carrier_hz)
+                        * _rate2
+                        * _age
+                        * _age
+                        * _age
+                        / 6.0
                     )
                     % ctx.code_len,
                     # stored at ref_hop, not at now (see above)
                     doppler_hz=new_dop - _rate_eff * _age,
+                )
+            if "doppler_rate2_hz_s2" in ctx.seeds[prn]:
+                ctx.seeds[prn].put(
+                    "coast_retag",
+                    epoch=ctx.seeds[prn].get("ref_hop"),
+                    doppler_rate2_hz_s2=0.0,
                 )
             if "doppler_rate_hz_s" in ctx.seeds[prn]:
                 ctx.seeds[prn].put(
