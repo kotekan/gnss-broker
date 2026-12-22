@@ -17,6 +17,13 @@ def rec(prn, sym0, signs, conf=None, resolved=True, stream=1, sig=9, **kw):
     return struct.pack("<dI", 1.8e9, len(body)) + body
 
 
+def gw(path):
+    """The kept file of GuoWang's signs."""
+    [(sig, data)] = N.extract(path, {9})
+    assert sig == 9
+    return data
+
+
 class NavSigns(unittest.TestCase):
     def capture(self, *recs):
         fd, path = tempfile.mkstemp(suffix=".bin")
@@ -26,7 +33,7 @@ class NavSigns(unittest.TestCase):
         return path
 
     def lines(self, path):
-        return [json.loads(x) for x in N.extract(path).decode().splitlines()]
+        return [json.loads(x) for x in gw(path).decode().splitlines()]
 
     def test_round_trip(self):
         k = 449_000_000_000
@@ -38,7 +45,7 @@ class NavSigns(unittest.TestCase):
             rec(703, k + 10, []),  # a heartbeat
         )
         self.assertEqual(
-            N.symbols(N.extract(path), 703),
+            N.symbols(gw(path), 703),
             [(k, 1, 255 / 16, True), (k + 1, -1, 1.0, True), (k + 2, -1, 2.5, True)]
             + [
                 (k + 3 + i, s, 3.0, True) for i, s in enumerate([-1, 1, 1, 1, 1, 1, -1])
@@ -71,7 +78,7 @@ class NavSigns(unittest.TestCase):
             rec(703, 100, a, conf=[32] * 4),
             rec(703, 102, b, conf=[64] * 3),
         )
-        data = N.extract(path)
+        data = gw(path)
         self.assertEqual(json.loads(data.split(b"\n")[0])["repeats"], 6)
         self.assertEqual(
             [(k, s, c) for k, s, c, _ in N.symbols(data)],
@@ -89,7 +96,7 @@ class NavSigns(unittest.TestCase):
             rec(703, 100 + 5 * i, [1, -1, 1, 1, -1], conf=[i] * 5) for i in range(40)
         ]
         path = self.capture(b"".join(recs)[:-3])
-        whole = N.extract(path)
+        whole = gw(path)
         head = json.loads(whole.split(b"\n")[0])
         self.assertEqual(
             (head["symbols"], head["lost_bytes"]), (39 * 5, len(recs[0]) - 3)
@@ -97,14 +104,14 @@ class NavSigns(unittest.TestCase):
         chunk = N.CHUNK
         self.addCleanup(setattr, N, "CHUNK", chunk)
         for N.CHUNK in (1, 37, len(recs[0]), 1000):
-            self.assertEqual(N.extract(path), whole)
+            self.assertEqual(gw(path), whole)
 
     def test_a_cut_off_record_in_the_middle(self):
         """The relay killed in a write, then appending: every whole record is still read."""
         recs = [rec(703, 100 + 2 * i, [1, -1], conf=[32] * 2) for i in range(6)]
         for cut in range(1, len(recs[2])):
             path = self.capture(*recs[:2], recs[2][:cut], *recs[3:])
-            got = [k for k, *_ in N.symbols(N.extract(path))]
+            got = [k for k, *_ in N.symbols(gw(path))]
             self.assertEqual(got, [100, 101, 102, 103] + list(range(106, 112)), cut)
             self.assertEqual(self.lines(path)[0]["lost_bytes"], cut)
 
@@ -112,7 +119,51 @@ class NavSigns(unittest.TestCase):
         bad = bytearray(rec(703, 1, [1]) * 2)
         bad[12 + 4] = 2
         with self.assertRaises(ValueError):
-            N.extract(self.capture(bytes(bad)))
+            gw(self.capture(bytes(bad)))
+
+    def test_every_signal_in_one_pass(self):
+        path = self.capture(
+            rec(25, 7, [-1, -1], sig=1),
+            rec(703, 100, [1, -1], conf=[32] * 2),
+            rec(201, 50, [], sig=11, values=[26, 207, 0]),
+            rec(30, 9, [1] * 9 + [-1] * 8, conf=list(range(17)), sig=2),
+            rec(5, 1, [1], sig=3),  # a signal nobody asks for
+            rec(201, 53, [], sig=11, values=[255]),
+        )
+        got = dict(N.extract(path, {1, 2, 9, 11, 13}))
+        self.assertEqual(list(got), [1, 2, 9, 11, 13])
+        self.assertEqual(N.symbols(got[1]), [(7, -1, None, True), (8, -1, None, True)])
+        want = [(9 + i, 1 if i < 9 else -1, i / 16, True) for i in range(17)]
+        self.assertEqual(N.symbols(got[2]), want)
+        self.assertEqual(got[9], gw(path))
+        self.assertEqual(
+            N.symbols(got[11], 201),
+            [(50 + i, v, None, True) for i, v in enumerate([26, 207, 0, 255])],
+        )
+        self.assertEqual(
+            len(got[13].splitlines()), 1
+        )  # none in this hour: the first line only
+
+    def test_values_with_confidence(self):
+        body = bytearray(R.pack(1, "J", 12, 211, 0, True, 5, [], values=[9, 200])[4:])
+        body[R.HEAD.size + 1 : R.HEAD.size + 1] = bytes([32, 80])
+        struct.pack_into("<H", body, 18, 2 | 4 | 1)
+        path = self.capture(struct.pack("<dI", 1.8e9, len(body)) + bytes(body))
+        [(_, data)] = N.extract(path, {12})
+        self.assertEqual(N.symbols(data), [(5, 9, 2.0, True), (6, 200, 5.0, True)])
+
+    def test_a_file_saved_before_there_were_values(self):
+        old = {
+            "prn": 703,
+            "stream": 1,
+            "sym0": 5,
+            "resolved": 1,
+            "signs": "Ag==",
+            "conf": None,
+            "n": 2,
+        }
+        data = b'{"sig": 9}\n' + json.dumps(old).encode() + b"\n"
+        self.assertEqual(N.symbols(data), [(5, 1, None, True), (6, -1, None, True)])
 
 
 if __name__ == "__main__":

@@ -16,6 +16,8 @@ os.environ["ORBIT_ARCHIVE_LOG"] = os.path.join(TMP, "log")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import orbit_archive as oa  # noqa: E402
 
+ALL_NAV_SIGNS = dict(oa.NAV_SIGNS)
+
 
 def write(path, obj, mtime):
     with open(path, "w") as fh:
@@ -28,7 +30,7 @@ class OrbitArchive(unittest.TestCase):
         self.src = tempfile.mkdtemp(dir=TMP)
         shutil.rmtree(oa.ROOT, ignore_errors=True)
         oa.SOURCES.clear()
-        oa.EXTRACTS.clear()
+        oa.NAV_SIGNS.clear()
         oa.SOURCES["t-fast"] = (self.src, ["*.json"], 0, "test")
         oa.SOURCES["t-slow"] = (self.src, ["slow/*.json"], 3600, "test")
         os.makedirs(os.path.join(self.src, "slow"))
@@ -69,62 +71,76 @@ class OrbitArchive(unittest.TestCase):
         oa.collect(["t-fast"])
         self.assertEqual(len(oa.entries("t-fast", 1795999000.0, 1796001000.0)), 1)
 
-    def test_extract_source(self):
-        """One still file per run, oldest first; read once; again only after it changed."""
+    def nav_signs(self, extract):
+        for name, sig in (("s-a", 1), ("s-b", 9)):
+            oa.SOURCES[name] = (self.src, ["*.bin"], 0, "test")
+            oa.NAV_SIGNS[name] = sig
+        real = oa.nav_signs.extract
+        self.addCleanup(setattr, oa.nav_signs, "extract", real)
+        oa.nav_signs.extract = extract
+        return time.time()
+
+    def test_nav_signs(self):
+        """One still capture per run, oldest first, every signal in one pass; read again only
+        for a signal not saved yet or after the capture changed; after the other sources.
+        """
         read = []
 
-        def fn(p):
-            read.append(os.path.basename(p))
-            if "bad" in p:
-                raise ValueError("bad capture")
+        def extract(p, sigs):
+            read.append((os.path.basename(p), sorted(sigs)))
             with open(p) as fh:
-                return fh.read().upper().encode()
+                text = fh.read()
+            for sig in sorted(sigs):
+                yield sig, ("%s %d" % (text, sig)).encode()
 
-        oa.SOURCES["t-ext"] = (self.src, ["*.bin"], 0, "test")
-        oa.EXTRACTS["t-ext"] = (fn, ".jsonl")
-        now = time.time()
+        now = self.nav_signs(extract)
         for name, age in (("h1.bin", 7200), ("h2.bin", 3600), ("h3.bin", 5)):
             write(os.path.join(self.src, name), name, now - age)
-        for _ in range(4):
-            oa.collect(["t-ext"])
-        self.assertEqual(read, ["h1.bin", "h2.bin"])
-        es = oa.entries("t-ext", now - 9000, now)
-        self.assertEqual([e["name"] for e in es], ["h1.jsonl", "h2.jsonl"])
-        path, _ = oa.at("t-ext", now - 3000)
-        self.assertTrue(path.endswith(".jsonl.zst"), path)
-        self.assertEqual(oa.read(path), b"H2.BIN")
-        write(os.path.join(self.src, "h2.bin"), "more", now - 1800)
-        oa.collect(["t-ext"])
-        self.assertEqual(oa.read(oa.at("t-ext", now)[0]), b"MORE")
-        # a file that cannot be read stops neither the next file nor the other sources
-        write(os.path.join(self.src, "bad.bin"), "x", now - 7200)
-        write(os.path.join(self.src, "h3.bin"), "h3.bin", now - 700)
+        # h1 has signal 9 already, from when it was the only one kept
+        oa.save_state("s-b", {"h1.jsonl": {"mtime": round(now - 7200, 3)}})
         write(os.path.join(self.src, "a.json"), {"v": 1}, now - 10)
-        oa.collect(["t-ext", "t-fast"])
-        self.assertEqual(oa.read(oa.at("t-ext", now)[0]), b"H3.BIN")
+        for _ in range(4):
+            oa.collect(["s-a", "s-b", "t-fast"])
+        self.assertEqual(read, [("h1.bin", [1]), ("h2.bin", [1, 9])])
+        names = [
+            [e["name"] for e in oa.entries(s, now - 9000, now)] for s in ("s-a", "s-b")
+        ]
+        self.assertEqual(names, [["h1.jsonl", "h2.jsonl"], ["h2.jsonl"]])
+        self.assertEqual(oa.read(oa.at("s-b", now)[0]), b"h2.bin 9")
         self.assertEqual(len(oa.entries("t-fast", now - 100, now)), 1)
+        write(os.path.join(self.src, "h2.bin"), "more", now - 1800)
+        oa.collect(["s-a", "s-b"])
+        self.assertEqual(oa.read(oa.at("s-a", now)[0]), b"more 1")
 
-    def test_extract_error_of_any_kind(self):
-        """The next file and the source after it are still saved, and the log names the file."""
+    def test_nav_signs_error_of_any_kind(self):
+        """The next capture and the other sources are still saved, what the bad one gave before
+        it failed is kept, and the log names it."""
 
-        def fn(p):
-            if p.endswith("h1.bin"):
-                struct.unpack_from("<I", b"")
-            return b"ok"
+        def extract(p, sigs):
+            for sig in sorted(sigs):
+                if p.endswith("h1.bin") and sig == 9:
+                    struct.unpack_from("<I", b"")
+                yield sig, b"ok"
 
-        oa.SOURCES["a-ext"] = (self.src, ["*.bin"], 0, "test")
-        oa.EXTRACTS["a-ext"] = (fn, ".jsonl")
-        now = time.time()
+        now = self.nav_signs(extract)
         for name, age in (("h1.bin", 7200), ("h2.bin", 3600)):
             write(os.path.join(self.src, name), name, now - age)
         write(os.path.join(self.src, "a.json"), {"v": 1}, now - 10)
-        oa.collect(["a-ext", "t-fast"])
-        self.assertEqual(
-            [e["name"] for e in oa.entries("a-ext", now - 9000, now)], ["h2.jsonl"]
-        )
+        oa.collect(["s-a", "s-b", "t-fast"])
+        names = [
+            [e["name"] for e in oa.entries(s, now - 9000, now)] for s in ("s-a", "s-b")
+        ]
+        self.assertEqual(names, [["h1.jsonl", "h2.jsonl"], ["h2.jsonl"]])
         self.assertEqual(len(oa.entries("t-fast", now - 100, now)), 1)
         with open(oa.LOG) as fh:
-            self.assertIn("a-ext: h1.bin: error: ", fh.read())
+            self.assertIn("h1.bin: error: ", fh.read())
+
+    def test_a_source_for_every_signal_the_relay_sends_on(self):
+        import nav_symbol_relay as nsr
+
+        self.assertEqual(sorted(ALL_NAV_SIGNS.values()), sorted(nsr.SIG_DESC))
+        self.assertEqual(ALL_NAV_SIGNS["nav-signs-gw"], 9)
+        self.assertIsNone(oa.NAV_SIGNS_ERROR)
 
     def test_gz_stored_as_is(self):
         oa.SOURCES["t-gz"] = (self.src, ["*.rnx.gz"], 0, "test")
