@@ -432,7 +432,7 @@ class File(Base):
                 "    auto t = f.get();\n"
                 '    if (!t) { std::printf("%s\\n", f.problem().c_str()); return 1; }\n'
                 '    std::printf("%lld\\n", (long long)t->head().id);\n'
-                "    char s; int p; double x; gnss::RecDir d;\n"
+                "    char s; int p; double x; gnss::RecDirection d;\n"
                 '    while (std::scanf(" %c %d %lf", &s, &p, &x) == 3)\n'
                 "        if (t->at(s, p, x, d))\n"
                 '            std::printf("%.17g %.17g %.17g %.17g %.17g %.17g %d %u\\n",\n'
