@@ -26,8 +26,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 LOOP = os.path.join(HERE, "cube_staging_loop.sh")
 # Stands in for the python that runs the fold: "compact" records the raw files (less the newest
 # without --include-open, at most --max-files) with their size in the manifest, as refused when
-# the name is in $REFUSE, and says so when one it was to fold is gone; anything else (the loop's
-# own `python cube_spool.py ...`) goes to the real interpreter.
+# the name is in $REFUSE, and says so when one it was to fold is gone; at $BAD it fails. Anything
+# else (the loop's own `python cube_spool.py ...`) goes to the real interpreter.
 FAKE = r"""#!/bin/bash
 if [ "${3:-}" != compact ]; then exec "%s" "$@"; fi
 stage=$5; m=$7/l0/manifest.jsonl; n=1000000; open=1; order=cat
@@ -46,6 +46,7 @@ for f in $(ls "$stage" | grep '\.raw$' | head -n -$open | $order); do
 done
 sleep "${FOLD_S:-0.1}"
 for f in $todo; do
+    [ "$f" != "${BAD:-}" ] || exit 1
     [ -e "$stage/$f" ] || echo "VANISHED $f"
     size=$(stat -c %%s "$stage/$f")
     case " ${REFUSE:-} " in
@@ -122,6 +123,12 @@ class TestLoop(unittest.TestCase):
     def passes(self, n, timeout=20):
         end = time.time() + timeout
         while self.text().count("GB free") < n:
+            self.assertLess(time.time(), end, "timed out:\n" + self.text())
+            time.sleep(0.05)
+
+    def paused(self, timeout=40):
+        end = time.time() + timeout
+        while "pause 60 s" not in self.text():
             self.assertLess(time.time(), end, "timed out:\n" + self.text())
             time.sleep(0.05)
 
@@ -239,6 +246,27 @@ class TestLoop(unittest.TestCase):
         self.assertEqual(self.folded(), [raw(i) for i in range(6)], "oldest first, 3 a pass")
         self.assertEqual(self.ls("raw_done"), [raw(i) for i in range(6)])
 
+    def test_a_file_the_fold_stops_at_does_not_hold_up_the_newer_ones(self):
+        self.make(0, 10)
+        self.start(PASS_FILES="4", BAD=raw(2))
+        self.passes(4)
+        self.stop()
+        # Oldest first to the bad file; from the newest at once; oldest first again after that
+        # good pass and the pause; and from the newest to the bad file.
+        self.assertEqual(self.folded(), [raw(i) for i in (0, 1, 8, 7, 6, 5, 4, 3)])
+        self.assertEqual(self.ls("raw_v1"), [raw(2), raw(9)])
+        text = self.text()
+        self.assertGreater(text.index("pause"), text.index("folded " + raw(8)))
+        self.assertIn("FOLD FAILED", text)
+
+    def test_a_fold_that_always_fails_does_not_spin(self):
+        self.make(0, 4)
+        self.start(pause="60", PASS_FILES="9", BAD=raw(0))
+        self.paused()
+        self.stop()
+        self.assertEqual(self.text().count("FOLD\n"), 2, "from the oldest, from the newest")
+        self.assertEqual(self.ls("raw_v1"), [raw(0), raw(3)])
+
     def test_a_fold_that_gets_nowhere_does_not_spin(self):
         self.make(0, 6)
         # Named in the manifest at another size: never folded again, never set aside.
@@ -287,10 +315,9 @@ class TestLocalSpool(TestLoop):
     def test_the_old_series_is_folded_to_its_last_file_behind_the_new_one(self):
         self.make(0, 5, self.old)
         self.make(0, 6, series=2)
+        os.utime(os.path.join(self.stage, raw(5, 2)))  # the archiver writes there now
         self.start(pause="60", PASS_FILES="3")
-        end = time.time() + 40
-        while "pause 60 s" not in self.text() and time.time() < end:
-            time.sleep(0.05)
+        self.paused()
         self.stop()
         new, old = [raw(i, 2) for i in range(5)], [raw(i) for i in (4, 3, 2, 1, 0)]
         # Steps of 2 old files, each behind a pass over the stage.
@@ -309,6 +336,17 @@ class TestLocalSpool(TestLoop):
         self.stop()
         self.assertEqual(os.listdir(self.old), [raw(2)])
 
+    def test_with_a_silent_archiver_the_newest_old_file_stays_too(self):
+        """Nobody has written anywhere for 10 min: the archiver may be back in the old directory
+        (a rollback) with a file open and its senders silent."""
+        self.make(0, 3, self.old)
+        self.make(0, 2, series=2)
+        self.start()
+        self.passes(4)
+        self.stop()
+        self.assertEqual(os.listdir(self.old), [raw(2)])
+        self.assertNotIn(raw(2), self.folded())
+
     def overflow(self):
         return subprocess.Popen(
             [sys.executable, self.tool, "overflow", "--spool", self.spool, "--root", self.root,
@@ -317,6 +355,7 @@ class TestLocalSpool(TestLoop):
 
     def test_an_overflow_and_the_fold_never_meet(self):
         self.make(0, 20, series=2)
+        os.utime(os.path.join(self.stage, raw(19, 2)))  # the archiver writes there now
         self.start(FOLD_S="0.5", PASS_FILES="4")
         moved = 0
         for _ in range(4):

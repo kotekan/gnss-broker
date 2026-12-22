@@ -4,7 +4,9 @@
 # also holds that disk's limits), or a directory on cs00 when no SPOOL is given. Each pass, with
 # one process writing the manifest (l0/manifest.jsonl):
 #   1. fold the oldest PASS_FILES closed files of STAGE into L0 on cs00 (READERS read ahead, a
-#      manifest save every BATCH files; memory grows with both);
+#      manifest save every BATCH files; memory grows with both). A fold ends at a file it cannot
+#      add (an L0 day file that does not open, a sender whose windows changed length); the next
+#      one then starts at the newest, so that the newer files do not wait for a person;
 #   2. set aside what the manifest records (cube_spool.py set-aside): folded files to
 #      <SPOOL>/done, whose oldest are deleted to keep it in its budget, or without SPOOL to
 #      <ROOT>/raw_done, from which cron deletes a few days after the rename (find -cmin: the mtime
@@ -13,8 +15,9 @@
 #      highest-numbered one stay: continue_numbering resumes past the highest number in STAGE,
 #      and an emptied STAGE would restart at 0000000 under names the manifest already holds;
 #   3. with fewer than PASS_FILES left in STAGE, fold up to BACKLOG files (0 = none) of
-#      BACKLOG_DIR on cs00, newest first, and set them aside in raw_done and raw_refused. Once
-#      nobody has written there for 10 min its last files go too;
+#      BACKLOG_DIR on cs00, newest first, and set them aside in raw_done and raw_refused. Its
+#      last files go too while an archiver writes to STAGE and nobody has written there for
+#      10 min. When nobody writes to either, its newest may be a silent archiver's open file;
 #   4. once a UTC day from 00:20, and when the loop starts, cut the closed days' rungs in the
 #      background (cube_rungs.sh, reads held to RUNG_MBPS; 0 = no rung step): a day of L0
 #      takes hours to read at a modest cap, and the fold must not wait on it. A cut still
@@ -23,8 +26,8 @@
 # The archiver's file stem must be one no other raw directory has used
 # (gen_chord_gnss_config.py --cube-archive-file-name): the manifest keys by basename.
 # Stop = `systemctl --user stop`: TERM is taken between steps, after the running fold. A fold of
-# PASS_FILES takes about 18 min (150 s to set up the phase stage, 4.7 s a file), inside the unit's
-# TimeoutStopSec, after which systemd would kill it halfway and corrupt L0.
+# PASS_FILES takes about 21 min (337 s whatever the number of files, 4.6 s for each) and 32 at the
+# worst rates seen, inside the unit's TimeoutStopSec, after which systemd would kill it halfway.
 #   cube_staging_loop.sh PY TOOL STAGE ROOT [BACKLOG] [PAUSE_S] [READERS] [BATCH] [MAX_READ_MBPS]
 #                        [RUNG_MBPS] [BACKLOG_DIR] [SPOOL]
 # MAX_READ_MBPS holds each fold's raw reads from cs00 to that average; 0, the default, is unpaced.
@@ -63,6 +66,7 @@ log() { echo "== $(date -u +%FT%TZ) $*"; }
 # A glob of the stage overflows the argument list once a backlog holds ~30k files, and ls then
 # counts 0, so the count goes through find.
 nraw() { find "$1" -maxdepth 1 -name '*.raw' | wc -l; }
+written() { [ -n "$(find "$1" -maxdepth 1 -name '*.raw' -mmin -10 -print -quit)" ]; }
 
 # The spool's lock, held from the start of a fold to the end of its set-aside: the guard's
 # overflow moves files out of SPOOL/raw only while it has it. The fold inherits it, so it lasts
@@ -99,13 +103,20 @@ rungs() {
     runger=$!
 }
 
+order=   # --newest-first from a fold of STAGE that failed until one that did not
 while [ "$stopping" = 0 ]; do
     rungs
     again=0
     lock || break
     if [ "$(nraw "$STAGE")" -ge 2 ]; then
         log "compact $STAGE"
-        fold "$STAGE" "$STAGE_MBPS" --max-files "$PASS_FILES" --readers "$READERS"
+        if fold "$STAGE" "$STAGE_MBPS" --max-files "$PASS_FILES" --readers "$READERS" $order; then
+            order=
+        elif [ -z "$order" ]; then
+            log "FOLD FAILED: the next one starts at the newest file"
+            order=--newest-first
+            again=1
+        fi
     fi
     [ "$stopping" = 0 ] || break
     set_aside "$STAGE" "$PASS_FILES" && again=1
@@ -116,10 +127,8 @@ while [ "$stopping" = 0 ]; do
     [ "$again" = 0 ] || continue
     if [ "$BACKLOG" -gt 0 ] && [ "$(nraw "$BACKLOG_DIR")" -gt 0 ]; then
         lock || break
-        gone=
-        if [ -z "$(find "$BACKLOG_DIR" -maxdepth 1 -name '*.raw' -mmin -10 -print -quit)" ]; then
-            gone=1   # no archiver writes there
-        fi
+        gone=   # 1: the archiver writes to STAGE, and nobody here
+        if written "$STAGE" && ! written "$BACKLOG_DIR"; then gone=1; fi
         log "compact backlog $BACKLOG_DIR (up to $BACKLOG)"
         fold "$BACKLOG_DIR" "$MBPS" --newest-first --max-files "$BACKLOG" --readers 2 \
             ${gone:+--include-open}

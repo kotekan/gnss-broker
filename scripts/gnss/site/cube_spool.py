@@ -12,7 +12,9 @@ the root file system the broker also lives on, from filling:
 
     cube_spool.py guard           cron, every 3 min: trim done/, start `overflow` when raw/ is over
                                   its limit, stop the archiver when the disk runs low. It touches
-                                  nothing on cs00, so a hanging mount cannot hang it.
+                                  nothing on cs00, so a hanging mount cannot hang it. cron runs a
+                                  copy in <spool> with /usr/bin/python3 -I, which needs nothing
+                                  from the NFS home either.
     cube_spool.py overflow        started by guard: moves the oldest unfolded files to
                                   <root>/raw_v1, where the loop folds them as backlog. One at a
                                   time (overflow.lock), also while cs00 hangs.
@@ -139,15 +141,13 @@ def copy(src, dst, mbps):
 def move(src, dst, mbps=0):
     """Move one raw file. A kill at any moment leaves it whole at src, at dst, or at both; the next
     call then ends the move. False: dst is another file of that name, and src stays."""
-    if one_fs(os.path.dirname(src), os.path.dirname(dst)):
-        if os.path.exists(dst):
-            return False
-        os.rename(src, dst)
-        return True
     if os.path.exists(dst):
         s, d = os.stat(src), os.stat(dst)
         if s.st_size != d.st_size or abs(s.st_mtime - d.st_mtime) >= 1:
             return False
+    elif one_fs(os.path.dirname(src), os.path.dirname(dst)):
+        os.rename(src, dst)
+        return True
     else:
         copy(src, dst, mbps)
     os.unlink(src)
@@ -157,7 +157,8 @@ def move(src, dst, mbps=0):
 def trim(a):
     """Delete the oldest files of done/ until it is within its budget and the disk has its floor
     free. Only files in folded.json at their present size go: set_aside() lists a file there when
-    the manifest records it, so this needs nothing from cs00. Two trims at once are harmless."""
+    the manifest records it, so this needs nothing from cs00. Two trims at once are harmless.
+    Returns what kept it from getting there, if files not in folded.json did."""
     done = os.path.join(a.spool, "done")
     files = sorted(raw_files(done), key=lambda f: f.mtime)
     listed = read_json(os.path.join(a.spool, "folded.json"))
@@ -183,17 +184,18 @@ def trim(a):
             f"{stamp()} done/: deleted the oldest {len(gone)} of {len(files)} file(s), "
             f"{sum(f.size for f in gone) / GB:.1f} GB, to {gone[-1].name}"
         )
-    if unlisted:
-        print(f"{stamp()} done/: {unlisted} file(s) not in folded.json at their size; kept")
+    if unlisted and over > 0:
+        return f"done/ is {over / GB:.1f} GB over: {unlisted} file(s) not in folded.json at their size"
 
 
 def set_aside(a):
     files = raw_files(a.dir)
     files = files if a.all else closed(files)
-    known = recorded(a.root, {f.name for f in files})
     raw = os.path.join(a.spool, "raw")
     local = os.path.isdir(raw) and os.path.samefile(a.dir, raw)
     folded = os.path.join(a.spool, "done") if local else os.path.join(a.root, "raw_done")
+    there = raw_files(folded) if local else []
+    known = recorded(a.root, {f.name for f in files + there})
     refused = os.path.join(a.root, "raw_refused")
     if not one_fs(a.dir, folded):
         sys.exit(f"SET ASIDE REFUSED: {folded} is not on the file system of {a.dir}; raw files kept")
@@ -201,12 +203,12 @@ def set_aside(a):
         if one_fs(a.dir, refused):
             sys.exit(f"SET ASIDE REFUSED: {refused} is on the local disk (cs00 not mounted?)")
         path = os.path.join(a.spool, "folded.json")
-        listed, there = read_json(path), {f.name for f in raw_files(folded)}
-        listed = {n: s for n, s in listed.items() if n in there}
-        for f in files:
+        listed = read_json(path)  # {} when it is damaged: the manifest then lists done/ again
+        listed = {f.name: listed[f.name] for f in there if f.name in listed}
+        for f in files + there:
             e = known.get(f.name, {})
             if e.get("size") == f.size and not e.get("refused"):
-                listed.setdefault(f.name, f.size)
+                listed[f.name] = f.size
         write_json(path, listed)
     n = {folded: 0, refused: 0}
     for f in files:
@@ -218,7 +220,7 @@ def set_aside(a):
             continue
         to = os.path.join(refused if why else folded, f.name)
         try:
-            moved = move(os.path.join(a.dir, f.name), to)
+            moved = move(os.path.join(a.dir, f.name), to, a.overflow_mbps)
         except OSError as e:
             print(f"SET ASIDE FAILED {f.name}: {e}; kept")
             continue
@@ -233,8 +235,8 @@ def set_aside(a):
         f"set aside {n[folded]} folded and {n[refused]} refused raw file(s) of {a.dir}, "
         f"{left} to fold"
     )
-    if local:
-        trim(a)
+    if local and (kept := trim(a)):
+        print(kept)
     # Nothing moved means the fold is failing: the caller then pauses instead of spinning.
     return 3 if a.again_at and left >= a.again_at and sum(n.values()) else 0
 
@@ -259,15 +261,17 @@ def overflow(a):
         todo = sorted((f for f in files if f.name not in known), key=lambda f: f.mtime)
         waiting = sum(f.size for f in todo)
         over = max(waiting - a.raw_max_gb * GB, a.disk_floor_gb * GB - free_bytes(raw))
-        moved = 0
+        moved = failed = 0
         for f in todo:
-            if over <= 0 or moved == a.turn_files:
+            if over <= 0 or moved + failed == a.turn_files:
                 break
             to = os.path.join(dest, f.name)
             try:
                 done = move(os.path.join(raw, f.name), to, a.overflow_mbps)
-            except OSError as e:
-                sys.exit(f"{stamp()} OVERFLOW FAILED {f.name}: {e}; kept")  # the next guard retries
+            except OSError as e:  # the file's fault, or cs00's: then this turn moves nothing
+                print(f"{stamp()} OVERFLOW FAILED {f.name}: {e}; kept")
+                failed += 1
+                continue
             if not done:
                 print(f"OVERFLOW REFUSED {f.name}: {to} is another file; kept")
                 continue
@@ -312,7 +316,9 @@ def guard(a):
             errors.append(f"{fn.__name__}: {e!r}"[:200])
             print(f"{stamp()} guard: {errors[-1]}")
 
-    step(trim, a)
+    if kept := step(trim, a):
+        errors.append(kept)
+        print(f"{stamp()} guard: {kept}")
     free = free_bytes(a.spool)
     if free < a.stop_free_gb * GB:
         step(stop_archiver, a, free, flag)
@@ -336,7 +342,7 @@ def guard(a):
 def start_overflow():
     """A process of its own, which outlives this one: the next guard must not wait for cs00. It
     takes this one's options, all of them after the command."""
-    subprocess.Popen([sys.executable, os.path.abspath(__file__), "overflow", *sys.argv[2:]],
+    subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "overflow", *sys.argv[2:]],
                      stdin=subprocess.DEVNULL, start_new_session=True)
 
 

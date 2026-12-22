@@ -38,6 +38,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 
@@ -251,23 +252,11 @@ def check_choco(skip):
     return {"bad": bool(bad), "issues": bad}
 
 
-def check_recv1(root, max_age):
-    # Newest by name (acq_YYYYMMDD_HHMMSS), not mtime: old acquisition dirs get touched (12-17:
-    # acq_20261101 at 02:01Z), and the newest by mtime was then a stale one, a false ALERT.
-    acq = sorted(glob.glob(os.path.join(root, "acq_*")))
-    if not acq:
-        return {"bad": True, "issue": "no acquisition"}
-    files = glob.glob(os.path.join(acq[-1], ".partial", "*")) + glob.glob(os.path.join(acq[-1], "vis_*"))
-    age = time.time() - max(os.path.getmtime(f) for f in files) if files else None
-    return {"acq": os.path.basename(acq[-1]), "newest_file_age_s": None if age is None else round(age),
-            "bad": age is None or age > max_age}
-
-
 def check_cube(spool, max_fold_age):
     """{part: verdict} of the beam cube's local spool. A file leaves raw/ at the end of the pass
-    that folds it. In a healthy loop the oldest one there reaches 77 min: 11 min behind the last
-    pass before a pause, that pass (18 min), the pause (30) and the next pass (18); 92 min when
-    the last step of an old backlog falls between."""
+    that folds it. In a healthy loop the oldest one there reaches 80 min: 9 min behind the last
+    pass before a pause, that pass (21 min), the pause (30) and the next pass (21); 96 min when
+    the last step of an old backlog falls between, 108 at the slowest fold seen."""
     try:
         files = cube_spool.raw_files(os.path.join(spool, "raw"))
     except FileNotFoundError:
@@ -295,6 +284,41 @@ def check_cube(spool, max_fold_age):
         "disk": {"bad": free < cube_spool.DISK_FLOOR_GB, "free_GB": round(free)},
         "archiver": {"bad": newest > 120, "newest_file_age_s": round(newest)},
     }
+
+
+def bounded(check, wait_s=20.0):
+    """A check that reads cs00, given up after wait_s: a read of a hanging mount never returns, and
+    the other checks must still reach the log. The end of the process does not wait for a daemon
+    thread."""
+
+    def run(*args):
+        got = []
+
+        def call():
+            try:
+                got.append(check(*args))
+            except Exception as e:  # noqa: BLE001
+                got.append({"bad": None, "error": repr(e)[:120]})
+
+        t = threading.Thread(target=call, daemon=True)
+        t.start()
+        t.join(wait_s)
+        return got[0] if got else {"bad": True, "issue": "cs00 does not answer (%.0f s)" % wait_s}
+
+    return run
+
+
+@bounded
+def check_recv1(root, max_age):
+    # Newest by name (acq_YYYYMMDD_HHMMSS), not mtime: old acquisition dirs get touched (12-17:
+    # acq_20261101 at 02:01Z), and the newest by mtime was then a stale one, a false ALERT.
+    acq = sorted(glob.glob(os.path.join(root, "acq_*")))
+    if not acq:
+        return {"bad": True, "issue": "no acquisition"}
+    files = glob.glob(os.path.join(acq[-1], ".partial", "*")) + glob.glob(os.path.join(acq[-1], "vis_*"))
+    age = time.time() - max(os.path.getmtime(f) for f in files) if files else None
+    return {"acq": os.path.basename(acq[-1]), "newest_file_age_s": None if age is None else round(age),
+            "bad": age is None or age > max_age}
 
 
 def main():

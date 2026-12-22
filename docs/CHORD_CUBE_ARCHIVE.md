@@ -18,7 +18,7 @@ of them goes to cs00 (§3a).
 ```
 /var/tmp/kvand-cube/  (cx40)
   raw/gnss_cube_v2_NNNNNNN.raw       GnssCubeWrite bundles, 3600 frames each (~9 s of fleet, 227 MB)
-  done/                              folded raw files, ~10 h of them, oldest deleted first
+  done/                              folded raw files, the last ~11 h of them, oldest deleted first
 /mnt/cs00/data/kvand/gnss_cube/
   raw_v1/                            raw files waiting on cs00: the series gnss_cube_v1 (until the
                                      move to cx40's disk) and what the local disk had no room for
@@ -99,6 +99,9 @@ and the site standalone live too. The archiver writes 26 MB/s (93 GB an hour, 2.
 the disk's 3.4 TB of room must be defended. All limits are constants at the top of
 `cube_spool.py`; three things apply them: the loop after each fold, the guard (`cube_spool.py
 guard`, cron every 3 min, which needs neither the loop nor cs00) and the archiver's unit file.
+The guard's crontab line runs a copy, `/var/tmp/kvand-cube/cube_spool.py`, with `python3 -I` and
+`HOME=/var/tmp`, so that a hanging NFS home does not stop it either. After a change of the limits
+copy the file there again.
 
 | limit | value | what happens there |
 |---|---|---|
@@ -115,6 +118,8 @@ How long a fault takes to get from one to the next, from an empty `raw/` and a f
 - cs00 hangs or takes no writes (the loop then stands still too), or the loop hangs with the lock
   held: an alarm after 2 h, 700 GB after 7.5 h, `done/` starts to shrink after 13 h and is empty
   after 24 h, and the archiver is stopped after 30 h. Only then is anything lost.
+- The NFS home hangs: the loop and `fleet_health.py` stand still, so there is **no alarm**. The
+  guard goes on: overflow after 7.5 h, as with a dead loop.
 - The guard is dead, the loop is alive: the loop holds `done/` in its budget by itself; an alarm
   after 15 min.
 - Both are dead: the disk is full after 26 h. Alarms after 15 min and 2 h; if cron itself is dead
@@ -127,22 +132,44 @@ file goes when raw files appear again.
 The rules that keep each raw file in one piece and folded once:
 
 - A raw file moves only when the manifest records it at its present size, and `done/` gives up
-  only files listed in `folded.json`, which the set-aside writes from the manifest. The newest and
-  the highest-numbered file always stay in `raw/` (§7).
+  only files listed in `folded.json`, which the set-aside writes from the manifest (again, if it is
+  lost; until then the guard reports an error when `done/` is over its budget). The newest and the
+  highest-numbered file always stay in `raw/` (§7).
 - The loop holds the lock `/var/tmp/kvand-cube/lock` from the start of a fold to the end of its
   set-aside, and the overflow while it moves files, so a fold never meets a file that goes away.
-- A file goes to cs00 as `*.raw.part`, is synced, gets its mtime (the epoch gate reads it, §4),
-  and is renamed; only then does the local one go. A kill leaves it whole in one place or in
-  both, and the manifest, keyed by name, keeps the second copy from being folded.
-- One hazard is as old as the loop: a fold killed between its write of L0 and its line in the
-  manifest is folded again. A pass is therefore at most 200 files (~18 min), so that a stop of the
-  unit ends within `TimeoutStopSec` = 30 min instead of in a kill.
-- An L0 fault is repaired from `done/`, which reaches back about 10 h, not 3 days as on cs00.
+- A file goes to cs00 (overflow and refused files, both at `OVERFLOW_MBPS`) as `*.raw.part`, is
+  synced, gets its mtime (the epoch gate reads it, §4), and is renamed; only then does the local
+  one go. A kill leaves it whole in one place or in both, and the manifest, keyed by name, keeps the
+  second copy from being folded.
+- A fold killed after its write of L0 and before its lines in the manifest reads those files again;
+  an L0 file takes no rows from a raw file it already lists in `source_files`, so no window is
+  there twice. `phase12` is written after L0 and may lack the windows of that batch (up to 12 raw
+  files, 105 s): `wmask` shows it, and the fold's log names the files.
 - The files are not synced to the local disk: a crash of cx40 can cut short the last ~30 s.
 
-A file waits at most 77 min in `raw/` in normal running (92 min at the end of a backlog): a pass,
-the 30-min pause, a pass. `fleet_health.py` (checks `cube fold`, `guard`, `disk`, `archiver`) calls
-2 h a fault. It reports nothing while `raw/` is empty or missing.
+**What a person has to do**
+
+- *Before a planned reboot of cx40*: `systemctl --user stop kvand-cube-staging`, best in its pause
+  (then it returns at once; else after the running pass, about 21 min and at most 32 at the slowest
+  rates seen). A reboot by itself gives the fold 5 s (`user@.service`), whatever
+  `TimeoutStopSec` = 1 h in the loop's unit says.
+- *`cube fold` alarm*: the loop's log says which file the fold stops at or leaves alone (`FOLD FAILED`,
+  `cannot be read`, `refusing to mix`). Newer files are folded meanwhile, unless the fault is in the
+  current day's L0: then everything waits in `raw/`.
+- *An L0 day file that does not open*, from a fold killed in the first flush of a new day: delete
+  that one file. None of its raw files is in the manifest, so the next pass writes it again, and
+  the other senders' files take nothing twice.
+- *A day file damaged later*: delete it and its `phase12` file, take the lines of the day's raw files
+  out of the manifest (loop stopped), and fold the day again. That needs the raw files of the whole
+  UTC day, but `done/` and `raw/` together reach back only about 12 h (on cs00 it was 3 days): **after
+  about noon UTC a day can no longer be rebuilt from its start.** `DONE_MAX_GB` = 1500 would give
+  16 h and 2000 would give 21 h; the floor of 1200 GB free comes first in any case.
+
+A file waits at most 80 min in `raw/` in normal running (96 min at the end of a backlog, 108 at the
+slowest fold seen): a pass of 200 files (337 s and 4.6 s a file, 21 min), the 30-min pause, a pass.
+The loop keeps up as long as a file takes less than 7 s. `fleet_health.py` (checks `cube fold`,
+`guard`, `disk`, `archiver`) calls 2 h a fault, also while cs00 hangs. It reports nothing while
+`raw/` is empty or missing.
 
 **Regenerating the archiver's config** (in a gnss-broker checkout; `config/generated` is the
 production directory):

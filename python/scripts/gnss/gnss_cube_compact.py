@@ -264,6 +264,7 @@ class L0File:
         )
         self.utc0_set.add(float(utc0))
         self.sources = list(json.loads(self.f.attrs["source_files"]))
+        self.folded = set(self.sources)  # the raw files whose rows are here already
 
     def _mk(self, g, name, dtype, inner=()):
         chunk = (
@@ -412,11 +413,11 @@ class ReadPace:
 
 
 def read_frames(path):
-    """The frames of one raw file, or the exception that says it is not one (iter_frames raises on
-    a bad version or length). A failed read (OSError) is not about the file and is raised."""
+    """The frames of one raw file, or the exception that kept them from being read: the disk's, or
+    iter_frames's on a bad version or length."""
     try:
         return list(raw.iter_frames(path, expand=False))
-    except (SystemExit, KeyError, ValueError, struct.error) as e:
+    except (SystemExit, KeyError, ValueError, struct.error, OSError) as e:
         return e
 
 
@@ -636,13 +637,13 @@ def cmd_compact(args):
         prefetched(todo, args.readers, getattr(args, "max_read_mbps", 0.0))
     ):
         key = os.path.basename(path)
-        st = os.stat(path)
         if isinstance(frames, BaseException):
             # Not recorded, so the file stays where it is and is tried again: only a person can
             # say what it is, and the files after it must not wait for that.
-            print(f"✗ {key}: cannot be parsed ({frames!r}); left alone", file=sys.stderr)
+            print(f"✗ {key}: cannot be read ({frames!r}); left alone", file=sys.stderr)
             stats["unread"] += 1
             continue
+        st = os.stat(path)
         if not frames:
             record(
                 key, dict(size=st.st_size, mtime=st.st_mtime, frames=0, note="empty")
@@ -718,6 +719,7 @@ def cmd_compact(args):
             stats["refused"] += 1
             continue
         file_days = set()
+        there = 0  # frames already in L0
         for h, a in frames:
             utc = frame_utc(h, utc0)
             day = utc_day(utc)
@@ -738,10 +740,22 @@ def cmd_compact(args):
                     )
                 lf = L0File(h5py, path, h, utc0, src, pid, day)
                 open_files[k] = lf
+            if key in lf.folded:
+                # A fold was killed after it wrote this L0 file and before the manifest line.
+                # phase12, written after L0, may lack these windows then. Its wmask shows that;
+                # windows added twice would show only as an nwin above the bits of wmask.
+                there += 1
+                continue
             lf.add(h, a, utc)
             if stage:
                 stage.add(h, a, utc, pid, snd, day)
             stats["frames"] += 1
+        if there:
+            print(
+                f"{key}: {there} of its {len(frames)} frames are in L0 from a fold that was "
+                f"killed before its manifest line; not added again, nor to phase12",
+                file=sys.stderr,
+            )
         batch_sources.append(key)
         record(
             key,
@@ -1500,9 +1514,9 @@ def main():
     p.add_argument(
         "--redo",
         action="store_true",
-        help="fold every raw file under --raw again (all days), refused ones included. "
-        "Rows already in L0 are duplicated, so first delete the L0 of every day those files "
-        "cover",
+        help="fold every raw file under --raw again (all days), refused ones included. An L0 "
+        "file takes nothing from a raw file it lists in source_files, so first delete the L0 "
+        "(and phase12) of every day those files cover",
     )
     p.add_argument("--pointings", default=DEFAULT_POINTINGS)
     p.add_argument(

@@ -14,8 +14,10 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL = os.path.join(HERE, "cube_spool.py")
@@ -236,6 +238,40 @@ class TestSetAside(SpoolCase):
         for p in others:
             self.assertEqual(os.path.getsize(p), 5)
 
+    def test_a_refused_file_in_both_places_ends_in_one(self):
+        """An overflow killed between its rename and its unlink leaves the file in raw/ and in
+        raw_v1; the fold then refuses it."""
+        old = os.path.join(self.root, "raw_v1")
+        self.make(0, 3)
+        self.make(0, 1, old)
+        self.record(0, size=1000, refused="mtime gate")
+        self.set_aside()
+        self.assertNotIn("REFUSED", self.run_tool("set-aside", old, "--all"))
+        self.assertEqual(self.ls(old), [])
+        self.assertEqual(self.ls(self.root, "raw_refused"), [raw(0)])
+
+    def test_refused_files_are_paced(self):
+        self.make(0, 4, size=1_000_000)
+        for i in range(3):
+            self.record(i, size=1_000_000, refused="mtime gate")
+        t0 = time.time()
+        self.set_aside("--overflow-mbps", 4)
+        self.assertGreater(time.time() - t0, 0.7)
+
+    def test_a_lost_folded_json_is_written_again_from_the_manifest(self):
+        self.make(0, 5)
+        self.fold(self.path("raw"))
+        self.set_aside()
+        with open(self.path("folded.json"), "w") as f:
+            f.write("{")
+        self.run_tool("guard", "--done-max-gb", 1e-6)
+        self.assertIn("4 file(s) not in folded.json", self.state()["errors"][0])
+        self.assertEqual(len(self.ls(self.path("done"))), 4)
+        self.set_aside()
+        self.run_tool("guard", "--done-max-gb", 1e-6)
+        self.assertEqual(self.state()["errors"], [])
+        self.assertEqual(self.ls(self.path("done")), [raw(3)])
+
     def test_an_empty_directory_and_a_lone_file(self):
         self.assertIn("0 to fold", self.set_aside())
         self.make(0, 1)
@@ -332,12 +368,22 @@ class TestOverflow(SpoolCase):
         d = os.path.join(self.root, "raw_v1")
         os.chmod(d, 0o555)
         self.addCleanup(os.chmod, d, 0o755)
-        out = self.run_tool("overflow", "--raw-max-gb", 0, rc=1)
+        out = self.run_tool("overflow", "--raw-max-gb", 0, "--turn-files", 2)
         self.assertIn("OVERFLOW FAILED " + raw(0), out)
+        self.assertEqual(out.count("FAILED"), 2, "one turn, and no more files than it may move")
         self.assertEqual(len(self.ls(self.path("raw"))), 4)
         os.chmod(d, 0o755)
         self.run_tool("overflow", "--raw-max-gb", 0)
         self.assertEqual(self.ls(d), [raw(0), raw(1), raw(2)])
+
+    @unittest.skipIf(os.getuid() == 0, "root reads anything")
+    def test_a_file_that_cannot_be_read_does_not_hold_up_the_others(self):
+        self.make(0, 5)
+        os.chmod(self.path("raw", raw(0)), 0)  # stands in for an error of the disk
+        out = self.run_tool("overflow", "--raw-max-gb", 0, "--turn-files", 2)
+        self.assertIn("OVERFLOW FAILED " + raw(0), out)
+        self.assertEqual(self.ls(self.path("raw")), [raw(0), raw(4)])
+        self.assertEqual(self.ls(self.root, "raw_v1"), [raw(1), raw(2), raw(3)])
 
     def test_a_kill_at_any_step_loses_no_file_and_folds_none_twice(self):
         old = os.path.join(self.root, "raw_v1")
@@ -439,6 +485,31 @@ class TestGuard(SpoolCase):
         t = self.state()["overflow"]
         self.run_tool("guard", "--raw-max-gb", 2e-6)
         self.assertEqual(self.state()["overflow"], t, "the time of the last one is kept")
+
+    def test_a_copy_in_the_spool_needs_nothing_else(self):
+        """As the crontab line runs it: python -I, the tool copied to the local disk, HOME there.
+        No path of the checkout, of the home or of the caller's PYTHONPATH is opened, by the
+        overflow it starts neither."""
+        tool = shutil.copy(TOOL, self.spool)
+        self.make(0, 4)
+        trace = os.path.join(self.d, "trace")
+        argv = [tool] + self.argv("guard", "--raw-max-gb", 0)[1:]
+        python = os.path.realpath("/usr/bin/python3")
+        cmd = ["strace", "-f", "-qq", "-e", "trace=file", "-o", trace, python, "-I", *argv]
+        if not shutil.which("strace"):
+            cmd = cmd[7:]
+        env = {"PATH": self.bin + ":/usr/bin:/bin", "HOME": self.spool,
+               "PYTHONPATH": os.path.join(self.d, "elsewhere")}
+        with open(os.path.join(self.d, "log"), "w") as log:
+            subprocess.run(cmd, env=env, cwd=self.spool, stdout=log, stderr=log, timeout=30,
+                           check=True)
+        self.wait_overflow()
+        self.assertEqual(self.ls(self.root, "raw_v1"), [raw(0), raw(1), raw(2)])
+        if os.path.exists(trace):
+            with open(trace) as f:
+                text = f.read()
+            for path in (HERE, os.path.expanduser("~"), "elsewhere"):
+                self.assertNotIn(path, text)
 
     def test_a_busy_loop_keeps_the_overflow_waiting_not_the_guard(self):
         self.make(0, 6)
@@ -570,7 +641,7 @@ class TestFleetHealth(SpoolCase):
         self.assertEqual(self.check(os.path.join(self.d, "nowhere"), 7200), {})
 
     def test_a_healthy_spool(self):
-        self.live([92 * 60, 4000, 9, 1])
+        self.live([108 * 60, 4000, 9, 1])
         self.assertEqual(self.bad(), [])
 
     def test_each_fault(self):
@@ -590,6 +661,44 @@ class TestFleetHealth(SpoolCase):
         self.live([20, 9, 1])
         self.module.DISK_FLOOR_GB = 1e9
         self.assertEqual(self.bad(), ["disk"])
+
+    def test_a_hanging_archive_does_not_keep_an_alarm_from_the_log(self):
+        import fleet_health as fh
+
+        self.live([7300, 9, 1], stopped=True)
+        never = threading.Event()
+        self.addCleanup(never.set)
+        log = os.path.join(self.d, "health.log")
+        fake = dict(
+            check_nodes=lambda *a: {}, check_pin=lambda *a: ({}, []),
+            check_clock=lambda *a: {"bad": False}, check_broker_start=lambda *a: {"bad": False},
+            check_choco=lambda *a: {"bad": False},
+            # check_recv1 as it is, on a mount that never answers
+            check_recv1=fh.bounded(lambda *a: never.wait(), 0.2),
+        )
+        argv = ["fleet_health.py", "--nodes", "x", "--cube-spool", self.spool, "--log", log,
+                "--status", os.path.join(self.d, "status"),
+                "--persist-flag", os.path.join(self.d, "flag")]
+        with mock.patch.multiple(fh, **fake), mock.patch.object(sys, "argv", argv):
+            fh.main()
+        with open(log) as f:
+            text = f.read()
+        for what in ("cube fold", "cube guard", "recv1: {\"issue\": \"cs00 does not answer"):
+            self.assertIn("ALERT " + what, text)
+
+    def test_recv1_is_bounded_and_says_what_it_did(self):
+        import fleet_health as fh
+
+        root = os.path.join(self.d, "n2")
+        self.assertEqual(fh.check_recv1(root, 300), {"bad": True, "issue": "no acquisition"})
+        os.makedirs(os.path.join(root, "acq_20261222_000000"))
+        open(os.path.join(root, "acq_20261222_000000", "vis_0"), "w").close()
+        self.assertFalse(fh.check_recv1(root, 300)["bad"])
+        never = threading.Event()
+        self.addCleanup(never.set)
+        with mock.patch.object(fh.glob, "glob", lambda *a: never.wait()), \
+             mock.patch.object(threading.Thread, "join", lambda t, s: self.assertEqual(s, 20.0)):
+            self.assertIn("does not answer", fh.check_recv1(root, 300)["issue"])
 
     def test_no_guard_at_all(self):
         self.live([20, 9, 1])

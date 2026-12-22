@@ -26,9 +26,9 @@ ExecStartPre=/home/kvand/gnss/venv/bin/python -c "import h5py, numpy"
 ExecStartPre=/usr/bin/test -d /mnt/cs00/data/kvand/gnss_cube/raw_v1 -a -d /var/tmp/kvand-cube/raw
 ExecStart=/home/kvand/gnss/kotekan/scripts/gnss/site/run_component.sh cubestage
 # A stop signals the loop alone, which finishes the running step and exits (gnss-cubecompact.service
-# says why); a fold of 200 files takes about 18 min.
+# says why); a fold of 200 files takes about 21 min with the phase stage.
 KillMode=mixed
-TimeoutStopSec=1800
+TimeoutStopSec=3600
 # The broker shares this host and must win.
 Nice=15
 CPUQuota=150%
