@@ -14,6 +14,9 @@ dated by the file's own mtime (UTC), and appends a line to that day's index.json
 when it was saved, sha256 and size of the original bytes, path. A file is saved only when its
 sha256 differs from the last one saved for it, and at most once per its source's cadence. Files
 already compressed (.gz, .zip) are stored as they are; everything else through zstd -19.
+A source in EXTRACTS is too big to keep whole: what its function takes from each file is saved
+instead (name, sha256 and size are the extract's), one file per run and only once the file has
+been still for STILL_S.
 Nothing in the archive is ever rewritten or removed by this script. The first run takes every
 file the globs match, so it also backfills what the caches still hold.
 
@@ -37,6 +40,8 @@ import os
 import subprocess
 import sys
 import time
+
+import nav_signs
 
 ROOT = os.environ.get("ORBIT_ARCHIVE_ROOT", "/mnt/cs00/data/kvand/orbit_archive")
 LOG = os.environ.get("ORBIT_ARCHIVE_LOG", "/var/tmp/gnss-logs/orbit_archive.log")
@@ -163,6 +168,12 @@ SOURCES = {
         21600,
         "the census's event log (append-only: a copy every 6 h)",
     ),
+    "nav-signs-gw": (
+        "/home/kvand/gnss/fixtures/obs/nav_symbols",
+        ["nav_symbols_*.bin"],
+        0,
+        "GuoWang's data signs from the nav relay's hourly capture (nav_signs.py)",
+    ),
     "gw-library": (
         GW_REPO + "/python/scripts/gnss/guowang",
         ["guowang_1202_db.json"],
@@ -171,6 +182,9 @@ SOURCES = {
     ),
 }
 STORED_AS_IS = (".gz", ".zip", ".zst")
+# source: (function of a file's path giving the bytes to keep, their extension)
+EXTRACTS = {"nav-signs-gw": (nav_signs.extract, ".jsonl")}
+STILL_S = 600.0
 
 
 def log(msg):
@@ -253,6 +267,33 @@ def read_whole(path):
     return data, s1.st_mtime
 
 
+def extract_one(source, st, now):
+    """(name, bytes, mtime) of the oldest file of an EXTRACTS source not yet saved in its
+    present state, or None."""
+    fn, ext = EXTRACTS[source]
+    base, paths = files_of(source)
+    for p in paths:
+        name = os.path.splitext(os.path.relpath(p, base).replace("/", "__"))[0] + ext
+        try:
+            s0 = os.stat(p)
+        except OSError:  # the relay deleted it
+            continue
+        if now - s0.st_mtime < STILL_S:
+            continue
+        if st.get(name, {}).get("mtime") == round(s0.st_mtime, 3):
+            continue
+        try:
+            data = fn(p)
+            s1 = os.stat(p)
+        except (OSError, ValueError) as e:
+            log("%s: %s: %s" % (source, os.path.basename(p), e))
+            continue
+        if (s0.st_mtime, s0.st_size) != (s1.st_mtime, s1.st_size):
+            continue
+        return name, data, s0.st_mtime
+    return None
+
+
 def store(source, name, data, mtime):
     stamp = utc(mtime).strftime("%Y%m%dT%H%M%SZ")
     stem, ext = os.path.splitext(name)
@@ -294,6 +335,21 @@ def collect(sources):
             missing.append(source)
             continue
         st = load_state(source)
+        if source in EXTRACTS:
+            got = extract_one(source, st, now)
+            if got:
+                name, data, mtime = got
+                e = store(source, name, data, mtime)
+                if e:
+                    saved += 1
+                    stored_bytes += os.path.getsize(os.path.join(ROOT, e["path"]))
+                st[name] = {
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                    "saved": round(now, 3),
+                    "mtime": round(mtime, 3),
+                }
+            save_state(source, st)
+            continue
         for p in paths:
             name = os.path.relpath(p, base).replace("/", "__")
             last = st.get(name)
