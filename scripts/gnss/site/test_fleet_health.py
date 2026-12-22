@@ -40,15 +40,26 @@ def main():
             "why_none": "",
             "checked": now - 100.0,
             "poor": "",
+            "pol_known_frame0": now - start_age,
+            "astray": [62],
         }
         p.update(phase)
         with open(path, "w") as fh:
             json.dump({"t": now - age, "inst_phase": p}, fh)
-        return fleet_health.check_inst_phase(path, 2700.0, 1800.0)
+        return fleet_health.check_inst_phase(path, 3000.0, 1800.0)
 
     try:
         r = judge()
-        check(r["bad"] is False and "issue" not in r, "a live table is good (%s)" % r)
+        check(
+            r["bad"] is False and "issue" not in r and "notice" not in r,
+            "a live table is good (%s)" % r,
+        )
+        check(r["astray"] == [62], "the inputs that do not follow it are listed")
+        r = judge(pol_known_frame0=1797380148)
+        check(
+            r["bad"] is False and "since the start 1797380148" in r["notice"],
+            "an unknown step between the pol halves is said, and is not bad",
+        )
         none = {"from": None, "knots": 0, "why_none": "the steps are not measured"}
         r = judge(**none)
         check(
@@ -56,7 +67,7 @@ def main():
             "no table a day after the start is bad, with the relay's reason",
         )
         check(judge(start_age=1500.0, **none)["bad"] is False, "25 min after it is not")
-        check(judge(start_age=2800.0, **none)["bad"] is True, "47 min after it is")
+        check(judge(start_age=3100.0, **none)["bad"] is True, "52 min after it is")
         check(judge(poor="3 of 60 follow it")["bad"] is True, "a poor table is bad")
         old = time.time() - 2000.0
         check(judge(checked=old)["bad"] is True, "one not checked for 33 min is bad")
@@ -69,10 +80,10 @@ def main():
         check(judge(age=2000.0)["bad"] is True, "a relay that stopped is bad")
         with open(path, "w") as fh:
             json.dump({"t": time.time(), "inst_phase": None}, fh)
-        r = fleet_health.check_inst_phase(path, 2700.0, 1800.0)
+        r = fleet_health.check_inst_phase(path, 3000.0, 1800.0)
         check(r["bad"] is True, "a relay without a table is bad")
         os.remove(path)
-        r = fleet_health.check_inst_phase(path, 2700.0, 1800.0)
+        r = fleet_health.check_inst_phase(path, 3000.0, 1800.0)
         check(r["bad"] is True, "so is one without a status")
     finally:
         shutil.rmtree(d)

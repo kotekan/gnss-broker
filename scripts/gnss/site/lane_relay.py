@@ -18,18 +18,23 @@
        instrumental phase table (inst_phase_table.py) for the current F-engine start goes along
        too, when it changes and every PHASE_REPOST_S: live.json beside the file given, which
        the watch (elem_shared_ref.py) keeps, else the file itself turned by the step table.
-       With neither (the first quarter hour after a start) an empty one clears it on the nodes,
-       which carry the lanes by the pooled delays. Those are no absolute phase, and the
+       With neither (at least the first quarter hour after a start) an empty one clears it on the
+       nodes, which carry the lanes by the pooled delays. Those are no absolute phase, and the
        directions of "protect" and "model" below are made from one, so both lists then go out
-       empty: a direction that is wrong on every input leaves its source in and takes
-       something else out. DIR/current.json's "inst_phase" says which table went out and how
-       good it is, or why none did ("withheld": the lists sent empty). --to limits the receivers
-       (a canary), --from the sources. With --protect, every set_lanes to a GPU whose config has
-       lane_protect also
-       carries "protect": the bright sources protect_sources.py lists now (Sun, Moon, Tau A,
-       IC 443, 3C 409 while their apparent flux reaches --protect-cut-jy), each a line of sight
-       and its rate, so GnssN2Project's in-channel update leaves them as the carried lanes did.
-       [] when none is listed (it clears the node's); omitted when the list cannot be made (the
+       empty: a direction that is wrong on every input leaves its source in and takes something
+       else out. DIR/current.json's "inst_phase" says which table went out and how good it is
+       ("astray": the inputs read that do not follow it, sent without a phase), or why none did
+       ("withheld": the lists sent empty). A table whose "pol_known_frame0" is not the present
+       "start" goes out all the same, though the step between the pol halves is then not known
+       and a modelled lane, one vector over both, may be wrong between them: the nodes measure it
+       in the channel where they detect it, each half on its own (model_sources.py), and a
+       protected source's halves are separate vectors there. --to limits the receivers (a
+       canary), --from the sources. With --protect, every set_lanes to a GPU whose config has
+       lane_protect also carries "protect": the bright sources protect_sources.py lists now (Sun,
+       Moon, Tau A, IC 443, 3C 409 while their apparent flux reaches --protect-cut-jy), each a
+       line of sight and its rate, so GnssN2Project's in-channel update leaves them as the
+       carried lanes did. [] when none is listed (it clears the node's); omitted when the list
+       cannot be made (the
        node's ages out after fleet_lane_max_age_s). With --model FILE, every set_lanes to a GPU
        whose config has lane_model also carries "model": the emitters of FILE no chain tracks
        (model_sources.py), those above the horizon whose bands meet its live channels, each a
@@ -545,7 +550,7 @@ class Relay:
                 follow = tab["follow"]
                 for k in ("sha1", "checked", "poor", "pol_known_frame0"):
                     self.phase_info[k] = follow[k]
-                for k in ("score", "median_rms_deg"):
+                for k in ("score", "median_rms_deg", "astray"):
                     self.phase_info[k] = follow["quality"][k]
             else:
                 source = "steps"

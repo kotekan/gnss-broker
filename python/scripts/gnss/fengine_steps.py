@@ -26,7 +26,9 @@ beamforming weights, an element reference) can be used on data from another:
     measured_utc, source   when and from what the steps were measured
   removed_rows      starts out of the chain ("why" says for what): one that a newer start
                     superseded before its steps were measured (drop_superseded), so the row
-                    after it follows the one before it
+                    after it follows the one before it. A row stays in the chain, not measured,
+                    where the newer start could not be measured from the one before it
+                    (elem_shared_ref.follow_starts)
 
 A step of n samples turns an input's phase at sky frequency f by 2 pi f n Ts. Measured on the
 2026-11-25 start: the input's Tau A calibration weight turns by exp(+2 pi i f n Ts) and its

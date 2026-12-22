@@ -108,6 +108,10 @@ SETTLE_DEG = 10.0
 SETTLE_PASSES = 3
 # fresh_models reads the passes of this long: a boresight transit hides a band for 15 min.
 MODELS_FRESH_S = 3600.0
+# fresh_models: a band that moved less than this since the pass before (moved_deg) did not learn.
+# One that learns moves by 0.3-20 deg in 5 min, one whose trackers hold no satellite by exactly 0,
+# or by up to 0.2 when one more instance answers (2026-12-21/22).
+IDLE_DEG = 0.2
 # While the newest start's steps are not measured, --act holds its re-posts of an entry made under
 # an earlier start, and its re-takes, for at most this long after the start.
 HOLD_MAX_S = 3600.0
@@ -746,22 +750,25 @@ def fresh_models(d, start, now):
 
     A pass counts once the band has learned for AFTER_START_S since the start (what it holds from
     before is then exp(-3), 5 per cent; a fit goes wrong from about 14). A frozen model does not
-    learn, so the time starts again at a frozen pass until the band has counted once."""
-    since, passes = {}, {}
-    for t, bands, frozen in kept_passes(d, start, now + 1):
+    learn, nor does one whose trackers hold no satellite: nothing marks that one, but it stays
+    where it was (IDLE_DEG; cs1176 for up to 8 h, 2026-12-21/22). The time starts again at such
+    a pass, and at the first pass kept, until the band has counted once."""
+    since, passes, last = {}, {}, {}
+    for t, bands, frozen in kept_passes(d, start - AFTER_START_S, now + 1):
         for band in frozen:
             if band not in passes:
                 since[band] = t
         for band, ref in bands.items():
-            if t >= since.get(band, start) + AFTER_START_S:
-                passes.setdefault(band, []).append((t, ref))
+            v = np.array([complex(x, y) for x, y in ref])
+            idle = band not in last or moved_deg(last[band], v) < IDLE_DEG
+            if idle and band not in passes:
+                since[band] = t
+            last[band] = v
+            if t >= max(since.get(band, start), start) + AFTER_START_S:
+                passes.setdefault(band, []).append((t, v))
     out = {}
     for band, ps in passes.items():
-        vs = [
-            np.array([complex(x, y) for x, y in ref])
-            for t, ref in ps[-SETTLE_PASSES:]
-            if t >= now - MODELS_FRESH_S
-        ]
+        vs = [v for t, v in ps[-SETTLE_PASSES:] if t >= now - MODELS_FRESH_S]
         if vs:
             out[band] = mean_model(vs)
             out[band][weak_inputs(out[band])] = np.nan
@@ -771,12 +778,12 @@ def fresh_models(d, start, now):
 def measure_steps(d, row, now, sample_ns, before_end):
     """(steps, source) of the F-engine start of `row` (a row of the step table) from the
     passes kept in DIR/models: each band's consensus at its last quiet pass under the row
-    before (up to unix time before_end, the first start after that row's) against its settled
-    consensus after the start (settled_models). Per pol half,
+    before (from AFTER_START_S after that start, up to unix time before_end, the first start
+    after it) against its settled consensus after the start (settled_models). Per pol half,
     fengine_steps.fit_steps finds the whole-sample steps that explain the phase each input
     gained in every band. Raises ValueError while too few bands have settled or no steps
     explain them; the watch tries again at its next pass."""
-    before = saved_models(d, row["prev_frame0_int"], before_end, True)
+    before = saved_models(d, row["prev_frame0_int"] + AFTER_START_S, before_end, True)
     after, why = settled_models(d, row, now)
     freqs = band_freqs()
     bands = sorted(set(before) & set(after) & set(freqs))
@@ -817,12 +824,21 @@ def measure_steps(d, row, now, sample_ns, before_end):
     )
 
 
+def end_of(table, start):
+    """The first start the table knows after `start`, in the chain or not."""
+    return min(t for t in fengine_steps.starts(table) if t > start)
+
+
 def follow_starts(a, now, stamp, lines, notes):
     """The step table for this pass, or None (and an alert line) if it or the frame0 file
     cannot be read. A start in the frame0 file that is newer than the table's last row gets a
-    row, and the last row's steps are measured once the passes kept in DIR/models allow it. A
-    last row that was not measured by then leaves the chain (fengine_steps.drop_superseded), and
-    the new row is measured from the start before it."""
+    row, and the last row's steps are measured once the passes kept in DIR/models allow it.
+
+    A last row that was not measured by then leaves the chain (fengine_steps.drop_superseded),
+    and the new row is measured from the start before it, as long as the passes kept under that
+    one hold MIN_BANDS bands and are kept for HOLD_MAX_S more. If not, the last row stays, not
+    measured, and the new one follows it: only what was made before the last row can then not be
+    turned, and later starts can be measured."""
     try:
         table = fengine_steps.load(a.steps)
         with open(a.frame0) as f:
@@ -830,7 +846,12 @@ def follow_starts(a, now, stamp, lines, notes):
         added = False
         for s in starts:
             if s["frame0_int"] > table["rows"][-1]["frame0_int"]:
-                fengine_steps.drop_superseded(table, s["frame0_int"])
+                prev = table["rows"][-1]["prev_frame0_int"]
+                if prev is not None:
+                    kept = max(prev + AFTER_START_S, now - MODELS_KEEP_S + HOLD_MAX_S)
+                    before = saved_models(a.dir, kept, end_of(table, prev), True)
+                    if len(before) >= fengine_steps.MIN_BANDS:
+                        fengine_steps.drop_superseded(table, s["frame0_int"])
                 fengine_steps.add_start(table, s["frame0_int"], s["start_utc"])
                 added = True
         if added:
@@ -841,9 +862,7 @@ def follow_starts(a, now, stamp, lines, notes):
     row = table["rows"][-1]
     if row["steps"] is not None or row["prev_frame0_int"] is None:
         return table
-    before_end = min(
-        t for t in fengine_steps.starts(table) if t > row["prev_frame0_int"]
-    )
+    before_end = end_of(table, row["prev_frame0_int"])
     try:
         steps, source = measure_steps(
             a.dir, row, now, table["adc_sample_ns"], before_end

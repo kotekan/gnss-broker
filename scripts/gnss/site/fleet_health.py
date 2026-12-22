@@ -266,7 +266,9 @@ def check_recv1(root, max_age):
 def check_inst_phase(path, max_no_table, max_age):
     """The instrumental phase table in the lane relay's status (lane_relay.py read_phase). A
     table turned by the step table ("from": "steps") is one nobody has compared with the models:
-    good enough only while the watch has had no time to make the live one."""
+    good enough only while the watch has had no time to make the live one. An unknown step
+    between the pol halves is a "notice", not bad: it is only ever set by hand, and each half
+    of the table is right without it."""
     try:
         with open(path) as f:
             relay = json.load(f)
@@ -275,7 +277,10 @@ def check_inst_phase(path, max_no_table, max_age):
     now, p = time.time(), relay.get("inst_phase") or {}
     start = p.get("start")
     late = start is None or now - start > max_no_table
-    res = {k: p.get(k) for k in ("from", "start", "knots", "median_rms_deg", "pol_known_frame0")}
+    res = {k: p.get(k) for k in ("from", "start", "knots", "median_rms_deg", "astray")}
+    if p.get("from") == "live" and p["pol_known_frame0"] != start:
+        res["notice"] = ("the step of inputs 64-127 against 0-63 is not known since the start %s"
+                         " (fengine_steps.py pol-step)" % p["pol_known_frame0"])
     issue = ""
     if now - relay["t"] > max_age:
         issue = "the relay's status is %.0f min old" % ((now - relay["t"]) / 60.0)
@@ -326,9 +331,10 @@ def main():
     ap.add_argument("--relay-status",
                     default="/home/kvand/gnss/fixtures/obs/lane_relay/current.json",
                     help="inst_phase: the lane relay's status file")
-    ap.add_argument("--max-no-table-s", type=float, default=2700.0,
+    ap.add_argument("--max-no-table-s", type=float, default=3000.0,
                     help="inst_phase: how long after an F-engine start there may be no live "
-                         "table (it comes after 15-25 min, or 40 if no input moved)")
+                         "table (it comes after 15-25 min, or 40-45 if no input is seen to "
+                         "have moved)")
     ap.add_argument("--max-table-age-s", type=float, default=1800.0,
                     help="inst_phase: the watch checks the live table every 5 min")
     ap.add_argument("--broker-log", default="/var/tmp/gnss-logs/broker.log")

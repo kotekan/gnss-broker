@@ -450,10 +450,16 @@ def test_live_phase_table():
     }
     follow = {
         "sha1": "x",
+        "steps": [0, 1],
+        "passes": [[1.0, 1.0, [0, 1]]],
         "checked": 1.0,
         "poor": "",
         "pol_known_frame0": 100,
-        "quality": {"score": [0.97, 0.98], "median_rms_deg": [9.0, 10.0]},
+        "quality": {
+            "score": [0.97, 0.98],
+            "median_rms_deg": [9.0, 10.0],
+            "astray": [1],
+        },
     }
 
     def dump(path, obj):
@@ -496,7 +502,8 @@ def test_live_phase_table():
     check(
         (p["from"], p["start"], p["knots"], p["poor"], p["withheld"])
         == ("live", 200, 1, "", [])
-        and p["median_rms_deg"] == [9.0, 10.0],
+        and p["median_rms_deg"] == [9.0, 10.0]
+        and (p["astray"], p["pol_known_frame0"]) == ([1], 100),
         "the status says which table and how good (%s)" % p,
     )
     check(
@@ -532,6 +539,23 @@ def test_live_phase_table():
         fh.write("{")
     r.cycle(post=False)
     check(r.phase == {}, "a live file that cannot be read is none")
+    rows = [
+        {
+            "frame0_int": t,
+            "prev_frame0_int": t0,
+            "start_utc": "x",
+            "steps": [0, 0],
+            "pol_step": 0,
+        }
+        for t, t0 in ((100, None), (200, 100), (300, 200))
+    ]
+    dump(steps, {"adc_sample_ns": 0.3125, "n_inputs": 2, "rows": rows})
+    dump(live, dict(tab, made_frame0=300, phase_deg=[[0.0, 55.0]]))
+    p = r.cycle(post=False)["inst_phase"]
+    check(
+        p["from"] == "steps" and r.phase["phase_deg"] == tab["phase_deg"],
+        "a table somebody copied to live.json is none either: --inst-phase goes out",
+    )
     r.a.inst_phase = ""
     st = r.cycle(post=False)
     check(
