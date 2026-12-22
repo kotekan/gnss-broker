@@ -1,5 +1,5 @@
 [Unit]
-Description=CHORD GNSS beam-cube staging loop on cx40 (raw_v1 -> L0 + raw_zst, then the raw backlog)
+Description=CHORD GNSS beam-cube staging loop on cx40 (local raw files -> L0 on cs00, then the backlog in raw_v1)
 Documentation=file:///home/kvand/gnss/kotekan/scripts/gnss/site/cube_staging_loop.sh
 # This host only (see gnss-cubevm.target).
 ConditionHost=|cx40
@@ -14,20 +14,22 @@ Type=simple
 # there) and without 28-31,60-63 (lent to the site standalone, which has node 0).
 CPUAffinity=16-19 24-27 48-51 56-59
 # The archiver's directory (gnss-cubevm-arch.service). Two loops on one L0 tree corrupt it: the
-# loop runs on corrcal, so start this only once that one is stopped. No target pulls it in.
-Environment=CUBE_STAGE=/mnt/cs00/data/kvand/gnss_cube/raw_v1
+# loop that runs is kvand-cube-staging.service on this host, with the phase stage, so start this
+# only once that one is stopped. No target pulls it in.
+Environment=CUBE_STAGE=/var/tmp/kvand-cube/raw CUBE_SPOOL=/var/tmp/kvand-cube
+Environment=CUBE_BACKLOG_DIR=/mnt/cs00/data/kvand/gnss_cube/raw_v1
 # One file read ahead and a manifest save every 4 files: ~2.3 GB at peak with 360 MB raw files
 # and the 300k-entry manifest of 2026-11-03. Memory grows with both.
 Environment=CUBE_READERS=1 CUBE_BATCH=4
 ExecStartPre=/usr/bin/mountpoint -q /mnt/cs00/data
 ExecStartPre=/home/kvand/gnss/venv/bin/python -c "import h5py, numpy"
-ExecStartPre=/usr/bin/test -d /mnt/cs00/data/kvand/gnss_cube/raw_v1
+ExecStartPre=/usr/bin/test -d /mnt/cs00/data/kvand/gnss_cube/raw_v1 -a -d /var/tmp/kvand-cube/raw
 ExecStart=/home/kvand/gnss/kotekan/scripts/gnss/site/run_component.sh cubestage
 # A stop signals the loop alone, which finishes the running step and exits (gnss-cubecompact.service
-# says why); a backlog fold of 150 files can take tens of minutes.
+# says why); a fold of 200 files takes about 21 min with the phase stage.
 KillMode=mixed
-TimeoutStopSec=1800
-# The broker shares this host and must win. Every byte here is NFS, so no IO class applies.
+TimeoutStopSec=3600
+# The broker shares this host and must win.
 Nice=15
 CPUQuota=150%
 MemoryMax=3G

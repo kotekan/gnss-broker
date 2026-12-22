@@ -30,6 +30,12 @@ persistently bad, --persist-flag lists them (the file sessions read at pickup). 
           not follow. Without a table the relay sends no protected and no modelled source (from
           12-19 it had none for 3.4 days, unseen).
 
+  cube    the beam cube's raw files on this host's disk (cube_spool.py; nothing before its raw/
+          holds a file): the oldest one not folded and set aside, the guard's last run and what it
+          had to do, the free disk, whether the archiver writes, and whether the last fold's phase
+          stage ran without errors: what it drops can be made again only while the raw files last,
+          about 11 h. Reads nothing on cs00.
+
 --nodes defaults to the fleet (config/gnss_fleet.py hosts).
 """
 import argparse
@@ -39,6 +45,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 
@@ -46,6 +53,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "config"))
 import gnss_fleet  # noqa: E402
+import cube_spool  # noqa: E402  (beside this script)
 
 
 def get(url, timeout=5.0):
@@ -251,6 +259,77 @@ def check_choco(skip):
     return {"bad": bool(bad), "issues": bad}
 
 
+def last_phase_stage(loop_log):
+    """The last line in which a fold says how its phase stage went, or None."""
+    try:
+        with open(loop_log, "rb") as f:
+            f.seek(max(0, os.path.getsize(loop_log) - 1000000))
+            text = f.read().decode(errors="replace")
+    except OSError:
+        return None
+    said = re.findall(r"^phase stage(?: OFF.*|: \d+ frames .* errors)$", text, re.M)
+    return said[-1] if said else None
+
+
+def check_cube(spool, max_fold_age, loop_log):
+    """{part: verdict} of the beam cube's local spool. A file leaves raw/ at the end of the pass
+    that folds it. In a healthy loop the oldest one there reaches 80 min: 9 min behind the last
+    pass before a pause, that pass (21 min), the pause (30) and the next pass (21); 96 min when
+    the last step of an old backlog falls between, 108 at the slowest fold seen."""
+    try:
+        files = cube_spool.raw_files(os.path.join(spool, "raw"))
+    except FileNotFoundError:
+        files = []
+    if not files:
+        return {}
+    now = time.time()
+    waiting = cube_spool.closed(files)
+    oldest = now - min((f.mtime for f in waiting), default=now)
+    newest = now - max(f.mtime for f in files)
+    guard = cube_spool.read_json(os.path.join(spool, "guard.json"))
+    age = now - guard.get("t", 0)
+    overflow = guard.get("overflow") and now - guard["overflow"] < 3600
+    issues = [text for bad, text in (
+        (age > 900, "the guard has not run for %.0f min" % (age / 60) if guard else "no guard"),
+        (overflow, "raw/ was over its limit within the hour: its oldest files go to cs00"),
+        (guard.get("stopped"), "THE GUARD STOPPED THE ARCHIVER: %s/ARCHIVER_STOPPED" % spool),
+        (guard.get("errors"), "; ".join(guard.get("errors") or [])),
+    ) if bad]
+    free = cube_spool.free_bytes(spool) / cube_spool.GB
+    phase = last_phase_stage(loop_log)
+    return {
+        "fold": {"bad": oldest > max_fold_age, "oldest_min": round(oldest / 60),
+                 "files": len(waiting), "GB": round(sum(f.size for f in waiting) / cube_spool.GB)},
+        "guard": {"bad": bool(issues), "issues": issues},
+        "disk": {"bad": free < cube_spool.DISK_FLOOR_GB, "free_GB": round(free)},
+        "archiver": {"bad": newest > 120, "newest_file_age_s": round(newest)},
+        "phase": {"bad": phase is not None and not phase.endswith(", 0 errors"), "last": phase},
+    }
+
+
+def bounded(check, wait_s=20.0):
+    """A check that reads cs00, given up after wait_s: a read of a hanging mount never returns, and
+    the other checks must still reach the log. The end of the process does not wait for a daemon
+    thread."""
+
+    def run(*args):
+        got = []
+
+        def call():
+            try:
+                got.append(check(*args))
+            except Exception as e:  # noqa: BLE001
+                got.append({"bad": None, "error": repr(e)[:120]})
+
+        t = threading.Thread(target=call, daemon=True)
+        t.start()
+        t.join(wait_s)
+        return got[0] if got else {"bad": True, "issue": "cs00 does not answer (%.0f s)" % wait_s}
+
+    return run
+
+
+@bounded
 def check_recv1(root, max_age):
     # Newest by name (acq_YYYYMMDD_HHMMSS), not mtime: old acquisition dirs get touched (12-17:
     # acq_20261101 at 02:01Z), and the newest by mtime was then a stale one, a false ALERT.
@@ -349,6 +428,10 @@ def main():
                     help="inst_phase: the watch checks the live table every 5 min")
     ap.add_argument("--broker-log", default="/var/tmp/gnss-logs/broker.log")
     ap.add_argument("--n2-root", default="/mnt/cs00/data/kotekan_vis_files/subset")
+    ap.add_argument("--cube-spool", default=cube_spool.SPOOL)
+    ap.add_argument("--cube-loop-log", default="/var/tmp/kvand-cubecompact/loop.log")
+    ap.add_argument("--max-fold-age-s", type=float, default=7200.0,
+                    help="cube: the oldest raw file not set aside (see check_cube)")
     ap.add_argument("--status", default="/var/tmp/gnss-logs/fleet_health.json")
     ap.add_argument("--log", default="/var/tmp/gnss-logs/fleet_health.log")
     ap.add_argument("--print", action="store_true", help="also print the state")
@@ -385,6 +468,10 @@ def main():
             st[name] = fn()
         except Exception as e:
             st[name] = {"bad": None, "error": repr(e)[:120]}
+    try:
+        st["cube"] = check_cube(a.cube_spool, a.max_fold_age_s, a.cube_loop_log)
+    except Exception as e:
+        st["cube"] = {"check": {"bad": True, "error": repr(e)[:120]}}
     if isinstance(st.get("pin"), tuple):
         st["pin"], st["pin_errors"] = st["pin"]
     bad_now = {}
@@ -397,6 +484,8 @@ def main():
     for k in ("clock", "broker_start", "choco", "recv1", "inst_phase"):
         r = st.get(k) or {}
         bad_now[k] = (r.get("bad"), json.dumps({x: y for x, y in r.items() if x != "bad"})[:200])
+    for part, r in st["cube"].items():
+        bad_now["cube " + part] = (r["bad"], json.dumps({x: y for x, y in r.items() if x != "bad"}))
     was = prev.get("bad") or {}
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     with open(a.log, "a") as f:

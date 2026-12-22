@@ -55,8 +55,10 @@ Their logs stay where the launchers put them, `/tmp/gnss_cubearch.log` and
 ## The cx40 cube leg: `gnss-cubevm.target`
 
 `gnss-cubevm-arch.service`, the archiver on cx40 (the gnss VM before 12-15; the name stayed), hangs
-off `gnss-cubevm.target`, which is enabled. `gnss-cubevm-compact.service` hangs off nothing: the staging loop runs on corrcal, the one
-writer of the L0 tree.
+off `gnss-cubevm.target`, which is enabled. It writes to cx40's own disk, `/var/tmp/kvand-cube/raw`
+(`../cube_spool.py`: the limits, and the guard cron runs). `gnss-cubevm-compact.service` hangs off
+nothing: the staging loop that runs, the one writer of the L0 tree, is `kvand-cube-staging.service`
+on cx40, installed by hand from a pinned copy (docs/CHORD_CUBE_ARCHIVE.md, section 3).
 
 ## Beside them, not of them
 
