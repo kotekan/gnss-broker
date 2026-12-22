@@ -826,6 +826,9 @@ chains:
     # with neither neighbouring scan are below 50, and 2 of the 54,789 above.
         detectors: http://localhost:12050/cs_1176_search
         detectors-prns: "25,53,239,456,462,1437,1458,4,1556,24,1320,1365,1368,1696,1965,1524,226,231,1500,484"
+        # A satellite new in the table joins these two lists, and its pilot the search's, by itself
+        # (tablecodes.py): the lists here are the start.
+        detectors-prns-from-table: true
         detections-pair: "25:1365,53:1368,239:1696,456:1965,462:1524,1437:226,1458:231,4:1500,1556:484"
         acquire-snr: 50
         narrow-search: true

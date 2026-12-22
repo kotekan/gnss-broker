@@ -160,6 +160,46 @@ def test_group():
     )
 
 
+def test_library_reload():
+    """A group reads its library again when the file changes: a satellite that starts or stops
+    transmitting changes the list; a broken file keeps the last one."""
+    import json
+    import os
+    import tempfile
+
+    def write(status, ns):
+        with open(p, "w") as fh:
+            json.dump(
+                {
+                    "satellites": {
+                        n: {"catnum": c, "g2_phase": c, "status": s}
+                        for n, c, s in status
+                    }
+                },
+                fh,
+            )
+        os.utime(p, ns=(ns, ns))
+
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "lib.json")
+        write([("A", 1, "transmitting"), ("B", 2, "no_transmission")], 10**18)
+        g = MS.Group({"library": p})
+        check(g.lib == {1: ("A", 2)}, "only the transmitting satellites are listed")
+        check(not g.read_library(), "an unchanged library is not read again")
+        write([("A", 1, "no_transmission"), ("B", 2, "transmitting")], 2 * 10**18)
+        check(
+            g.read_library() and g.lib == {2: ("B", 3)},
+            "a changed library is read again",
+        )
+        with open(p, "w") as fh:
+            fh.write("{")
+        os.utime(p, ns=(3 * 10**18, 3 * 10**18))
+        check(
+            not g.read_library() and g.lib == {2: ("B", 3)},
+            "a library that cannot be read keeps the last list",
+        )
+
+
 def test_gate():
     """A gated group lists each satellite and a decoy, unprojected until the median of the
     window's track/decoy ratios reaches on_ratio; a few decoy spikes do not move it; it goes

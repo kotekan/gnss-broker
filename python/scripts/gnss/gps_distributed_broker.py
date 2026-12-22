@@ -71,6 +71,7 @@ from gnss_broker.transport import (  # noqa: E402
     resolve_prefix,
     parse_endpoints,
     node_bases,
+    now_utc_s,
     time0_from_any,
     log_tag,
     install_dns_cache,
@@ -117,6 +118,7 @@ from gnss_broker import ratefeed  # noqa: E402  (the carrier-rate feeds)
 from gnss_broker import trimarm  # noqa: E402  (C++ trim arming)
 from gnss_broker import prnmap  # noqa: E402  (live PRN membership)
 from gnss_broker import searchhint  # noqa: E402  (narrow the search)
+from gnss_broker import tablecodes  # noqa: E402  (detection lists from --gw-table)
 from gnss_broker import seeding  # noqa: E402  (detections -> seeds)
 from gnss_broker import navbits  # noqa: E402  (idle: no combiner exports nav_obs)
 from gnss_broker import fleetdll  # noqa: E402  (the fleet DLL shell)
@@ -1628,6 +1630,11 @@ def main(argv=None, rx=None, publisher=None):
             "the idle ones leave the lists" % (len(trackers), _combs.STAGE_VERB)
         )
 
+    # The detection lists of a TLE-table chain follow its table (--detectors-prns-from-table).
+    _table_codes = None
+    if args.detectors_prns_from_table and args.gw_table:
+        _table_codes = tablecodes.TableCodes()
+
     # The first cycle's clock: ctx.uptime_s counts from it, on the cycle clock (context.py).
     t_first = None
     site_seq = rx.site_req["seq"]  # the newest live site move this chain has adopted
@@ -1777,6 +1784,15 @@ def main(argv=None, rx=None, publisher=None):
             )
         _ctx.up = None
         almanac_stage.stage_almanac_predict(_ctx)
+        if _table_codes is not None and brdc_alm is not None:
+            tablecodes.stage_table_codes(
+                _ctx,
+                _table_codes,
+                brdc_alm["eph"],
+                brdc_alm["mod"].gpst_of_utc(
+                    datetime.fromtimestamp(now_utc_s(_ctx), timezone.utc)
+                ),
+            )
 
         # 2b. Narrow the search (--narrow-search): push each predicted, visible PRN's Doppler to
         # the detectors, so each scans doppler +- margin instead of its blind grid; that is what

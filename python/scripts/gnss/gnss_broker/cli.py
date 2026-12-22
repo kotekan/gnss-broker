@@ -826,6 +826,14 @@ def build_parser(description):
         "partners in --detectors-prns too, so the detections own their seeds.",
     )
     ap.add_argument(
+        "--detectors-prns-from-table",
+        action="store_true",
+        help="with --gw-table: also take detections for every code the table's records name "
+        "(P1 the pilot, P2 its partner), pair them, and give the search the pilots that are "
+        "up or about to rise, in the places of codes that are not (tablecodes.py). "
+        "--detectors-prns and --detections-pair stay the floor.",
+    )
+    ap.add_argument(
         "--detectors-monitor",
         action="store_true",
         help="poll --detectors for the record only. Each detection that passes "
