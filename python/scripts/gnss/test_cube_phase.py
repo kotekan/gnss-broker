@@ -124,8 +124,9 @@ class StageCase(unittest.TestCase):
             h, a = frame(i, **kw)
             st.add(h, a, T0 + i, "p0", cc.sender_name(h["chain"]), DAY)
 
-    def rows(self):
-        """{(blk, prn): summed columns} over every row of the one file written."""
+    def rows(self, st):
+        """{(blk, prn): summed columns} over every row of the one file `st` wrote."""
+        st.close()
         (p,) = glob.glob(os.path.join(self.d, "phase12", "**", "*.h5"), recursive=True)
         out = {}
         with h5py.File(p, "r") as f:
@@ -145,7 +146,7 @@ class TestSums(StageCase):
         st = self.stage()
         self.feed(st, range(24, 48))  # blocks 2 and 3, whole
         st.flush()
-        rows = self.rows()
+        rows = self.rows(st)
         self.assertEqual(sorted(rows), [(2, 3), (2, 7), (3, 3), (3, 7)])
         for r in rows.values():
             self.assertEqual(r["nwin"], 12)
@@ -162,7 +163,7 @@ class TestSums(StageCase):
         st.flush()
         self.feed(st, range(31, 36))
         st.flush()
-        r = self.rows()[(2, 3)]
+        r = self.rows(st)[(2, 3)]
         self.assertEqual((r["n"], r["nwin"]), (2, 12))
         np.testing.assert_allclose(
             r["csum"], 12 * np.tile(MODEL, (N_BIN, 1)), atol=2e-4
@@ -172,7 +173,7 @@ class TestSums(StageCase):
         st = self.stage()
         self.feed(st, list(range(35, 23, -1)))  # the fold can walk backwards
         st.flush()
-        r = self.rows()[(2, 7)]
+        r = self.rows(st)[(2, 7)]
         self.assertEqual(r["nwin"], 12)
         self.assertEqual(r["utc0_ms"], int(round((T0 + 24) * 1000)))
 
@@ -189,7 +190,7 @@ class TestLeftOut(StageCase):
         # 9 is below the horizon, 11 has no direction
         self.feed(st, range(24, 36), prns=(3, 9, 11))
         st.flush()
-        rows = self.rows()
+        rows = self.rows(st)
         # a block with nothing added is not written
         self.assertEqual(sorted(rows), [(2, 3)])
         self.assertEqual(st.stats["nodir"], 24)
@@ -198,7 +199,7 @@ class TestLeftOut(StageCase):
         st = self.stage(el_min_deg=30.0)
         self.feed(st, range(24, 36))  # prn 7 is at 25 deg
         st.flush()
-        self.assertEqual(sorted(self.rows()), [(2, 3)])
+        self.assertEqual(sorted(self.rows(st)), [(2, 3)])
 
     def test_chain_without_a_system_is_skipped(self):
         st = self.stage()
@@ -213,10 +214,12 @@ class TestReference(StageCase):
         st = self.stage()
         self.feed(st, range(24, 30))
         st.flush()
+        st.close()
         other = {"l5": np.column_stack([MODEL.imag, MODEL.real])}
         st = gp.PhaseStage(h5py, self.d, POS, other, geometry, log=self.log.append)
         self.feed(st, range(30, 36))
         st.flush()
+        st.close()
         (p,) = glob.glob(os.path.join(self.d, "phase12", "**", "*.h5"), recursive=True)
         with h5py.File(p, "r") as f:
             ids = f["rows/ref_id"][:]
@@ -236,6 +239,7 @@ class TestProvisional(StageCase):
             st = self.stage(geom=geom)
             self.feed(st, range(24, 36))
             st.flush()
+            st.close()
             (p,) = glob.glob(
                 os.path.join(self.d, "phase12", "**", "*.h5"), recursive=True
             )

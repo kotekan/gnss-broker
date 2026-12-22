@@ -6,7 +6,7 @@ live satellite's per-element sums coh[bin, element] in memory. PhaseStage.add(),
 L0File.add(), steers each satellite's window to its direction, puts every element on the phase of the
 steered X-pol array sum of its own channel, and adds the result into the 12-window blocks rung 12
 uses (blk = window idx // 12). PhaseStage.flush(), called where the L0 files flush, appends the
-blocks to <out>/phase12/<pointing>/<sender>/<day>.h5 and forgets them, so the stage holds one
+blocks to <out>/phase12/<pointing>/<sender>/<day>.h5 and forgets them (close() ends a pass), so the stage holds one
 flush interval of block sums (about 1/12 of what the L0 writer holds) and no second read of the
 1-s rows is ever needed for per-element phase.
 
@@ -173,6 +173,8 @@ class PhaseStage:
         self.senders = {}  # chain -> (system, band, fhz, phasor) or None (skipped)
         self.stats = dict(frames=0, windows=0, nodir=0, rows=0, errors=0, skipped=0)
         self.seconds = 0.0  # spent in add(), the geometry included
+        self.flush_seconds = 0.0
+        self.files = {}  # (pointing, sender, day) -> open h5py.File
 
     # -- one sender's constants ------------------------------------------------------------
     def _sender(self, h, a):
@@ -294,92 +296,120 @@ class PhaseStage:
                 % (e, len(self.acc))
             )
             self.acc = {}
+            self.close()
             return 0
 
+    def _open(self, fk, m):
+        """The (pointing, sender, day) file, kept open between flushes as the L0 files are
+        (an open and a close per file and flush is slow on the archive's NFS)."""
+        f = self.files.get(fk)
+        if f is not None:
+            return f
+        path = os.path.join(self.out, "phase12", fk[0], fk[1], fk[2] + ".h5")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        new = not os.path.exists(path)
+        f = self.files[fk] = self.h5py.File(path, "a")
+        if new:
+            f.attrs.update(
+                format="gnss_cube_phase",
+                tool_version=VERSION,
+                chain=m["chain"],
+                sender=fk[1],
+                pointing=fk[0],
+                day=fk[2],
+                signal=m["signal"],
+                system=m["system"],
+                band=m["band"],
+                block_windows=BLOCK_WINDOWS,
+                win_samples=m["win_samples"],
+                sample_rate=m["sample_rate"],
+                el_min_deg=self.el_min_deg,
+                created=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                units="csum, aband, wsum: linear sums over a block's windows, float32 "
+                "as shipped; rows with equal (fe_utc0, blk, prn, ref_id) add",
+            )
+            f.create_dataset("freq_hz", data=m["freq_hz"])
+            f.create_group("ref")
+            g = f.create_group("rows")
+            dims = {"b": m["n_bin"], "e": m["n_elem"]}
+            for name, dt, inner in ROWS:
+                sh = tuple(dims.get(x, x) for x in inner)
+                per = max(1, int(np.prod(sh)) * np.dtype(dt).itemsize)
+                g.create_dataset(
+                    name,
+                    shape=(0,) + sh,
+                    maxshape=(None,) + sh,
+                    dtype=dt,
+                    chunks=(max(1, min(4096, (1 << 20) // per)),) + sh,
+                )
+        return f
+
     def _flush(self):
+        t_start = time.time()
         n = 0
+        days = set()
         for fk in sorted(self.acc):
             rows = {k: r for k, r in self.acc[fk].items() if r[1] > 0}
             if not rows:
                 continue
             m = self.meta[fk]
             keys = sorted(rows)
-            dims = {"b": m["n_bin"], "e": m["n_elem"]}
-            path = os.path.join(self.out, "phase12", fk[0], fk[1], fk[2] + ".h5")
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            new = not os.path.exists(path)
-            with self.h5py.File(path, "a") as f:
-                if new:
-                    f.attrs.update(
-                        format="gnss_cube_phase",
-                        tool_version=VERSION,
-                        chain=m["chain"],
-                        sender=fk[1],
-                        pointing=fk[0],
-                        day=fk[2],
-                        signal=m["signal"],
-                        system=m["system"],
-                        band=m["band"],
-                        block_windows=BLOCK_WINDOWS,
-                        win_samples=m["win_samples"],
-                        sample_rate=m["sample_rate"],
-                        el_min_deg=self.el_min_deg,
-                        created=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                        units="csum, aband, wsum: linear sums over a block's windows, float32 "
-                        "as shipped; rows with equal (fe_utc0, blk, prn, ref_id) add",
-                    )
-                    f.create_dataset("freq_hz", data=m["freq_hz"])
-                    f.create_group("ref")
-                    g = f.create_group("rows")
-                    for name, dt, inner in ROWS:
-                        sh = tuple(dims.get(x, x) for x in inner)
-                        per = max(1, int(np.prod(sh)) * np.dtype(dt).itemsize)
-                        g.create_dataset(
-                            name,
-                            shape=(0,) + sh,
-                            maxshape=(None,) + sh,
-                            dtype=dt,
-                            chunks=(max(1, min(4096, (1 << 20) // per)),) + sh,
-                        )
-                if str(m["ref_id"]) not in f["ref"]:
-                    r = f["ref"].create_group(str(m["ref_id"]))
-                    r.create_dataset("phasor", data=m["ref_phasor"])
-                    r.create_dataset("positions_enu_m", data=self.pos)
-                cols = dict(
-                    blk=[k[1] for k in keys],
-                    prn=[k[2] for k in keys],
-                    fe_utc0=[k[0] for k in keys],
-                    utc0_ms=[int(round(rows[k][0] * 1000.0)) for k in keys],
-                    nwin=[rows[k][1] for k in keys],
-                    nodir=[rows[k][2] for k in keys],
-                    orbit_src=[rows[k][3] for k in keys],
-                    provisional=[rows[k][7] for k in keys],
-                    ref_id=[m["ref_id"]] * len(keys),
-                    csum=[rows[k][4] for k in keys],
-                    aband=[rows[k][5] for k in keys],
-                    wsum=[rows[k][6] for k in keys],
-                )
-                for name, dt, _ in ROWS:
-                    ds = f["rows"][name]
-                    n0 = ds.shape[0]
-                    ds.resize(n0 + len(keys), axis=0)
-                    ds[n0:] = np.asarray(cols[name], dtype=dt)
-                f.attrs["updated"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            f = self._open(fk, m)
+            days.add(fk[2])
+            if str(m["ref_id"]) not in f["ref"]:
+                r = f["ref"].create_group(str(m["ref_id"]))
+                r.create_dataset("phasor", data=m["ref_phasor"])
+                r.create_dataset("positions_enu_m", data=self.pos)
+            cols = dict(
+                blk=[k[1] for k in keys],
+                prn=[k[2] for k in keys],
+                fe_utc0=[k[0] for k in keys],
+                utc0_ms=[int(round(rows[k][0] * 1000.0)) for k in keys],
+                nwin=[rows[k][1] for k in keys],
+                nodir=[rows[k][2] for k in keys],
+                orbit_src=[rows[k][3] for k in keys],
+                provisional=[rows[k][7] for k in keys],
+                ref_id=[m["ref_id"]] * len(keys),
+                csum=[rows[k][4] for k in keys],
+                aband=[rows[k][5] for k in keys],
+                wsum=[rows[k][6] for k in keys],
+            )
+            for name, dt, _ in ROWS:
+                ds = f["rows"][name]
+                n0 = ds.shape[0]
+                ds.resize(n0 + len(keys), axis=0)
+                ds[n0:] = np.asarray(cols[name], dtype=dt)
+            f.attrs["updated"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            f.flush()
             n += len(keys)
+        # as the fold: keep the handles of the days just written, close the others
+        for fk in [fk for fk in self.files if fk[2] not in days]:
+            self.files.pop(fk).close()
         self.acc = {}
         self.stats["rows"] += n
+        self.flush_seconds += time.time() - t_start
         return n
+
+    def close(self):
+        """Close every file (after the last flush of a pass)."""
+        for fk in list(self.files):
+            try:
+                self.files.pop(fk).close()
+            except Exception as e:  # noqa: BLE001
+                self.stats["errors"] += 1
+                self.log("phase stage: close failed for %s (%r)" % (fk[1], e))
 
     def summary(self):
         s = self.stats
         return (
-            "phase stage: %d frames in %.1f s (%.1f s of it geometry), %d windows added, "
-            "%d without a direction or below %.0f deg, %d rows written, %d frames of "
-            "skipped chains, %d errors"
+            "phase stage: %d frames in %.1f s (%.1f s of it geometry) + %.1f s of "
+            "flushes, %d windows added, %d without a direction or below %.0f deg, %d rows "
+            "written, %d frames of skipped chains, %d errors"
             % (
                 s["frames"],
                 self.seconds,
                 self.dirs.seconds,
+                self.flush_seconds,
                 s["windows"],
                 s["nodir"],
                 self.el_min_deg,

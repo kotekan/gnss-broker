@@ -784,6 +784,7 @@ def cmd_compact(args):
         )
     )
     if stage:
+        stage.close()
         print(stage.summary())
 
 
