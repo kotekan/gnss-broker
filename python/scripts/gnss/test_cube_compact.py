@@ -156,6 +156,93 @@ class TestLastFileSkipped(CompactCase):
         self.assertEqual(self.l0_rows(), 4, "a.raw's rows were dropped")
 
 
+class TestUnreadableFile(CompactCase):
+    """A file that is not a raw file, or that the disk does not give, is left alone, and the files
+    after it are folded."""
+
+    def test_the_others_are_folded(self):
+        self.add_raw("a.raw", [frame(0)], T0 + 2)
+        self.add_raw("b.raw", None, T0 + 2)
+        self.add_raw("c.raw", [frame(1)], T0 + 2)
+        for error in (SystemExit("frame at 0 claims a -1 B length"), OSError(5, "I/O error")):
+
+            def read(path, want_arrays=True, expand=True):
+                if path.endswith("b.raw"):
+                    raise error
+                return list(self.frames[os.path.basename(path)])
+
+            cc.raw.iter_frames = read  # tearDown restores it
+            for readers in (1, 3):
+                shutil.rmtree(self.out, ignore_errors=True)
+                m = self.compact(readers=readers)
+                self.assertEqual(sorted(m), ["a.raw", "c.raw"])
+                self.assertEqual(self.l0_rows(), 4)
+
+
+class TestKilledFold(CompactCase):
+    """A fold killed after L0 has a raw file's rows and before the manifest names it: the next one
+    adds only what is missing."""
+
+    CHAINS = (CHAIN, "cx20//gnss0_n2assemble")
+
+    def killed(self, owner, name, call):
+        """compact in a child process that ends, as by SIGKILL, before the call-th owner.name."""
+        pid = os.fork()
+        if pid:
+            return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+        fn, n = getattr(owner, name), [0]
+
+        def f(*a, **k):
+            n[0] += 1
+            if n[0] == call:
+                os._exit(9)
+            return fn(*a, **k)
+
+        setattr(owner, name, f)
+        try:
+            self.compact()
+        finally:
+            os._exit(1)
+
+    def test_no_window_is_there_twice(self):
+        added = []
+
+        class Stage:  # the phase stage, noting what it is given
+            def add(self, h, a, utc, pid, snd, day):
+                added.append((snd, h["idx"]))
+
+            def flush(self):
+                pass
+
+            close = summary = flush
+
+        for owner, name in ((cc.L0File, "flush"), (cc, "save_manifest")):
+            shutil.rmtree(self.out, ignore_errors=True)
+            shutil.rmtree(self.raw)
+            os.makedirs(self.raw)
+            for i, raw in enumerate(("a.raw", "b.raw", "c.raw")):
+                if i == 1:
+                    self.compact()  # the day files exist
+                self.add_raw(raw, [frame(i, chain=c) for c in self.CHAINS], T0 + 4)
+            # Before the second sender's flush, or with both flushed.
+            self.assertEqual(self.killed(owner, name, 2 if name == "flush" else 1), 9)
+            self.assertEqual(sorted(cc.load_manifest(self.out)), ["a.raw"])
+            added.clear()
+            real, cc.phase_stage = cc.phase_stage, lambda args, h5py: Stage()
+            try:
+                self.assertEqual(sorted(self.compact()), ["a.raw", "b.raw", "c.raw"])
+            finally:
+                cc.phase_stage = real
+            files = glob.glob(os.path.join(self.out, "l0", "*", "*", "*.h5"))
+            self.assertEqual(len(files), 2)
+            for p in files:
+                with h5py.File(p, "r") as f:
+                    self.assertEqual(sorted(f["win/idx"][:]), [0, 1, 2], name)
+                    self.assertEqual(f["rows/idx"].shape[0], 6)
+            missing = [(cc.sender_name(self.CHAINS[1]), i) for i in (1, 2)] if name == "flush" else []
+            self.assertEqual(added, missing)
+
+
 class TestSizeChanged(CompactCase):
     """A file whose size changed since the manifest saw it."""
 

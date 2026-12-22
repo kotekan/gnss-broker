@@ -24,6 +24,17 @@ persistently bad, --persist-flag lists them (the file sessions read at pickup). 
   choco   every cx node started, in normal (choco-managed, since 12-17) or development (nodes in
           --choco-skip excepted), recv1 normal and started. Maintenance pushes nothing.
   recv1   the newest subset acquisition's newest file written within --max-n2-age-s.
+  inst_phase  the instrumental phase table the lane relay sends (its status file, --relay-status):
+          none --max-no-table-s after an F-engine start, or one no pass of the watch
+          (elem_shared_ref.py) has found good for --max-table-age-s, or one the watch's models do
+          not follow. Without a table the relay sends no protected and no modelled source (from
+          12-19 it had none for 3.4 days, unseen).
+
+  cube    the beam cube's raw files on this host's disk (cube_spool.py; nothing before its raw/
+          holds a file): the oldest one not folded and set aside, the guard's last run and what it
+          had to do, the free disk, whether the archiver writes, and whether the last fold's phase
+          stage ran without errors: what it drops can be made again only while the raw files last,
+          about 11 h. Reads nothing on cs00.
 
 --nodes defaults to the fleet (config/gnss_fleet.py hosts).
 """
@@ -34,6 +45,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 
@@ -41,6 +53,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "config"))
 import gnss_fleet  # noqa: E402
+import cube_spool  # noqa: E402  (beside this script)
 
 
 def get(url, timeout=5.0):
@@ -246,6 +259,77 @@ def check_choco(skip):
     return {"bad": bool(bad), "issues": bad}
 
 
+def last_phase_stage(loop_log):
+    """The last line in which a fold says how its phase stage went, or None."""
+    try:
+        with open(loop_log, "rb") as f:
+            f.seek(max(0, os.path.getsize(loop_log) - 1000000))
+            text = f.read().decode(errors="replace")
+    except OSError:
+        return None
+    said = re.findall(r"^phase stage(?: OFF.*|: \d+ frames .* errors)$", text, re.M)
+    return said[-1] if said else None
+
+
+def check_cube(spool, max_fold_age, loop_log):
+    """{part: verdict} of the beam cube's local spool. A file leaves raw/ at the end of the pass
+    that folds it. In a healthy loop the oldest one there reaches 80 min: 9 min behind the last
+    pass before a pause, that pass (21 min), the pause (30) and the next pass (21); 96 min when
+    the last step of an old backlog falls between, 108 at the slowest fold seen."""
+    try:
+        files = cube_spool.raw_files(os.path.join(spool, "raw"))
+    except FileNotFoundError:
+        files = []
+    if not files:
+        return {}
+    now = time.time()
+    waiting = cube_spool.closed(files)
+    oldest = now - min((f.mtime for f in waiting), default=now)
+    newest = now - max(f.mtime for f in files)
+    guard = cube_spool.read_json(os.path.join(spool, "guard.json"))
+    age = now - guard.get("t", 0)
+    overflow = guard.get("overflow") and now - guard["overflow"] < 3600
+    issues = [text for bad, text in (
+        (age > 900, "the guard has not run for %.0f min" % (age / 60) if guard else "no guard"),
+        (overflow, "raw/ was over its limit within the hour: its oldest files go to cs00"),
+        (guard.get("stopped"), "THE GUARD STOPPED THE ARCHIVER: %s/ARCHIVER_STOPPED" % spool),
+        (guard.get("errors"), "; ".join(guard.get("errors") or [])),
+    ) if bad]
+    free = cube_spool.free_bytes(spool) / cube_spool.GB
+    phase = last_phase_stage(loop_log)
+    return {
+        "fold": {"bad": oldest > max_fold_age, "oldest_min": round(oldest / 60),
+                 "files": len(waiting), "GB": round(sum(f.size for f in waiting) / cube_spool.GB)},
+        "guard": {"bad": bool(issues), "issues": issues},
+        "disk": {"bad": free < cube_spool.DISK_FLOOR_GB, "free_GB": round(free)},
+        "archiver": {"bad": newest > 120, "newest_file_age_s": round(newest)},
+        "phase": {"bad": phase is not None and not phase.endswith(", 0 errors"), "last": phase},
+    }
+
+
+def bounded(check, wait_s=20.0):
+    """A check that reads cs00, given up after wait_s: a read of a hanging mount never returns, and
+    the other checks must still reach the log. The end of the process does not wait for a daemon
+    thread."""
+
+    def run(*args):
+        got = []
+
+        def call():
+            try:
+                got.append(check(*args))
+            except Exception as e:  # noqa: BLE001
+                got.append({"bad": None, "error": repr(e)[:120]})
+
+        t = threading.Thread(target=call, daemon=True)
+        t.start()
+        t.join(wait_s)
+        return got[0] if got else {"bad": True, "issue": "cs00 does not answer (%.0f s)" % wait_s}
+
+    return run
+
+
+@bounded
 def check_recv1(root, max_age):
     # Newest by name (acq_YYYYMMDD_HHMMSS), not mtime: old acquisition dirs get touched (12-17:
     # acq_20261101 at 02:01Z), and the newest by mtime was then a stale one, a false ALERT.
@@ -256,6 +340,50 @@ def check_recv1(root, max_age):
     age = time.time() - max(os.path.getmtime(f) for f in files) if files else None
     return {"acq": os.path.basename(acq[-1]), "newest_file_age_s": None if age is None else round(age),
             "bad": age is None or age > max_age}
+
+
+def check_inst_phase(path, max_no_table, max_age):
+    """The instrumental phase table in the lane relay's status (lane_relay.py read_phase). A
+    table turned by the step table ("from": "steps") is one nobody has compared with the models:
+    good enough only while the watch has had no time to make the live one. An unknown step
+    between the pol halves is a "notice", not bad: it is only ever set by hand, and each half
+    of the table is right without it. So are inputs that changed their step together under this
+    start: the table has followed them, but if the frame0 file missed a start, the step table
+    and the element references have not."""
+    try:
+        with open(path) as f:
+            relay = json.load(f)
+    except (OSError, ValueError) as e:
+        return {"bad": True, "issue": "no status of the relay: %s" % repr(e)[:100]}
+    now, p = time.time(), relay.get("inst_phase") or {}
+    start = p.get("start")
+    late = start is None or now - start > max_no_table
+    res = {k: p.get(k) for k in ("from", "start", "knots", "median_rms_deg", "astray", "unread")}
+    notice = []
+    if p.get("from") == "live" and p["pol_known_frame0"] != start:
+        notice.append("the step of inputs 64-127 against 0-63 is not known since the start %s"
+                      " (fengine_steps.py pol-step)" % p["pol_known_frame0"])
+    if p.get("moved"):
+        notice.append("inputs %s changed their step under the start %s, last at %s: the F-engine"
+                      " may have started without the frame0 file saying so" % (
+                          ", ".join(sorted(p["moved"], key=int)), start,
+                          time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime(max(p["moved"].values())))))
+    if notice:
+        res["notice"] = "; ".join(notice)
+    issue = ""
+    if now - relay["t"] > max_age:
+        issue = "the relay's status is %.0f min old" % ((now - relay["t"]) / 60.0)
+    elif not p.get("knots"):
+        if late:
+            issue = "no table sent: %s" % (p.get("why_none") or "the relay has read none")
+    elif p.get("from") != "live":
+        if late:
+            issue = "no live table: the relay turns the last calibration by the step table"
+    elif p["poor"]:
+        issue = "the models do not follow the live table: %s" % p["poor"]
+    elif now - p["checked"] > max_age:
+        issue = "the live table was last found good %.0f min ago" % ((now - p["checked"]) / 60.0)
+    return dict({"issue": issue} if issue else {}, **res, bad=bool(issue))
 
 
 def main():
@@ -289,8 +417,21 @@ def main():
     ap.add_argument("--max-bias-hz", type=float, default=50.0)
     ap.add_argument("--window-s", type=float, default=300.0)
     ap.add_argument("--max-n2-age-s", type=float, default=300.0)
+    ap.add_argument("--relay-status",
+                    default="/home/kvand/gnss/fixtures/obs/lane_relay/current.json",
+                    help="inst_phase: the lane relay's status file")
+    ap.add_argument("--max-no-table-s", type=float, default=3000.0,
+                    help="inst_phase: how long after an F-engine start there may be no live "
+                         "table (it comes after 15-25 min, or 40-45 if no input is seen to "
+                         "have moved)")
+    ap.add_argument("--max-table-age-s", type=float, default=1800.0,
+                    help="inst_phase: the watch checks the live table every 5 min")
     ap.add_argument("--broker-log", default="/var/tmp/gnss-logs/broker.log")
     ap.add_argument("--n2-root", default="/mnt/cs00/data/kotekan_vis_files/subset")
+    ap.add_argument("--cube-spool", default=cube_spool.SPOOL)
+    ap.add_argument("--cube-loop-log", default="/var/tmp/kvand-cubecompact/loop.log")
+    ap.add_argument("--max-fold-age-s", type=float, default=7200.0,
+                    help="cube: the oldest raw file not set aside (see check_cube)")
     ap.add_argument("--status", default="/var/tmp/gnss-logs/fleet_health.json")
     ap.add_argument("--log", default="/var/tmp/gnss-logs/fleet_health.log")
     ap.add_argument("--print", action="store_true", help="also print the state")
@@ -320,11 +461,17 @@ def main():
         ("broker_start", lambda: check_broker_start(a.broker_log, prev.get("broker_start"))),
         ("choco", lambda: check_choco(set(a.choco_skip.split(",")))),
         ("recv1", lambda: check_recv1(a.n2_root, a.max_n2_age_s)),
+        ("inst_phase", lambda: check_inst_phase(a.relay_status, a.max_no_table_s,
+                                                a.max_table_age_s)),
     ):
         try:
             st[name] = fn()
         except Exception as e:
             st[name] = {"bad": None, "error": repr(e)[:120]}
+    try:
+        st["cube"] = check_cube(a.cube_spool, a.max_fold_age_s, a.cube_loop_log)
+    except Exception as e:
+        st["cube"] = {"check": {"bad": True, "error": repr(e)[:120]}}
     if isinstance(st.get("pin"), tuple):
         st["pin"], st["pin_errors"] = st["pin"]
     bad_now = {}
@@ -334,9 +481,11 @@ def main():
             r["warm"]))
     for n, r in (st.get("nodes") or {}).items():
         bad_now["node " + n] = (r.get("bad"), "running %s advancing %s" % (r.get("running"), r.get("advancing")))
-    for k in ("clock", "broker_start", "choco", "recv1"):
+    for k in ("clock", "broker_start", "choco", "recv1", "inst_phase"):
         r = st.get(k) or {}
         bad_now[k] = (r.get("bad"), json.dumps({x: y for x, y in r.items() if x != "bad"})[:200])
+    for part, r in st["cube"].items():
+        bad_now["cube " + part] = (r["bad"], json.dumps({x: y for x, y in r.items() if x != "bad"}))
     was = prev.get("bad") or {}
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     with open(a.log, "a") as f:

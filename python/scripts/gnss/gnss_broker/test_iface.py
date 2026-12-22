@@ -56,6 +56,22 @@ CPP_DOUBLES = (
 # `kotekan --interfaces-json` from a build at the pinned commit. A sync adds the new golden's
 # entry here; an unrecorded golden fails test_digests_are_the_ones_kotekan_served.
 KOTEKAN_SERVED = {
+    # kotekan kv/fleet-coherent-cpp: REST family fleet_coherent 1 (GnssFleetTrim's get_coherent
+    # and get_coherent_stats); nothing else moves.
+    "fnv1a64:1a45ad48e291d82a": {
+        "cube": "fnv1a64:9d8189ee49526cd3",
+        "enums": "fnv1a64:ce7f87e79a2838f6",
+        "gpu_chain": "fnv1a64:1f5f16e80dbb5c93",
+        "metadata": "fnv1a64:ff0b089558622884",
+        "record.chan": "fnv1a64:df5e8f24a8e017fe",
+        "record.cmb": "fnv1a64:e049ac69f9ee836a",
+        "record.dir": "fnv1a64:631ae2d430c712e9",
+        "record.elem": "fnv1a64:b61468c5a83782d3",
+        "record.row": "fnv1a64:4239fbac4c03e51d",
+        "rest": "fnv1a64:39af5e1f79f1c2d5",
+        "signals": "fnv1a64:7999ac5211c48612",
+        "telem": "fnv1a64:4fc6ec77e47425b8",
+    },
     # kotekan kv/gnss-comb-wp4 5295e487b (CPU build on fermata): section record.dir, the record
     # buffer's directory, whose n_chan 0 marks an empty record; nothing else moves.
     "fnv1a64:4f7a904014ba2564": {
@@ -731,6 +747,25 @@ class TestCompare(unittest.TestCase):
             [iface.path_str(p) for p, _, _ in c.fails], ["rest/fleet_trim_batch"]
         )
         self.assertEqual(iface.compare(g, old, role="node").state, iface.MATCH)
+        self.assertEqual(iface.compare(old, golden_doc()).state, iface.COMPATIBLE)
+
+    def test_a_gather_without_fleet_coherent_still_starts(self):
+        """A binary built before rest/fleet_coherent is a MATCH for every role of this golden:
+        the broker falls back without it, and as a MISMATCH the preflight would refuse the very
+        gather binary a rollback goes to. A gather that serves it is COMPATIBLE with a golden
+        that does not know it."""
+        g = iface.golden()
+        self.assertEqual(g.sections["rest"]["fleet_coherent"], 1)
+        old = golden_doc()
+        del old["sections"]["rest"]["fleet_coherent"]
+        self.assertEqual(
+            {r: iface.compare(g, old, role=r).state for r in iface.ROLES},
+            {r: iface.MATCH for r in iface.ROLES},
+        )
+        self.assertEqual(
+            {r: iface.compare(old, golden_doc(), role=r).state for r in iface.ROLES},
+            {r: iface.MATCH for r in iface.ROLES},
+        )
         self.assertEqual(iface.compare(old, golden_doc()).state, iface.COMPATIBLE)
 
     def test_several_roles_compare_the_union_of_their_scopes(self):

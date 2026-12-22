@@ -63,7 +63,7 @@ writers, viewer -- moved to `gnss` on 2026-09-17 and runs there as systemd units
 
 ```bash
 ssh cf06 'pgrep -af "chord_gnss_cubearch|cubecompact_loop|http.server 8877" | wc -l'   # want 3
-ls -l /mnt/cs00/data/kvand/gnss_cube/raw | tail -2        # a new .raw within the last ~15 s
+ssh cx40 'ls -l /var/tmp/kvand-cube/raw | tail -2'         # a new .raw within the last ~15 s
 tail -3 /tmp/gnss_cubecompact.log                          # a "== <ts> compact" inside 5 min
 curl -s http://cf06:8877/index.json | head -c 120          # the days the page can draw
 ```

@@ -53,6 +53,7 @@ import glob
 import json
 import os
 import re
+import struct
 import sys
 import time
 
@@ -263,6 +264,7 @@ class L0File:
         )
         self.utc0_set.add(float(utc0))
         self.sources = list(json.loads(self.f.attrs["source_files"]))
+        self.folded = set(self.sources)  # the raw files whose rows are here already
 
     def _mk(self, g, name, dtype, inner=()):
         chunk = (
@@ -410,24 +412,31 @@ class ReadPace:
         self.take(os.path.getsize(path))
 
 
+def read_frames(path):
+    """The frames of one raw file, or the exception that kept them from being read: the disk's, or
+    iter_frames's on a bad version or length."""
+    try:
+        return list(raw.iter_frames(path, expand=False))
+    except (SystemExit, KeyError, ValueError, struct.error, OSError) as e:
+        return e
+
+
 def prefetched(paths, readers, mbps=0.0):
-    """(path, frames) for each path in order, with up to `readers` files read and parsed ahead
+    """(path, read_frames) for each path in order, with up to `readers` files read and parsed ahead
     on threads. Reading the raw store is the bound (a 356 MB file takes ~17 s cold, its fold
     ~2 s), and parallel reads raise its throughput."""
     pace = ReadPace(mbps)
     if readers <= 1:
         for p in paths:
             pace.wait(p)
-            yield p, list(raw.iter_frames(p, expand=False))
+            yield p, read_frames(p)
         return
     with concurrent.futures.ThreadPoolExecutor(readers) as ex:
         it = iter(paths)
         ahead = collections.deque()
         for p in it:
             pace.wait(p)
-            ahead.append(
-                (p, ex.submit(lambda q=p: list(raw.iter_frames(q, expand=False))))
-            )
+            ahead.append((p, ex.submit(read_frames, p)))
             if len(ahead) == readers:
                 break
         while ahead:
@@ -435,12 +444,7 @@ def prefetched(paths, readers, mbps=0.0):
             nxt = next(it, None)
             if nxt is not None:
                 pace.wait(nxt)
-                ahead.append(
-                    (
-                        nxt,
-                        ex.submit(lambda q=nxt: list(raw.iter_frames(q, expand=False))),
-                    )
-                )
+                ahead.append((nxt, ex.submit(read_frames, nxt)))
             yield p, fut.result()
 
 
@@ -615,7 +619,7 @@ def cmd_compact(args):
     stage = phase_stage(args, h5py)
     open_files = {}  # (pointing, sender, day, n_bin, n_elem) -> L0File
     claimed = {}  # plain L0 path -> (n_bin, n_elem) it holds
-    stats = dict(frames=0, rows=0, files=0, refused=0)
+    stats = dict(frames=0, rows=0, files=0, refused=0, unread=0)
     t_start = time.time()
     batch_sources = []
 
@@ -633,6 +637,12 @@ def cmd_compact(args):
         prefetched(todo, args.readers, getattr(args, "max_read_mbps", 0.0))
     ):
         key = os.path.basename(path)
+        if isinstance(frames, BaseException):
+            # Not recorded, so the file stays where it is and is tried again: only a person can
+            # say what it is, and the files after it must not wait for that.
+            print(f"✗ {key}: cannot be read ({frames!r}); left alone", file=sys.stderr)
+            stats["unread"] += 1
+            continue
         st = os.stat(path)
         if not frames:
             record(
@@ -709,6 +719,7 @@ def cmd_compact(args):
             stats["refused"] += 1
             continue
         file_days = set()
+        there = 0  # frames already in L0
         for h, a in frames:
             utc = frame_utc(h, utc0)
             day = utc_day(utc)
@@ -729,10 +740,22 @@ def cmd_compact(args):
                     )
                 lf = L0File(h5py, path, h, utc0, src, pid, day)
                 open_files[k] = lf
+            if key in lf.folded:
+                # A fold was killed after it wrote this L0 file and before the manifest line.
+                # phase12, written after L0, may lack these windows then. Its wmask shows that;
+                # windows added twice would show only as an nwin above the bits of wmask.
+                there += 1
+                continue
             lf.add(h, a, utc)
             if stage:
                 stage.add(h, a, utc, pid, snd, day)
             stats["frames"] += 1
+        if there:
+            print(
+                f"{key}: {there} of its {len(frames)} frames are in L0 from a fold that was "
+                f"killed before its manifest line; not added again, nor to phase12",
+                file=sys.stderr,
+            )
         batch_sources.append(key)
         record(
             key,
@@ -779,6 +802,7 @@ def cmd_compact(args):
     print(
         f"done: {stats['files']} raw files, {stats['frames']} frames, {stats['rows']} live rows "
         f"in {el:.0f} s; {stats['refused']} refused"
+        + (f"; {stats['unread']} NOT READABLE, left alone" if stats["unread"] else "")
         + (
             f"; {reskipped} previously-refused skipped (--redo to retry)"
             if reskipped
@@ -1490,9 +1514,9 @@ def main():
     p.add_argument(
         "--redo",
         action="store_true",
-        help="fold every raw file under --raw again (all days), refused ones included. "
-        "Rows already in L0 are duplicated, so first delete the L0 of every day those files "
-        "cover",
+        help="fold every raw file under --raw again (all days), refused ones included. An L0 "
+        "file takes nothing from a raw file it lists in source_files, so first delete the L0 "
+        "(and phase12) of every day those files cover",
     )
     p.add_argument("--pointings", default=DEFAULT_POINTINGS)
     p.add_argument(

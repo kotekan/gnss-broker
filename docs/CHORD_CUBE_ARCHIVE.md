@@ -12,9 +12,17 @@ PUSHED to cf06 (`bufferSend` → `bufferRecv:11070` → `rawFileWrite`). This do
 archive that receives it: where the bytes are, what each level means, how to read it, and how to
 tell a hole from a loss. The plan it implements is `fixtures/recording_plan_20260905.md`.
 
+The archiver runs on cx40 and writes its raw files to cx40's own disk; only what the fold makes
+of them goes to cs00 (§3a).
+
 ```
+/var/tmp/kvand-cube/  (cx40)
+  raw/gnss_cube_v2_NNNNNNN.raw       GnssCubeWrite bundles, 3600 frames each (~9 s of fleet, 227 MB)
+  done/                              folded raw files, the last ~11 h of them, oldest deleted first
 /mnt/cs00/data/kvand/gnss_cube/
-  raw/gnss_cube_NNNNNNN.raw          rawFileWrite bundles, 900 frames each (~10 s of fleet)
+  raw_v1/                            raw files waiting on cs00: the series gnss_cube_v1 (until the
+                                     move to cx40's disk) and what the local disk had no room for
+  raw_done/  raw_refused/            files of raw_v1 already folded (3 days); refused files (kept)
   l0/manifest.jsonl                  which raw files have been folded (size, mtime, epoch), a line each
   l0/<pointing>/<sender>/<YYYYMMDD>.h5      L0: every live (window, slot) cell, float32 as shipped
   rung12/<pointing>/<sender>/<YYYYMMDD>.h5  exact 12-window (~12 s) sums
@@ -74,20 +82,123 @@ h5py) **on cf06** with absolute paths — the nodes are production trackers.
     `--skip-done` skips an L0 file whose rungs are newer; `--max-read-mbps` holds the reads to
     an average. ~25 s for both rungs of a 5.2 GB L0 file on corrcal (~200 MB/s).
   - `verify --raw F.raw` — N random live cells re-read from L0 and compared BIT-FOR-BIT.
-- `scripts/gnss/site/cube_staging_loop.sh` on cx40 (the only L0 writer): fold, rename the
-  folded raw files into `raw_done/` (deleted by cron 3 days later) and refused ones into
-  `raw_refused/` (kept), and with RUNG_MBPS > 0, once a day from 00:20 UTC, `cube_rungs.sh` in the background:
-  rungs for every closed day of the last 14 that lacks them, newest first.
+- `scripts/gnss/site/cube_staging_loop.sh` on cx40 (the only L0 writer; user unit
+  `kvand-cube-staging`, run from a pinned copy of the repository): fold the local raw files, set
+  them aside, then the backlog in `raw_v1/`, 150 files a step, and with RUNG_MBPS > 0, once a day
+  from 00:20 UTC, `cube_rungs.sh` in the background: rungs for every closed day of the last 14
+  that lacks them, newest first.
+- `scripts/gnss/site/cube_spool.py` on cx40: the local raw files and their limits (§3a).
 - `scripts/gnss/site/cubecompact_up.sh` (cf06 stack style, restarts the loop) →
   `cubecompact_loop.sh`: `compact` every 300 s; after 00:20 UTC, rungs for YESTERDAY once.
   Log `/tmp/gnss_cubecompact.log` on cf06. Refusals ("REFUSED") in that log are the epoch gate.
+
+## 3a. The raw files on cx40's disk
+
+`/var/tmp/kvand-cube` is on cx40's root file system, where the broker, the gather, the aggregator
+and the site standalone live too. The archiver writes 26 MB/s (93 GB an hour, 2.24 TB a day), so
+the disk's 3.4 TB of room must be defended. All limits are constants at the top of
+`cube_spool.py`; three things apply them: the loop after each fold, the guard (`cube_spool.py
+guard`, cron every 3 min, which needs neither the loop nor cs00) and the archiver's unit file.
+The guard's crontab line runs a copy, `/var/tmp/kvand-cube/cube_spool.py`, with `python3 -I` and
+`HOME=/var/tmp`, so that a hanging NFS home does not stop it either. After a change of the limits
+copy the file there again.
+
+| limit | value | what happens there |
+|---|---|---|
+| `DONE_MAX_GB` | 1000 | the oldest files of `done/` are deleted (10.7 h of raw at the full rate) |
+| `RAW_MAX_GB` | 700 | the oldest unfolded files move to cs00 `raw_v1/` at `OVERFLOW_MBPS` = 40 MB/s |
+| `DISK_FLOOR_GB` | 1200 free | `done/` shrinks, down to nothing, to keep it; then `raw/` overflows for it |
+| `START_FREE_GB` | 800 free | with less the archiver refuses to start |
+| `STOP_FREE_GB` | 600 free | the guard stops the archiver and leaves `ARCHIVER_STOPPED` |
+
+How long a fault takes to get from one to the next, from an empty `raw/` and a full `done/`:
+
+- The loop is dead, cs00 is fine: an alarm after 2 h, 700 GB after 7.5 h, and from then on the
+  overflow keeps `raw/` there for as long as cs00 has room. Nothing is lost.
+- cs00 hangs or takes no writes (the loop then stands still too), or the loop hangs with the lock
+  held: an alarm after 2 h, 700 GB after 7.5 h, `done/` starts to shrink after 13 h and is empty
+  after 24 h, and the archiver is stopped after 30 h. Only then is anything lost.
+- The NFS home hangs: the loop and `fleet_health.py` stand still, so there is **no alarm**. The
+  guard goes on: overflow after 7.5 h, as with a dead loop.
+- The guard is dead, the loop is alive: the loop holds `done/` in its budget by itself; an alarm
+  after 15 min.
+- Both are dead: the disk is full after 26 h. Alarms after 15 min and 2 h; if cron itself is dead
+  there are none.
+
+**After a stop by the guard** nothing starts the archiver but a person (or a reboot, when 800 GB
+are free): free the disk, then `systemctl --user start gnss-cubevm-arch.service` on cx40. The flag
+file goes when raw files appear again.
+
+The rules that keep each raw file in one piece and folded once:
+
+- A raw file moves only when the manifest records it at its present size, and `done/` gives up
+  only files listed in `folded.json`, which the set-aside writes from the manifest (again, if it is
+  lost; until then the guard reports an error when `done/` is over its budget). The newest and the
+  highest-numbered file always stay in `raw/` (§7).
+- The loop holds the lock `/var/tmp/kvand-cube/lock` from the start of a fold to the end of its
+  set-aside, and the overflow while it moves files, so a fold never meets a file that goes away.
+- A file goes to cs00 (overflow and refused files, both at `OVERFLOW_MBPS`) as `*.raw.part`, is
+  synced, gets its mtime (the epoch gate reads it, §4), and is renamed; only then does the local
+  one go. A kill leaves it whole in one place or in both, and the manifest, keyed by name, keeps the
+  second copy from being folded.
+- A fold killed after its write of L0 and before its lines in the manifest reads those files again;
+  an L0 file takes no rows from a raw file it already lists in `source_files`, so its windows are
+  there once. The exception is a kill inside HDF5's own write of one day file (about 1 ms a file, by
+  estimate 1 % of the moments a kill can fall on): that one sender's file can then hold the batch
+  twice, or not open. `phase12` is written after L0 and may lack the windows of that batch (up to 12
+  raw files, 105 s): `wmask` shows it, and the fold's log names the files.
+- The files are not synced to the local disk: a crash of cx40 can cut short the last ~30 s.
+
+**What a person has to do**
+
+- *Before a planned reboot of cx40*: `systemctl --user stop kvand-cube-staging`, best in its pause
+  (then it returns at once; else after the running pass, about 21 min and at most 32 at the slowest
+  rates seen). A reboot by itself gives the fold 5 s (`user@.service`), whatever
+  `TimeoutStopSec` = 1 h in the loop's unit says.
+- *`cube fold` alarm*: the loop's log says which file the fold stops at or leaves alone (`FOLD FAILED`,
+  `cannot be read`, `refusing to mix`). Newer files are folded meanwhile, unless the fault is in the
+  current day's L0: then everything waits in `raw/`.
+- *After any killed fold*, within about 11 h, while `done/` still holds its raw files: open every L0
+  file of that day and look for a repeated `win` at the same `idx`. A file that has one, or does not
+  open, is a day file damaged later (below).
+- *`cube phase` alarm*: the last fold ran without its phase stage, or the stage dropped rows; the
+  loop's log says why. `phase12` can be made again only from raw files still in `done/`.
+- *An L0 day file that does not open*, from a fold killed in the first flush of a new day: delete
+  that one file. None of its raw files is in the manifest, so the next pass writes it again, and
+  the other senders' files take nothing twice.
+- *A day file damaged later*: delete it and its `phase12` file, take the lines of the day's raw files
+  out of the manifest (loop stopped), and fold the day again. That needs the raw files of the whole
+  UTC day, but `done/` and `raw/` together reach back only about 12 h (on cs00 it was 3 days): **after
+  about noon UTC a day can no longer be rebuilt from its start.** `DONE_MAX_GB` = 1500 would give
+  16 h and 2000 would give 21 h; the floor of 1200 GB free comes first in any case.
+
+A file waits at most 80 min in `raw/` in normal running (96 min at the end of a backlog, 108 at the
+slowest fold seen): a pass of 200 files (337 s and 4.6 s a file, 21 min), the 30-min pause, a pass.
+The loop keeps up as long as a file takes less than 7 s. `fleet_health.py` (checks `cube fold`,
+`guard`, `disk`, `archiver`, `phase`) calls 2 h a fault, also while cs00 hangs. It reports nothing while
+`raw/` is empty or missing.
+
+**Regenerating the archiver's config** (in a gnss-broker checkout; `config/generated` is the
+production directory):
+
+```bash
+KOTEKAN_SRC=/home/kvand/gnss/kotekan /home/kvand/gnss/venv/bin/python config/gen_chord_gnss_config.py \
+    --base config/base/live_config_20260831.json --node cx19 --cube-archive-instance \
+    --rest-port 12148 --cube-archive-cores 16,17,18,19,24,25,26,27,48,49,50,51,56,57,58,59 \
+    --cube-archive-dir /var/tmp/kvand-cube/raw --cube-archive-file-name gnss_cube_v2 \
+    --out config/generated/chord_gnss_cubearch_vm.yaml
+```
+
+A raw directory that starts empty needs a stem no directory has used before (used: `gnss_cube`,
+`gnss_cube_v1`, `gnss_cube_v2`): numbering starts at 0000000 there, and the manifest would take
+the new files for old ones.
 
 ## 4. The epoch gate (why a raw file can be REFUSED)
 
 rawFileWrite closes a file within seconds of its last frame — measured `mtime − utc(last
 window)` = +1.2 … +2.6 s on 09-05. So `|utc(last window) − mtime| > 60 s` means the epoch does
 not describe this file: a stale frame `utc0`, or the F-engine restarted since (new frame0). The
-compactor refuses the file rather than dating it wrong. It also refuses a raw file whose frames
+compactor refuses the file rather than dating it wrong. A copy of a raw file must keep its mtime. It also refuses a raw file whose frames
 carry more than one `utc0` (an F-engine re-base inside the file: the gate sees only the last
 window, and no one epoch dates every frame). An L0 day file accepts a second `utc0`: each
 window is dated from its own raw file's epoch, and the `utc0_set` attr lists every epoch seen.
@@ -195,9 +306,9 @@ replay of real L0: about 0.26 ms of the fold's main thread per (sender, window) 
 
 `bufferRecv` has one `frame_size`, so senders of two cube versions cannot share one archiver: a
 mismatched sender is CLOSED with a frame_size message and delivers nothing. Put the archiver on
-the new size first, then cycle the nodes. The archiver's `rawFileWrite` runs with
-`continue_numbering: true` (the generator emits it): it numbers from 0 at every start and opens
-without `O_TRUNC`, so without it a restart overwrites the oldest raw files. Offline gate for a
+the new size first, then cycle the nodes. The archiver's `GnssCubeWrite` numbers on from the
+highest number of its stem in its directory, so that file must stay there: from an emptied
+directory it starts at 0000000 again, under names the manifest already holds. Offline gate for a
 cube-format change: `scripts/gnss/cube_e2e.py --binary <nodpdk binary>` on cf06.
 
 ## 8. The map builder (P5): `gnss_beam_cube.py build --source l0`
