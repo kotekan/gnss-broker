@@ -88,7 +88,8 @@ class TestRungWrite(unittest.TestCase):
         self.rung(n=(12, 60))
         with h5py.File(self.l0, "r") as f:
             rows = {k: f["rows/" + k][:] for k in f["rows"]}
-        ref = int(np.argmax(rows["incoh"].sum(axis=(0, 1))))
+        with h5py.File(self.dst, "r") as g:
+            ref = int(g.attrs["ref_elem"])
         for n in (12, 60):
             key = np.stack([rows["idx"] // n, rows["slot"], rows["prn"]], axis=1)
             uk, inv = np.unique(key, axis=0, return_inverse=True)
@@ -113,6 +114,19 @@ class TestRungWrite(unittest.TestCase):
                         np.array_equal(got, v.astype(got.dtype)), "%s rung%d" % (k, n)
                     )
 
+    def test_the_reference_and_the_mean_time_are_recorded(self):
+        self.rung()
+        with h5py.File(self.dst, "r") as g:
+            a = g.attrs
+            self.assertIn("rung_reference", a["ref_rule"])
+            self.assertEqual(len(a["ref_k_all"]), a["n_elem"])
+            self.assertEqual(len(a["ref_q_all"]), a["n_elem"])
+            k_all = a["ref_k_all"]
+            self.assertAlmostEqual(float(a["ref_k"]), float(k_all[a["ref_elem"]]))
+            self.assertEqual((int(a["ref_weak"]), len(a["ref_low"])), (0, 0))
+            t0, t1, tm = (g["rows/" + k][:] for k in ("utc0", "utc1", "utc_mean"))
+            self.assertTrue(np.allclose(tm, (t0 + t1) / 2, atol=1e-6))  # whole blocks
+
     def test_one_read_cuts_both_rungs(self):
         self.rung(n=(12, 60))
         with h5py.File(self.dst.replace("rung12", "rung60"), "r") as g:
@@ -128,6 +142,93 @@ class TestRungWrite(unittest.TestCase):
         os.utime(self.dst, (t + 1, t + 1))
         self.rung(skip_done=True)
         self.assertEqual(os.path.getmtime(self.dst), t + 1, "a newer rung was re-cut")
+
+
+def ref_rows(dead=(0, 5), burst=5, n_blk=40, signal=3.0, seed=0, nb=3, ne=16):
+    """L0 rows of one satellite, 12 windows a block. Every input sees the signal with its own
+    phase and the window's common phase; the dead inputs see noise only, and one of them has
+    rare windows of very large power (a dish pointed at a passing satellite)."""
+    rng = np.random.default_rng(seed)
+    R = n_blk * 12
+    noise = rng.standard_normal((R, nb, ne)) + 1j * rng.standard_normal((R, nb, ne))
+    amp = np.full(ne, signal)
+    amp[list(dead)] = 0.0
+    common = np.exp(2j * np.pi * rng.random(R))
+    coh = amp * np.exp(2j * np.pi * rng.random(ne)) * common[:, None, None]
+    coh = coh + noise / np.sqrt(2)
+    hot = rng.random(R) < 0.02
+    coh[hot, :, burst] += 300.0 * common[hot, None]
+    return dict(
+        idx=np.arange(R),
+        slot=np.zeros(R, np.int64),
+        prn=np.full(R, 7, np.int64),
+        coh=coh.astype(np.complex64),
+        incoh=(np.abs(coh) ** 2 + 1).astype(np.float32),
+    )
+
+
+class TestReference(unittest.TestCase):
+    def test_a_dead_input_with_bursts_wins_the_power_and_loses_the_reference(self):
+        rows = ref_rows()
+        brightest = int(np.argmax(rows["incoh"].sum(axis=(0, 1))))
+        self.assertEqual(brightest, 5)  # what the old rule took
+        ref, K, info = cc.rung_reference(rows)
+        self.assertEqual(ref, 1)  # the first input with the signal: 0 is dead too
+        self.assertEqual(info["low"].tolist(), [0, 5])
+        self.assertFalse(info["weak"])
+        self.assertGreater(K[1] - info["floor"], 0.4)
+        self.assertLess(max(K[0], K[5]) - info["floor"], 0.05)
+
+    def test_the_reference_is_the_same_input_from_file_to_file(self):
+        refs = {cc.rung_reference(ref_rows(seed=s))[0] for s in range(1, 7)}
+        self.assertEqual(refs, {1})
+
+    def test_no_input_standing_out_is_flagged_not_hidden(self):
+        ref, K, info = cc.rung_reference(ref_rows(signal=0.0, burst=5))
+        self.assertTrue(info["weak"])
+        self.assertLess(K.max() - info["floor"], cc.REF_WEAK)
+
+    def test_an_input_that_gains_the_signal_in_the_day_is_not_the_reference(self):
+        # dish 34 on 2026-12-17: nothing in the morning, the brightest input by the evening
+        rows = ref_rows(dead=(5,), burst=5, n_blk=80)
+        late = rows["idx"] >= 30 * 12
+        rng = np.random.default_rng(3)
+        common = rows["coh"][late][:, :, 1:2] / np.abs(rows["coh"][late][:, :, 1:2])
+        rows["coh"][late, :, 0] = (20.0 * common[:, :, 0]).astype(np.complex64)
+        rows["coh"][~late, :, 0] = (
+            rng.standard_normal((int((~late).sum()), 3))
+            + 1j * rng.standard_normal((int((~late).sum()), 3))
+        ).astype(np.complex64)
+        ref, K, info = cc.rung_reference(rows)
+        self.assertGreater(K[0] - info["floor"], 0.3)  # over the whole file it has signal
+        self.assertEqual(ref, 1)
+        self.assertEqual(info["low"].tolist(), [0, 5])
+        self.assertFalse(info["weak"])
+
+    def test_a_file_with_no_block_to_judge_by_keeps_the_brightest(self):
+        rows = ref_rows(n_blk=3)
+        rows["idx"] = rows["idx"] * 12  # one window per block
+        ref, K, info = cc.rung_reference(rows)
+        self.assertEqual((info["blocks"], info["weak"]), (0, True))
+        self.assertEqual(ref, int(np.argmax(rows["incoh"].sum(axis=(0, 1)))))
+
+    def test_the_mean_time_is_of_the_windows_present(self):
+        rows = ref_rows(n_blk=1)
+        keep = np.array([0, 1, 5])
+        rows = {k: v[keep] for k, v in rows.items()}
+        R = len(keep)
+        rows.update(
+            n_rec=np.ones(R, np.int64),
+            n_reanchor=np.zeros(R, np.int64),
+            w=np.ones(R),
+            energy=np.ones(R),
+            utc=T0 + keep.astype(float),
+        )
+        _, out = cc.rung_rows([12], rows, 1)[12]
+        self.assertEqual(out["n_win"].tolist(), [3])
+        self.assertAlmostEqual(out["utc_mean"][0], T0 + 2.0, places=5)
+        mid = (out["utc0"][0] + out["utc1"][0]) / 2
+        self.assertAlmostEqual(mid, T0 + 2.5, places=5)
 
 
 EPOCH_B = T0 + 5000.0  # a second F-engine start, 5000 s after the first

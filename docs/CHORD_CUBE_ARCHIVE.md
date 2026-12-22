@@ -123,13 +123,28 @@ attrs  chain, sender, gpu, n_bin, n_elem, bin_width, win_samples, sample_rate, u
 ```
 
 Rung (`format = gnss_cube_rung`, `rung_n`, `ref_elem`): per (block, slot, prn) row —
-`idx0/idx1`, `utc0/utc1`, `n_win`, `n_rec`, `n_reanchor`, `w`, `energy`, `incoh` (sums),
+`idx0/idx1`, `utc0/utc1`, `utc_mean`, `n_win`, `n_rec`, `n_reanchor`, `w`, `energy`, `incoh` (sums),
 `cohpow = Σ_windows |coh|²`, and `cohref = Σ_windows coh[e]·conj(coh[ref_elem])`. The last
 exists because a coherent sum ACROSS windows is meaningless — `phi0` is a per-window reference
 — while the cross-element product is blind to that common phase and is exactly the per-element
-relative response (amplitude AND phase) the phased-array calibration wants. `ref_elem` is the
-strongest mean-incoh element of the file and is recorded. `blk/n_win_present` says how
-many windows each block actually had.
+relative response (amplitude AND phase) the phased-array calibration wants. `blk/n_win_present`
+says how many windows each block actually had; `utc_mean` is the mean time of the windows a row
+holds, which is the instant to steer an unsteered sum at (`(utc0 + utc1) / 2` is wrong by a few
+tenths of a second when windows are missing).
+
+The reference input. `ref_elem` must carry the signal in every window it multiplies, so it is
+chosen by coherence, not power (`rung_reference`): `K[r]` = the share of amplitude a block's 12
+windows keep when their unit phasors are added against input `r`, over a sample of blocks. An
+input with the signal keeps a large share (0.63-0.67 for GPS L5); one without it falls to the
+noise floor (`ref_k_floor`, about 0.26 for 12 windows). A dish can lose or gain the signal
+inside a day, so the sample is judged in up to 8 stretches of the file and `q` is an input's `K`
+above the floor against the best input's, in the stretch where it does worst. `ref_elem` is the
+first input with `q >= 0.75`: it holds the signal throughout the file, and stays the same input
+from file to file while that input is healthy. Attrs: `ref_rule`, `ref_k` (the chosen input's),
+`ref_k_all` and `ref_q_all` (every input's), `ref_k_floor`, `ref_low` (the inputs with
+`q < 0.75`: without the signal, or with little of it, in some stretch), `ref_weak` (1 when no
+input stands 0.05 above the floor or none holds the signal throughout: the file's `cohref` is
+weak), `ref_k_blocks`, `ref_k_n_win`.
 
 Phase stage (`format = gnss_cube_phase`, `gnss_cube_phase.py`, written by `compact` itself when
 `--phase-model` is given, off otherwise): per (F-engine epoch, block, prn) row and flush —

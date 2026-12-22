@@ -40,6 +40,8 @@ counts (`w`), so cells still add; a rung is a sum of sums. The one derived quant
 windows needs a common phase reference (phi0 is per window), while the cross-element product
 is blind to that common phase and is the per-element relative response the phased-array
 calibration wants. `ref_elem` is recorded in the attrs; `cohpow` = SUM_windows |coh|^2.
+The reference must carry the signal in every window it multiplies: rung_reference() chooses it
+by how well the windows of a block add against it, never by its power.
 
 @author Keith Vanderlinde
 """
@@ -926,6 +928,99 @@ def paced_read(ds, pace, chunk_bytes=64 << 20):
     return out
 
 
+# The rung's phase reference (rung_reference). K is judged above its noise floor: an input
+# counts as carrying the signal while (K - floor) is within REF_NEAR of the best input's;
+# with the best K less than REF_WEAK above the floor no input stands out from the noise and
+# the file's cohref is flagged weak.
+REF_NEAR = 0.75
+REF_WEAK = 0.05
+REF_BLOCKS = 300
+REF_BLOCK_N = 12
+REF_CHUNKS = 8
+
+
+def rung_reference(rows, max_blocks=REF_BLOCKS):
+    """(ref, K, info): the input cohref is formed against, and every input's K.
+
+    cohref multiplies each window by conj(coh[ref]) before the block sum, so ref must carry
+    the signal in every window. K[r] says how well a block's windows add against input r:
+
+        K[r] = SUM |SUM_k u[e] conj(u[r])| / SUM (windows in the sum),   u = coh / |coh|
+
+    summed over a sample of blocks (REF_BLOCK_N windows of one slot and prn), over the bins
+    and over the other inputs e. It needs no geometry and no model. An input with the signal
+    keeps a large share (0.63-0.67 for GPS L5 on 2026-12-17); one without it falls to the
+    noise floor, sqrt(pi / 4n) for n windows (0.27; measured 0.31-0.37), however much power
+    it has. Only phases enter, so a window in which one input is far stronger than the rest
+    (a burst) counts as any other.
+
+    An input can lose or gain the signal inside a day, so the sample is judged in up to
+    REF_CHUNKS stretches of the file: q[r] = (K - floor) / (best K - floor) in the stretch
+    where r does worst. ref = the FIRST input with q >= REF_NEAR, so the reference holds the
+    signal throughout the file and stays the same input from file to file while that input is
+    healthy; its change shows when it is not. (Until 2026-12-22 ref was the input with the
+    largest summed incoh. On 12-17 that chose dish 34, which had no signal that morning and
+    became the brightest input later in the day, and cohref lost almost half its sensitivity.)
+
+    info: blocks (sampled), n_win (mean windows per sampled block), floor, q (per input), low
+    (the inputs with q < REF_NEAR: without the signal, or with little of it, in some stretch),
+    weak (no stretch in which an input stands REF_WEAK above the floor, no input that holds
+    the signal throughout, or no block to judge by: ref is then the best there is)."""
+    R, ne = len(rows["idx"]), rows["coh"].shape[2]
+    ep = np.asarray(rows["ep"], np.int64) if "ep" in rows else np.zeros(R, np.int64)
+    key = np.stack(
+        [ep, rows["idx"].astype(np.int64) // REF_BLOCK_N, rows["slot"], rows["prn"]],
+        axis=1,
+    )
+    _, inv, cnt = np.unique(key, axis=0, return_inverse=True, return_counts=True)
+    inv = inv.ravel()
+    ok = np.flatnonzero(cnt >= max(2, min(8, cnt.max())))
+    if not len(ok):
+        ref = int(np.argmax(rows["incoh"].sum(axis=(0, 1))))
+        none, zero = np.zeros(0, np.int64), np.zeros(ne, np.float32)
+        info = dict(blocks=0, n_win=0.0, floor=0.0, q=zero, low=none, weak=True)
+        return ref, zero, info
+    pick = ok[
+        np.unique(np.linspace(0, len(ok) - 1, min(len(ok), max_blocks)).astype(int))
+    ]
+    sel = np.flatnonzero(np.isin(inv, pick))
+    sel = sel[np.argsort(inv[sel], kind="stable")]
+    cut = np.flatnonzero(np.r_[True, inv[sel][1:] != inv[sel][:-1], True])
+    nch = max(1, min(REF_CHUNKS, len(pick) // 25))
+    num, den, rnd = np.zeros((nch, ne)), np.zeros((nch, ne)), np.zeros((nch, 2))
+    for i, (a, b) in enumerate(zip(cut[:-1], cut[1:])):
+        j = i * nch // len(pick)
+        c = rows["coh"][np.sort(sel[a:b])].astype(np.complex64)
+        mag = np.abs(c)
+        live = (mag > 0).astype(np.float32).transpose(1, 2, 0)
+        u = (c / np.maximum(mag, 1e-30)).transpose(1, 2, 0)
+        # [bin, e, r]: the block's sum of u[e] conj(u[r]), and how many windows went into it
+        m = np.abs(u @ np.conj(u).transpose(0, 2, 1))
+        n = live @ live.transpose(0, 2, 1)
+        num[j] += m.sum(axis=(0, 1)) - np.einsum("bee->e", m)
+        den[j] += n.sum(axis=(0, 1)) - np.einsum("bee->e", n)
+        # what unit phasors with random phases keep: mean |sum of n| = sqrt(pi n) / 2
+        rnd[j] += np.sqrt(np.pi * (b - a)) / 2, b - a
+    K = (num.sum(0) / np.maximum(den.sum(0), 1e-30)).astype(np.float32)
+    floor = rnd[:, 0] / rnd[:, 1]
+    above = num / np.maximum(den, 1e-30) - floor[:, None]
+    told = above.max(axis=1) >= REF_WEAK  # stretches in which some input stands out
+    if told.any():
+        q = (above[told] / above[told].max(axis=1)[:, None]).min(axis=0)
+    else:
+        q = above.sum(0) / max(above.sum(0).max(), 1e-30)
+    near = np.flatnonzero(q >= REF_NEAR)
+    info = dict(
+        blocks=len(pick),
+        n_win=float(cnt[pick].mean()),
+        floor=float(rnd[:, 0].sum() / rnd[:, 1].sum()),
+        q=q.astype(np.float32),
+        low=np.flatnonzero(q < REF_NEAR),
+        weak=bool(not told.any() or not len(near)),
+    )
+    return int(near[0] if len(near) else np.argmax(q)), K, info
+
+
 def rung_rows(ns, rows, ref):
     """{n: (uk, out)}: the L0 rows summed per (epoch, block = idx // n, slot, prn) for each n,
     uk in sorted key order. A prn change inside a block makes a second row. The sums are a
@@ -935,7 +1030,9 @@ def rung_rows(ns, rows, ref):
     rows["ep"] (optional, default one epoch) numbers the F-engine start each row's window
     counts from: idx restarts there, so blocks of two epochs with the same idx // n are
     different blocks, hours apart. rows["utc"] (optional), each row's window UTC, gives
-    out["utc0"], out["utc1"]: the first and last window of the rung row."""
+    out["utc0"], out["utc1"]: the first and last window of the rung row, and out["utc_mean"]:
+    the mean over the windows it holds (not (utc0 + utc1) / 2 when windows are missing; it
+    is the instant an unsteered sum has to be steered at)."""
     import scipy.sparse
 
     R = len(rows["idx"])
@@ -966,6 +1063,10 @@ def rung_rows(ns, rows, ref):
             out["utc1"] = np.full(m, -np.inf)
             np.minimum.at(out["utc0"], inv, rows["utc"])
             np.maximum.at(out["utc1"], inv, rows["utc"])
+            # about the first window, so the mean keeps the microseconds
+            dt = np.zeros(m)
+            np.add.at(dt, inv, rows["utc"] - out["utc0"][inv])
+            out["utc_mean"] = out["utc0"] + dt / out["n_win"]
         group = scipy.sparse.csr_matrix((np.ones(R), (inv, np.arange(R))), shape=(m, R))
         res[n] = (uk, out, group)
 
@@ -1041,8 +1142,8 @@ def cmd_rung(args):
             near = known[np.abs(known[None] - fe_utc0[:, None]).argmin(axis=1)]
             fe_utc0 = np.where(np.abs(near - fe_utc0) < 2e-3, near, fe_utc0)
         rows["ep"], rows["utc"] = wep[wpos], wutc[wpos]
-        # -- reference element: the largest total incoh over the file ---------------------------
-        ref = int(np.argmax(rows["incoh"].sum(axis=(0, 1))))
+        # -- reference element: the first input the block sums stay coherent against -------------
+        ref, ref_k, ref_info = rung_reference(rows)
         for n, (uk, out) in rung_rows(args.n, rows, ref).items():
             dst = dsts[n]
             m = len(uk)
@@ -1065,6 +1166,21 @@ def cmd_rung(args):
                 g.attrs["format"] = f"gnss_cube_rung"
                 g.attrs["rung_n"] = n
                 g.attrs["ref_elem"] = ref
+                g.attrs["ref_rule"] = (
+                    "first input with K - floor >= %.2f of the best in every stretch of the "
+                    "file; K = share of amplitude kept by a %d-window sum of unit phasors "
+                    "against the input (rung_reference)" % (REF_NEAR, REF_BLOCK_N)
+                    if ref_info["blocks"]
+                    else "largest summed incoh (no block to judge K by)"
+                )
+                g.attrs["ref_k"] = float(ref_k[ref])
+                g.attrs["ref_k_all"] = ref_k
+                g.attrs["ref_k_floor"] = ref_info["floor"]
+                g.attrs["ref_q_all"] = ref_info["q"]
+                g.attrs["ref_k_blocks"] = ref_info["blocks"]
+                g.attrs["ref_k_n_win"] = ref_info["n_win"]
+                g.attrs["ref_low"] = ref_info["low"].astype(np.int16)
+                g.attrs["ref_weak"] = int(ref_info["weak"])
                 g.attrs["source_l0"] = p
                 # The covering channels, from the L0 window table (constant over a file unless
                 # the F-engine was reconfigured mid-day): a rung has no window table of its own.
@@ -1097,7 +1213,9 @@ def cmd_rung(args):
             split = int(np.sum(np.unique(uk[:, :3], axis=0, return_counts=True)[1] > 1))
             print(
                 f"{dst}: {m} rows from {len(rows['idx'])} L0 rows, {len(ub)} blocks, "
-                f"ref_elem {ref}, "
+                f"ref_elem {ref} (K {ref_k[ref]:.2f} of best {ref_k.max():.2f}, "
+                f"{len(ref_info['low'])} inputs low"
+                f"{', WEAK: no input holds the signal' if ref_info['weak'] else ''}), "
                 f"{split} (block,slot) pairs split by a prn swap, "
                 f"{os.path.getsize(dst) / 1e6:.1f} MB (L0 {os.path.getsize(p) / 1e6:.1f} MB)"
             )
