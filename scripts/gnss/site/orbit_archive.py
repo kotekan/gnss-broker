@@ -285,8 +285,8 @@ def extract_one(source, st, now):
         try:
             data = fn(p)
             s1 = os.stat(p)
-        except (OSError, ValueError) as e:
-            log("%s: %s: %s" % (source, os.path.basename(p), e))
+        except Exception as e:  # one bad file must not end the run
+            log("%s: %s: %s: %s" % (source, os.path.basename(p), type(e).__name__, e))
             continue
         if (s0.st_mtime, s0.st_size) != (s1.st_mtime, s1.st_size):
             continue

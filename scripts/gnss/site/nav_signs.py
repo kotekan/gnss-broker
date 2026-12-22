@@ -11,7 +11,8 @@ of a satellite's stream, repeats removed, under a first line that describes the 
 
 sym0 is the relay stream's symbol index (nav_symbol_relay.py), signs are bits (1 = -1, LSB first)
 and conf one byte per symbol, |proj|/sigma x 16. These are the symbols as received: the relay
-withholds some from the nodes (--min-conf, --prn-gate-conf), which conf says again.
+withholds some from the nodes (--min-conf, --prn-gate-conf), which conf says again. resolved 0
+means the sign common to the whole run is not known; a GuoWang stream can stay so to its end.
 orbit_archive.py keeps them (source nav-signs-gw).
 
     nav_signs.py CAPTURE [--sig 9] > OUT        extract

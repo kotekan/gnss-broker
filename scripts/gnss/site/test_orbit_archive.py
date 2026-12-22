@@ -4,6 +4,7 @@ half-written JSON waits for the next run, and at() returns the copy that was cur
 import json
 import os
 import shutil
+import struct
 import sys
 import tempfile
 import time
@@ -102,6 +103,28 @@ class OrbitArchive(unittest.TestCase):
         oa.collect(["t-ext", "t-fast"])
         self.assertEqual(oa.read(oa.at("t-ext", now)[0]), b"H3.BIN")
         self.assertEqual(len(oa.entries("t-fast", now - 100, now)), 1)
+
+    def test_extract_error_of_any_kind(self):
+        """The next file and the source after it are still saved, and the log names the file."""
+
+        def fn(p):
+            if p.endswith("h1.bin"):
+                struct.unpack_from("<I", b"")
+            return b"ok"
+
+        oa.SOURCES["a-ext"] = (self.src, ["*.bin"], 0, "test")
+        oa.EXTRACTS["a-ext"] = (fn, ".jsonl")
+        now = time.time()
+        for name, age in (("h1.bin", 7200), ("h2.bin", 3600)):
+            write(os.path.join(self.src, name), name, now - age)
+        write(os.path.join(self.src, "a.json"), {"v": 1}, now - 10)
+        oa.collect(["a-ext", "t-fast"])
+        self.assertEqual(
+            [e["name"] for e in oa.entries("a-ext", now - 9000, now)], ["h2.jsonl"]
+        )
+        self.assertEqual(len(oa.entries("t-fast", now - 100, now)), 1)
+        with open(oa.LOG) as fh:
+            self.assertIn("a-ext: h1.bin: error: ", fh.read())
 
     def test_gz_stored_as_is(self):
         oa.SOURCES["t-gz"] = (self.src, ["*.rnx.gz"], 0, "test")
