@@ -896,24 +896,30 @@ def paced_read(ds, pace, chunk_bytes=64 << 20):
 
 
 def rung_rows(ns, rows, ref):
-    """{n: (uk, out)}: the L0 rows summed per (block = idx // n, slot, prn) for each n, uk in
-    sorted key order. A prn change inside a block makes a second row. The sums are a sparse
-    group-indicator matrix times the rows in float64: each group sums in file order, the same
-    sums np.add.at makes, ~4x faster. Each per-row quantity is built once for every n."""
+    """{n: (uk, out)}: the L0 rows summed per (epoch, block = idx // n, slot, prn) for each n,
+    uk in sorted key order. A prn change inside a block makes a second row. The sums are a
+    sparse group-indicator matrix times the rows in float64: each group sums in file order, the
+    same sums np.add.at makes, ~4x faster. Each per-row quantity is built once for every n.
+
+    rows["ep"] (optional, default one epoch) numbers the F-engine start each row's window
+    counts from: idx restarts there, so blocks of two epochs with the same idx // n are
+    different blocks, hours apart. rows["utc"] (optional), each row's window UTC, gives
+    out["utc0"], out["utc1"]: the first and last window of the rung row."""
     import scipy.sparse
 
     R = len(rows["idx"])
     idx = rows["idx"].astype(np.int64)
+    ep = np.asarray(rows["ep"], np.int64) if "ep" in rows else np.zeros(R, np.int64)
     res = {}
     for n in ns:
-        key = np.stack([idx // n, rows["slot"], rows["prn"]], axis=1)
+        key = np.stack([ep, idx // n, rows["slot"], rows["prn"]], axis=1)
         uk, inv = np.unique(key, axis=0, return_inverse=True)
         inv = inv.ravel()
         m = len(uk)
         out = dict(
-            blk=uk[:, 0],
-            slot=uk[:, 1].astype(np.int16),
-            prn=uk[:, 2].astype(np.int16),
+            blk=uk[:, 1],
+            slot=uk[:, 2].astype(np.int16),
+            prn=uk[:, 3].astype(np.int16),
             idx0=np.full(m, np.iinfo(np.int64).max, np.int64),
             idx1=np.full(m, -1, np.int64),
             n_win=np.bincount(inv, minlength=m).astype(np.int32),
@@ -924,6 +930,11 @@ def rung_rows(ns, rows, ref):
         np.maximum.at(out["idx1"], inv, idx)
         np.add.at(out["n_rec"], inv, rows["n_rec"])
         np.add.at(out["n_reanchor"], inv, rows["n_reanchor"])
+        if "utc" in rows:
+            out["utc0"] = np.full(m, np.inf)
+            out["utc1"] = np.full(m, -np.inf)
+            np.minimum.at(out["utc0"], inv, rows["utc"])
+            np.maximum.at(out["utc1"], inv, rows["utc"])
         group = scipy.sparse.csr_matrix((np.ones(R), (inv, np.arange(R))), shape=(m, R))
         res[n] = (uk, out, group)
 
@@ -975,25 +986,42 @@ def cmd_rung(args):
             rows["prn"] = rows["prn"].astype(np.int64)
             widx = f["win/idx"][:]
             wutc = f["win/utc"][:]
+            wstart0 = f["win/wstart0"][:]
+            n_live = f["win/n_live"][:] if "n_live" in f["win"] else None
             fid_lo, fid_hi = f["win/freq_id_lo"][0], f["win/freq_id_hi"][0]
         if os.path.getmtime(p) != mtime:
             print(f"{p}: modified during the cut, not written")
             continue
+        # -- each row's window, by position, and the F-engine epoch its idx counts from ----------
+        # idx restarts at an F-engine start: a day with two starts holds windows hours apart
+        # with the same idx, so neither the block nor the time may come from idx alone.
+        try:
+            wpos = raw.l0_row_windows(widx, n_live, rows["idx"], p)
+        except ValueError as e:
+            print(f"{e}: not written")
+            continue
+        fe_utc0, wep = np.unique(
+            np.round(wutc - wstart0 / float(a["sample_rate"]), 3), return_inverse=True
+        )
+        wep = wep.ravel()
+        # the exact utc0 of each epoch, from the file's own list where it has the epoch
+        known = np.array(sorted(json.loads(a.get("utc0_set", "[]"))), float)
+        if len(known):
+            near = known[np.abs(known[None] - fe_utc0[:, None]).argmin(axis=1)]
+            fe_utc0 = np.where(np.abs(near - fe_utc0) < 2e-3, near, fe_utc0)
+        rows["ep"], rows["utc"] = wep[wpos], wutc[wpos]
         # -- reference element: the largest total incoh over the file ---------------------------
         ref = int(np.argmax(rows["incoh"].sum(axis=(0, 1))))
         for n, (uk, out) in rung_rows(args.n, rows, ref).items():
             dst = dsts[n]
             m = len(uk)
-            # row time: UTC of the row's first and last window (idx0, idx1), from the window table
-            worder = np.argsort(widx)
-            widx_s, wutc_s = widx[worder], wutc[worder]
-            pos0 = np.searchsorted(widx_s, out["idx0"])
-            pos1 = np.searchsorted(widx_s, out["idx1"])
-            utc0 = wutc_s[np.clip(pos0, 0, len(wutc_s) - 1)]
-            utc1 = wutc_s[np.clip(pos1, 0, len(wutc_s) - 1)]
-            # windows present per block, for completeness
-            wblk = widx // n
-            ub, cnt = np.unique(wblk, return_counts=True)
+            # row time: UTC of the row's first and last window; fe_utc0: the epoch blk counts from
+            utc0, utc1 = out.pop("utc0"), out.pop("utc1")
+            out["fe_utc0"] = fe_utc0[uk[:, 0]]
+            # windows present per (epoch, block), for completeness
+            ub, cnt = np.unique(
+                np.stack([wep, widx // n], axis=1), axis=0, return_counts=True
+            )
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             if os.path.exists(dst):
                 os.remove(dst)
@@ -1017,10 +1045,13 @@ def cmd_rung(args):
                     "stored float32; cohref complex64); cohpow = "
                     "SUM |coh|^2 per window; cohref = SUM coh[e]*conj(coh[ref_elem]) "
                     "-- the per-element relative response, blind to the per-window "
-                    "phase reference; n_win = windows with this (slot, prn) present"
+                    "phase reference; n_win = windows with this (slot, prn) present; "
+                    "blk = idx // rung_n counts from the F-engine start fe_utc0 (UTC of "
+                    "sample 0), so a block is (fe_utc0, blk), not blk alone"
                 )
                 b = g.create_group("blk")
-                b.create_dataset("blk", data=ub)
+                b.create_dataset("blk", data=ub[:, 1])
+                b.create_dataset("fe_utc0", data=fe_utc0[ub[:, 0]])
                 b.create_dataset("n_win_present", data=cnt.astype(np.int32))
                 r = g.create_group("rows")
                 r.create_dataset("utc0", data=utc0)
@@ -1032,7 +1063,7 @@ def cmd_rung(args):
                         v = v.astype(np.complex64)
                     r.create_dataset(k, data=v)
             os.replace(tmp, dst)
-            split = int(np.sum(np.unique(uk[:, :2], axis=0, return_counts=True)[1] > 1))
+            split = int(np.sum(np.unique(uk[:, :3], axis=0, return_counts=True)[1] > 1))
             print(
                 f"{dst}: {m} rows from {len(rows['idx'])} L0 rows, {len(ub)} blocks, "
                 f"ref_elem {ref}, "

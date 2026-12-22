@@ -687,8 +687,9 @@ def _h5_rows(path):
 
     `incoh/w` is the mean |A_e|^2 per (record, channel) term in both formats: a rung row is
     the window sums added, and a ratio of sums is still a mean. Time is the window's UTC
-    (L0: through the window table, exact, since every row idx is a window idx) or the
-    mid-point of the row's first and last window (rung).
+    (L0: the window the row was written under, by position in the window table and never by
+    idx value, which names two windows on a day with two F-engine starts) or the mid-point of
+    the row's first and last window (rung).
     """
     import h5py
 
@@ -699,10 +700,16 @@ def _h5_rows(path):
         w = f["rows/w"][:].astype(np.float64)
         incoh = f["rows/incoh"][:].astype(np.float64)
         if fmt == "gnss_cube_l0":
-            idx = f["rows/idx"][:]
-            widx, wutc = f["win/idx"][:], f["win/utc"][:]
-            o = np.argsort(widx)
-            t = np.interp(idx, widx[o], wutc[o])
+            import gnss_cube_read
+
+            n_live = f["win/n_live"][:] if "n_live" in f["win"] else None
+            try:
+                wpos = gnss_cube_read.l0_row_windows(
+                    f["win/idx"][:], n_live, f["rows/idx"][:], path
+                )
+            except ValueError as e:
+                raise SystemExit(str(e))
+            t = f["win/utc"][:][wpos]
         elif fmt == "gnss_cube_rung":
             t = 0.5 * (f["rows/utc0"][:] + f["rows/utc1"][:])
         else:
