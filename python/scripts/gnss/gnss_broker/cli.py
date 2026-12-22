@@ -720,6 +720,16 @@ def check_coherent_cpp(args):
         raise SystemExit("--coherent-cpp needs %s" % ", ".join(missing))
 
 
+def check_seed_lead(args):
+    """SystemExit when --seed-at-lead-s is as long as the pass interval: every seed would act
+    only after the next one is posted, so the loops would steer on commands not yet applied."""
+    if args.seed_at_lead_s > 0.0 and args.seed_at_lead_s >= args.interval:
+        raise SystemExit(
+            "--seed-at-lead-s %g must be shorter than --interval %g"
+            % (args.seed_at_lead_s, args.interval)
+        )
+
+
 def parse_coherent_mode(text, chain):
     """A --coherent-cpp-mode-file's text -> `chain`'s mode (a COHERENT_MODES value).
 
@@ -1963,11 +1973,13 @@ def build_parser(description):
         "first frame at or after that hop, the same frame on every instance. "
         "Unscheduled, a seed goes live on whichever frame each instance is building, a "
         "frame or two apart, and until the last has it their replicas run on different "
-        "Dopplers. The lead must cover the hop axis's lag behind the trackers' frames "
-        "(the AXIS INST line, 0.3-0.7 s) and the POSTs themselves. A seed that arrives "
-        "after its hop is applied at once and counted by the tracker (get_prns "
-        "seeds_late, the SEED-AT line). A tracker without the field applies every seed "
-        "at once. Needs the hop axis. 0 (default) = unscheduled.",
+        "Dopplers. The lead must cover the POSTs to every tracker (the SEED-AT line "
+        "gives their time). The trackers' frames run behind the broker's hop axis, by "
+        "0.2-0.5 s on CHORD: that adds to the time a seed has to arrive, and to the "
+        "delay before it acts. A seed that arrives after its hop is applied at once and "
+        "counted by the tracker (get_prns seeds_late, the SEED-AT line). A tracker "
+        "without the field applies every seed at once. Needs the hop axis, and must be "
+        "shorter than --interval. 0 (default) = unscheduled.",
     )
     ap.add_argument(
         "--seed-phase-transport",

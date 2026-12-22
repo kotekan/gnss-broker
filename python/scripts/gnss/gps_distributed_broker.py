@@ -100,6 +100,7 @@ from gnss_broker.cli import (
     _FROZEN,
     SIGNAL_IMPLIED,
     check_coherent_cpp,
+    check_seed_lead,
     parse_joint_consume,
     telem_gather_endpoint,
 )  # noqa: E402
@@ -249,6 +250,7 @@ def main(argv=None, rx=None, publisher=None):
                 % (args.signal, len(args.fdma_df))
             )
     check_coherent_cpp(args)
+    check_seed_lead(args)
     if args.transcript_write and args.transcript_read:
         ap.error("--transcript-write and --transcript-read are mutually exclusive")
     if args.transcript_write:
@@ -2705,9 +2707,10 @@ def main(argv=None, rx=None, publisher=None):
 
         # --seed-at-lead-s: one hop for the whole payload, so every change in it (Doppler,
         # rate, phase, carrier trim) goes live on the same frame of every instance. Counted
-        # from here, not from the pass's clock: the pass itself takes 1-5 s. A replay has no
-        # elapsed time, so its hop is the pass's own.
-        _into = 0.0 if _TR.mode == "read" else time.time() - t_wall
+        # from here, not from the pass's clock: the pass itself takes 1-5 s. The axis is read
+        # at t0, not at t_wall: the instance lists refreshed between them can take seconds. A
+        # replay has no elapsed time, so its hop is the pass's own.
+        _into = 0.0 if _TR.mode == "read" else time.time() - t0
         _at_hop = seeding.seed_at_hop(
             axis_now(_ctx), _into, args.seed_at_lead_s, args.hops_per_sec
         )
@@ -2726,8 +2729,9 @@ def main(argv=None, rx=None, publisher=None):
                 _log("set_seeds %s failed: %s" % (t_ep, e))
         if _at_hop is not None and _TR.mode != "read":
             # What was left of the lead when the last POST returned, on the broker's axis.
-            # The trackers' frames run ahead of that axis; their seeds_late is the verdict.
-            _took = time.time() - t_wall - _into
+            # The trackers' frames run behind that axis, which leaves a seed more time than
+            # this; their seeds_late is the verdict.
+            _took = time.time() - t0 - _into
             _log_rl(
                 "seedat",
                 "SEED-AT: %d seed(s) for hop %d; the POSTs took %.2f s and left %.2f s of "
