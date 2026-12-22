@@ -134,6 +134,12 @@ DECLARED = [
         "the GNSS stages' own bad-input block (--gnss-bad-inputs-relay): bffs's list less the "
         "power-outlier-only flags, posted by gnss_bad_inputs_relay.py; no stock stage reads it",
     ),
+    (
+        "updatable_config.gnss_rec_stream",
+        "+",
+        "the switch of the GNSS record stream (--rec-stream-host, default off); no stock stage "
+        "reads it",
+    ),
 ]
 # Values stock gets by REST at runtime; the generator injects the current ones. Different from
 # the bare render by design, and equal to a live stock node's, so --live does not allow them.

@@ -660,6 +660,12 @@ common:
     # fleet-wide, ~71 MB/s into cx40's 100G; the generator paces every push leg at 2x its mean
     # rate so the frame-synced senders do not burst. Offline test: scripts/gnss/cube_e2e.py.
     cube-host: 10.225.1.40
+    # The 10.49 ms record stream (GnssRecStream): every slot's prompt correlation per record, channel
+    # and input, one connection per GPU to port 11080. null: neither stage is in the configs. With the
+    # address set the stages are there but idle until /updatable_config/gnss_rec_stream is posted with
+    # enabled true. It needs a binary with GnssRecStream and GnssRecStreamSend, a regenerated config
+    # and a node_up cycle.
+    rec-stream-host: null
     # Every node (KV 12-18: one config for every ordinary node): the W dumps for gps_l2pw from the
     # mirror relay's serving side (cx40's 100G address; gnss-mirror-relay, GNSS_MIRROR_SERVE), the
     # fleet lane plan, and the model-source measurement for the relay's gate (it only measures:

@@ -25,7 +25,8 @@ The facets:
   identity   the names other stages and processes key on: each assembler's ProjBoard group,
              lane owner and cube sender, GnssN2Project board_group, cudaGnssBeamDump
              beam_lane_owner, each telemetry pack's header fields and wire frame size, per row
-             of a telemetry host, and the bufferSend and GnssTelemSend addresses
+             of a telemetry host, and the addresses of bufferSend, GnssTelemSend and
+             GnssRecStreamSend
   placement  numa_node of every buffer and cpu_affinity of every stage, a host's rows at their
              workers' cores beside the host; a gnss<g>_ buffer off NUMA node g is listed as
              misplaced
@@ -359,7 +360,8 @@ def identity(cfg, host):
         "send": {
             u: "%s:%s" % (_get(s, "server_ip"), _get(s, "server_port"))
             for u, s in _stages(cfg)
-            if s[0]["kotekan_stage"] in ("bufferSend", "GnssTelemSend")
+            if s[0]["kotekan_stage"]
+            in ("bufferSend", "GnssTelemSend", "GnssRecStreamSend")
         },
     }
 

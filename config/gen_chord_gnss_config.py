@@ -235,6 +235,22 @@ FLEET_TRIM_MIN_INSTANCES = 2
 # bufferRecv closes any connection whose frame_size disagrees, so chains with fewer PRN slots or
 # covering channels pad with zero rows (the offline converter strips them).
 CUBE_PORT = 11070
+# The record stream (--rec-stream-host): every node GPU sends its prompt correlations, record by
+# record, to one port of that host. No clash with LANE_PLAN_PORT, on which the nodes listen.
+REC_STREAM_PORT = 11080
+# A frame, sent at its own length, holds one GPU frame's rows and has room for every slot of every
+# chain at once (kotekan gnssRecStream.hpp). With less the stage warns when it starts and leaves out
+# the rows that do not fit. The receiving bufferRecv needs a buffer as large.
+REC_STREAM_FRAME_BYTES = 13 << 19  # 6.5 MiB
+REC_STREAM_FRAMES = 16
+# Per connection. Every node emits on the same frame clock, so an unpaced frame would leave at the
+# link's full speed, in step with the science N2 legs on the same port. A full frame takes most of
+# its period at this rate, and today's take a third.
+REC_STREAM_PACING_MBPS = 1400
+# Slots of the pools (runtime.cpu_affinity_gpu<g>) for the stream's stages: cpus 40 and 62.
+REC_STREAM_POOL_SLOT = (6, 8)
+# The block that switches the stream on a running node, for both GPUs. It starts off.
+REC_STREAM_SWITCH = "/updatable_config/gnss_rec_stream"
 # The aggregator's band searches (--search-band on the nodes, --aggregator-band-search on the
 # aggregator): a node GPU's tap for SIGNAL sends to its search port plus SIGNAL's offset here, so
 # the two sides agree on the port by name, clear of the L5 feeds (11040 + 2 x slot), TELEM_PORT
@@ -3492,6 +3508,49 @@ def half_rec_buf_form(blocks, pres, gpu):
     }
 
 
+def rec_stream_form(blocks, args, gpu, core):
+    """--rec-stream-host: GnssRecStream beside the half's record assemblers on its shared tiles and
+    control-block arrays, one buffer of its frames and the GnssRecStreamSend that ships them. It
+    takes its chains from gnss<g>_records, releases its input whatever becomes of a frame, and
+    does nothing else until REC_STREAM_SWITCH is posted with enabled true."""
+    pre_g = f"gnss{gpu}_"
+    blocks[f"{pre_g}rec_stream_buf"] = {
+        "kotekan_buffer": "standard",
+        # bufferSend sends no frame without metadata.
+        "metadata_pool": "gnss_pool",
+        "num_frames": REC_STREAM_FRAMES,
+        "frame_size": REC_STREAM_FRAME_BYTES,
+    }
+    blocks[f"{pre_g}rec_stream"] = {
+        "kotekan_stage": "GnssRecStream",
+        "tiles_buf": f"{pre_g}rows_tiles_buf",
+        "ctl_buf": f"{pre_g}rows_ctl_buf",
+        "out_buf": f"{pre_g}rec_stream_buf",
+        "records": f"/{pre_g}records",
+        "gpu": gpu,
+        "updatable_config": {"gnss_rec_stream": REC_STREAM_SWITCH},
+        "cpu_affinity": [core],
+    }
+    blocks[f"{pre_g}rec_stream_send"] = {
+        "kotekan_stage": "GnssRecStreamSend",
+        "buf": f"{pre_g}rec_stream_buf",
+        "server_ip": args.rec_stream_host,
+        "server_port": REC_STREAM_PORT,
+        "drop_frames": True,
+        "max_pacing_rate_mbps": REC_STREAM_PACING_MBPS,
+        "reconnect_time": 5,
+        "send_timeout": 2,
+        # Pinned on both ends: see srch_send in build_search_leg.
+        "use_config_tracker": False,
+        "cpu_affinity": [core],
+    }
+
+
+def rec_stream_initial():
+    """The switch as a node starts: off, and no chain left out once it is on."""
+    return {"enabled": False, "kotekan_update_endpoint": "json", "leave_out": []}
+
+
 def merge_n2dual_gpu(blocks, cfg, args, node, gpu, chains, spds):
     """One cudaProcess per GPU for every path-B chain on it.
 
@@ -3914,6 +3973,9 @@ def merge_n2dual_gpu(blocks, cfg, args, node, gpu, chains, spds):
         telem_host_form(blocks, pres, gpu)
     if args.half_rec_buf:
         half_rec_buf_form(blocks, pres, gpu)
+    if args.rec_stream_host:
+        core = gnss_cores(rt, gpu)[REC_STREAM_POOL_SLOT[gpu]]
+        rec_stream_form(blocks, args, gpu, core)
     merged["in_buffers"] = primary["in_buffers"]
     merged["out_buffers"] = out_buffers
     merged["commands"] = (
@@ -6470,6 +6532,15 @@ def main():
         "telemetry to (bufferSend -> bufferRecv). Required for a node config. The "
         "gather serves the broker on 127.0.0.1, so it runs on the broker's host.",
     )
+    ap.add_argument(
+        "--rec-stream-host",
+        default=None,
+        help="with --record-host and --comb-worst-case: host every node sends its prompt "
+        "correlations of every 10.49 ms record, slot, channel and input to, one connection per GPU "
+        "(GnssRecStream, GnssRecStreamSend). The stream starts off and is switched on a running "
+        "node by a POST to " + REC_STREAM_SWITCH + ". Needs a kotekan with both stages. "
+        "Default: neither stage in the config.",
+    )
     # -- The beam cube: the continuous per-(subband x element) recording ----------------------
     ap.add_argument(
         "--cube-host",
@@ -6702,6 +6773,13 @@ def main():
         raise SystemExit(
             "--record-host requires --gpu-rows: its rows read the half's tiles and control "
             "blocks"
+        )
+    if args.rec_stream_host and not (
+        args.record_host and (args.comb_worst_case or _COMB_OVERRIDE is not None)
+    ):
+        raise SystemExit(
+            "--rec-stream-host requires --record-host and --comb-worst-case: the stage takes its "
+            "chains and their bands from the half's record host"
         )
     if args.half_rec_buf and not (
         args.record_host and args.combine_host and args.telem_pack_host
@@ -7138,6 +7216,10 @@ def main():
         out.setdefault("updatable_config", {})[
             GNSS_BAD_INPUTS.rsplit("/", 1)[1]
         ] = gnss_bad_inputs_initial()
+    if args.rec_stream_host:
+        out.setdefault("updatable_config", {})[
+            REC_STREAM_SWITCH.rsplit("/", 1)[1]
+        ] = rec_stream_initial()
 
     # --- Production's bufferSend legs: dropped unless --n2-send keeps them --------------------
     dropped = []

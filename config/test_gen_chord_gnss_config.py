@@ -5047,6 +5047,107 @@ def test_aggregator_single_config():
     check(rc2 != 0 and "bare NODEs" in err2, "a NODE:BASE is refused")
 
 
+def test_rec_stream():
+    """--rec-stream-host adds, per GPU half, GnssRecStream on the half's shared arrays, its buffer
+    and its sender, and the switch, off; no other block changes. The manifest leaves it out, and it
+    is refused without the record host or the chains' bands."""
+    sys.path.insert(0, os.path.join(ROOT, "scripts", "gnss"))
+    import stock_parity
+
+    with open(os.path.join(HERE, "gnss_fleet_chord.yaml")) as f:
+        manifest = yaml.safe_load(f)
+    check(
+        "rec-stream-host" in manifest["common"]
+        and manifest["common"]["rec-stream-host"] is None,
+        "the manifest names the key and leaves it out",
+    )
+    for flags in (
+        ["--rec-stream-host", "h"],
+        ["--rec-stream-host", "h", "--fold-epl", "--gpu-rows", "--record-host"],
+        ["--rec-stream-host", "h", "--comb-worst-case"],
+    ):
+        with fleet(FakeFleet(None)) as fake:
+            exc, _, _ = run_main(["--base", BASE, "--node", "cx19"] + flags)
+        check(
+            exc is not None and "--rec-stream-host requires" in exc and not fake.urls,
+            "refused with only %s (%r)" % (flags[2:], exc),
+        )
+    if kotekan_src.SRC is None:
+        print("  [SKIP] node config: no kotekan tree to render the base from")
+        return
+    plain = _fleet_node_config("cx19", ["--comb-worst-case"])[0]
+    cfg = _fleet_node_config(
+        "cx19", ["--comb-worst-case", "--rec-stream-host", "10.0.0.9"]
+    )[0]
+    names = ["gnss%d_rec_stream%s" % (n, k) for n in (0, 1) for k in ("", "_buf", "_send")]
+    check(
+        sorted(set(cfg) - set(plain)) == sorted(names) and not set(plain) - set(cfg),
+        "three blocks per half are added (%s)" % sorted(set(cfg) ^ set(plain)),
+    )
+    switch = cfg["updatable_config"].pop("gnss_rec_stream", None)
+    try:
+        check(
+            switch
+            == {"enabled": False, "kotekan_update_endpoint": "json", "leave_out": []},
+            "the switch starts off (%s)" % switch,
+        )
+        check(
+            all(cfg[k] == plain[k] for k in plain),
+            "no other block changes: %s" % [k for k in plain if cfg[k] != plain[k]],
+        )
+    finally:
+        cfg["updatable_config"]["gnss_rec_stream"] = switch
+    check(
+        stock_parity.classify(stock_parity.differences(plain, cfg))[1] == [],
+        "the switch is a declared deviation from the stock render",
+    )
+    for n in (0, 1):
+        stage, buf, send = (cfg["gnss%d_rec_stream%s" % (n, k)] for k in ("", "_buf", "_send"))
+        rows = cfg[stage["records"].strip("/")]
+        check(
+            stage["kotekan_stage"] == "GnssRecStream"
+            and stage["gpu"] == n
+            and all(
+                r["tiles_buf"] == stage["tiles_buf"]
+                and r["ctl_buf"] == stage["ctl_buf"]
+                and r["band_freq_ids"]
+                and r["gnss_row"]["max_chan"]
+                for r in (dict(rows, **c) for c in rows["chains"].values())
+            )
+            and stage["updatable_config"]
+            == {"gnss_rec_stream": "/updatable_config/gnss_rec_stream"},
+            "half %d: the stage reads the arrays its record host reads, and the switch" % n,
+        )
+        core = {0: 40, 1: 62}[n]
+        check(
+            send["kotekan_stage"] == "GnssRecStreamSend"
+            and send["buf"] == stage["out_buf"] == "gnss%d_rec_stream_buf" % n
+            and (send["server_ip"], send["server_port"]) == ("10.0.0.9", 11080)
+            and send["use_config_tracker"] is False
+            and send["drop_frames"] is True
+            and (send["send_timeout"], send["reconnect_time"]) == (2, 5)
+            and send["max_pacing_rate_mbps"] == 1400
+            and stage["cpu_affinity"] == send["cpu_affinity"] == [core],
+            "half %d: the sender drops, is paced and does without the config tracker (%s)"
+            % (n, send),
+        )
+        # Every slot of every chain at once (kotekan gnssRecStream.hpp): per row 136 B, per cell
+        # 24 B and an int16 pair for each input.
+        n_rec = plain["samples_per_data_set"] // rows["hops_per_record"]
+        n_row = n_cell = 0
+        for c in rows["chains"].values():
+            n_row += n_rec * len(c["prns"])
+            n_cell += n_rec * len(c["prns"]) * c["gnss_row"]["max_chan"]
+        need = 4096 + 136 * n_row + n_cell * (24 + 4 * rows["n_elements"])
+        check(
+            need <= buf["frame_size"] < 1.25 * need
+            and buf["num_frames"] == 16
+            and buf["metadata_pool"] == "gnss_pool"
+            and buf["numa_node"] == n,
+            "half %d: %d B frames hold every slot, %d B" % (n, buf["frame_size"], need),
+        )
+
+
 def main():
     # The generator reads relative paths from the cwd and _rel() resolves every argv token
     # against it, so the in-process calls run from the repo root, as gen_fleet and run_gen do.
