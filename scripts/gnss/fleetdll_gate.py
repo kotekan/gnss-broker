@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
-"""Gate: does the C++ fleet discriminator agree with the Python one?
+"""Gate: do the C++ fleet folds agree with the Python ones?
 
-Builds a fixture of telemetry frames, hands the same bytes to both arms, and compares the
-discriminator they produce for every PRN:
+Builds fixtures of telemetry frames, hands the same bytes to both arms, and compares what they
+make of them. First the discriminator, for every PRN:
 
     Python:  gnss_broker.telem.TelemFrame -> TelemClient._store_frame -> combdll.fleet_dll_comb
     C++:     scripts/gnss/fleetdll  ->  gnss::FleetDll  (lib/stages/gnss/gnssFleetDll.hpp)
+
+and then the coherent estimate (the COH legs, on a fixture of their own):
+
+    Python:  TelemClient.coherent_source -> fleet.fleet_coherent
+    C++:     scripts/gnss/fleetdll --coherent  ->  gnss::FleetCoherentRing, gnss::fleet_coherent
 
 Neither arm is a model of the other: both are the shipped code. The Python side goes through
 the real client ring (so `windows(lag=1)` and the eviction policy are exercised, not
@@ -22,8 +27,14 @@ contract.
     ./fleetdll_gate.py                 # build, run both arms, compare
     ./fleetdll_gate.py --self-test     # also prove the comparison can fail (see below)
     ./fleetdll_gate.py --keep DIR      # leave the fixture and both answers behind
+    ./fleetdll_gate.py --legs coherent # only the coherent estimate's legs (or: fold)
 
-The gate must be able to fail. --self-test perturbs one channel's early tap in one record
+The reference is gnss-broker's Python. Run the gate from a gnss-broker checkout with KOTEKAN_SRC
+naming the kotekan tree under test; it prints the telem.py it imported and refuses another
+tree's.
+
+The gate must be able to fail. For the coherent legs --self-test changes the C++ arm's input
+alone, one thing at a time, and requires the leg that covers it to fail. For the others it perturbs one channel's early tap in one record
 (x1.01 + 1.0) and requires both arms to still agree with each other while differing from the
 clean answer, then moves one sender's REC_PHI0 and requires the lobe power to move.
 
@@ -1074,29 +1085,32 @@ def coh_epoch_stream(n_before):
 
 
 class _GapStream(CohStream):
-    """A chain that stops for 300 windows and comes back."""
+    """A chain that stops for `gap` windows and comes back."""
 
     GONE = 27  # not tracked after the gap
     #: Back after the gap on one sender, and for fewer than min_rec hops. The senders that held
     #: it before the gap are then more than their own span behind.
     STALE_ANCHOR = (4, "cx19.0", 5)
-    RESUMES = COH_FIRST_WIN + 320
+
+    def __init__(self, gap):
+        super().__init__("gps_l5", COH_SENDERS[:5], 6, COH_RING_SATS)
+        self.resumes = COH_FIRST_WIN + 20 + gap
 
     def carries(self, inst, prn, win):
-        if win < self.RESUMES:
+        if win < self.resumes:
             return (prn, inst) != self.STALE_ANCHOR[:2]
         if prn == self.STALE_ANCHOR[0]:
             return (
                 inst == self.STALE_ANCHOR[1]
-                and win < self.RESUMES + self.STALE_ANCHOR[2]
+                and win < self.resumes + self.STALE_ANCHOR[2]
             )
         return prn != self.GONE
 
 
-def coh_gap_stream():
-    st = _GapStream("gps_l5", COH_SENDERS[:5], 6, COH_RING_SATS)
+def coh_gap_stream(gap):
+    st = _GapStream(gap)
     wins = list(range(COH_FIRST_WIN, COH_FIRST_WIN + 20))
-    wins += range(st.RESUMES, st.RESUMES + 20)
+    wins += range(st.resumes, st.resumes + 20)
     return [st.frame(s[0], t) for t in wins for s in st.senders]
 
 
@@ -1391,7 +1405,10 @@ def coh_streams():
         "ext": main + extension,
         "epoch": coh_epoch_stream(30),
         "epoch-full": coh_epoch_stream(70),
-        "gap": coh_gap_stream(),
+        # A record lattice of over 1024 records, so a longer transform than the usual one; and
+        # one of 20000, a chain back from three and a half minutes of nothing to track.
+        "gap": coh_gap_stream(300),
+        "gap-long": coh_gap_stream(5000),
     }
 
 
@@ -1433,11 +1450,12 @@ def coh_cases():
     add("win-hi, later ring", "ext", base._replace(win_hi=last), "main", base)
     add("win-hi past the end", "main", base._replace(win_hi=last + 9))
     add("win-hi before all", "main", base._replace(win_hi=COH_FIRST_WIN - 1))
-    # The ring: the whole of it after eviction, a gap, and both ways through a re-base.
-    add("evicting ring", "main", base._replace(n_win=200, depth=65))
+    # The ring: the whole of it after eviction, gaps, and both ways through a re-base.
+    add("evicting ring", "main", base._replace(n_win=64, depth=65))
     add("gap of 300 windows", "gap", base)
-    add("re-base", "epoch", base._replace(n_win=200, lag=0))
-    add("re-base, full ring", "epoch-full", base._replace(n_win=200, lag=0, depth=65))
+    add("gap of 5000 windows", "gap-long", base)
+    add("re-base", "epoch", base._replace(n_win=base.depth, lag=0))
+    add("re-base, full ring", "epoch-full", base._replace(n_win=65, lag=0, depth=65))
     return out
 
 
@@ -1733,29 +1751,32 @@ def coh_fixture_problems(arm):
     need(
         first == {"epoch": 6, "epoch-full": 3}, "the re-based rings start at %s" % first
     )
-    wins, got, now = arm.source("gap", "gps_l5", base)
-    ans = coh_estimate(got, now, base)
     G = _GapStream
-    n_rec = [len(d[G.GONE]) for d in got.values() if G.GONE in d]
-    need(
-        G.GONE not in ans
-        and len(n_rec) >= base.min_inst
-        and min(n_rec) >= base.min_rec,
-        "gap: PRN %d is not left out for its age alone" % G.GONE,
-    )
-    prn, u, n = G.STALE_ANCHOR
-    kept = [len(d[prn]) for i, d in got.items() if prn in d and i != u]
-    need(
-        prn not in ans
-        and len(got[u][prn]) < base.min_rec
-        and len(kept) >= base.min_inst
-        and min(kept) >= base.min_rec,
-        "gap: PRN %d is not declined for its stale anchor" % prn,
-    )
-    need(
-        9 in ans and ans[9]["rate_hz"] is not None and wins[-1] - wins[0] > 256,
-        "gap: PRN 9 has no rate across the gap",
-    )
+    for name in ("gap", "gap-long"):
+        wins, got, now = arm.source(name, "gps_l5", base)
+        ans = coh_estimate(got, now, base)
+        n_rec = [len(d[G.GONE]) for d in got.values() if G.GONE in d]
+        need(
+            G.GONE not in ans
+            and len(n_rec) >= base.min_inst
+            and min(n_rec) >= base.min_rec,
+            "%s: PRN %d is not left out for its age alone" % (name, G.GONE),
+        )
+        prn, u, _n = G.STALE_ANCHOR
+        kept = [len(d[prn]) for i, d in got.items() if prn in d and i != u]
+        need(
+            prn not in ans
+            and len(got[u][prn]) < base.min_rec
+            and len(kept) >= base.min_inst
+            and min(kept) >= base.min_rec,
+            "%s: PRN %d is not declined for its stale anchor" % (name, prn),
+        )
+        need(
+            9 in ans
+            and ans[9]["rate_hz"] is not None
+            and (wins[-1] - wins[0]) * N_REC > 1024,
+            "%s: PRN 9 has no rate across the gap" % name,
+        )
 
     # Every case: the threshold is not close, the answer does not hang on the last bits, and
     # the parameters it sets change it.
@@ -1822,6 +1843,20 @@ def _coh_verdicts(ref, cpp):
     }
 
 
+def _headroom(py, cpp):
+    """The largest relative difference in any float both arms give."""
+    worst = 0.0
+    for chain, rep in py["coherent"].items():
+        for prn, x in rep["prns"].items():
+            y = cpp["coherent"][chain]["prns"][prn]
+            pairs = [(x[k], y[k]) for k in COH_FLOATS + COH_RATES]
+            pairs += [(v, y["per_inst"][u]) for u, v in x["per_inst"].items()]
+            for a, b in pairs:
+                if a and b:
+                    worst = max(worst, abs(a - b) / max(abs(a), abs(b)))
+    return worst
+
+
 def _drop_lag(ref):
     """win_hi overrides the lag, so what a reply says of the lag is open."""
     for rep in ref["coherent"].values():
@@ -1851,6 +1886,7 @@ def run_coherent(args, tmp):
 
     legs = {"COH-RING": [], "COHERENT": [], "COH-NULL": []}  # leg -> failing cases
     n_rows = n_hops = 0
+    worst = 0.0
     floors = {}
     cases = coh_cases()
     for name, stream, case, py_stream, py_case in cases:
@@ -1870,6 +1906,8 @@ def run_coherent(args, tmp):
                     )
                     for c, rep in (cpp.get("coherent") or {}).items()
                 }
+        if not any(verdict.values()):
+            worst = max(worst, _headroom(ref, cpp))
         for leg, bad in verdict.items():
             if bad:
                 legs[leg].append(
@@ -1908,8 +1946,8 @@ def run_coherent(args, tmp):
     what = {
         "COH-RING": "windows, sender and PRN order, %d hops in order and fleet_now exact"
         % n_hops,
-        "COHERENT": "%d PRN rows: floats to 1e-9, PRNs, n_src, n_rec, present, dropped and "
-        "per_inst keys exact" % n_rows,
+        "COHERENT": "%d PRN rows: floats to 1e-9 (largest difference %.1g), PRNs, n_src, "
+        "n_rec, present, dropped and per_inst keys exact" % (n_rows, worst),
         "COH-NULL": "the null's floor to 1e-9 at every seed, and another at each",
     }
     for leg, failing in legs.items():
@@ -1957,12 +1995,8 @@ def run_coherent(args, tmp):
             "on both chains: the late sender is not in the estimate." % counts
         )
         rc = 1
-    if args.self_test and not rc:
-        rc = coh_self_test(args, tmp, arm)
-    elif args.self_test:
-        print(
-            "COHERENT SELF-TEST not run: a leg above fails, so a mismatch proves nothing."
-        )
+    if args.self_test:
+        rc = max(rc, coh_self_test(args, tmp, arm, paths))
     return rc
 
 
@@ -2032,7 +2066,7 @@ def coh_pokes(arm):
     swapped = list(main)
     swapped[first[1]], swapped[first[2]] = main[first[2]], main[first[1]]
     earlier = base._replace(win_hi=last - 11)
-    whole = base._replace(n_win=200, lag=0)
+    whole = base._replace(n_win=base.depth, lag=0)
     return [
         CohPoke(
             "x1.01 on one record's P_re",
@@ -2143,9 +2177,10 @@ def _energised(frame, prn, inst):
     return frame._replace(buf=bytes(buf))
 
 
-def coh_self_test(args, tmp, arm):
+def coh_self_test(args, tmp, arm, paths):
     """Each leg can fail: the C++ arm alone is given another input, and every leg that is there
-    to notice must, on the fields it should."""
+    to notice must, on the fields it should. The arms must agree before the change, or a mismatch
+    after it proves nothing."""
     path = os.path.join(tmp, "coh_poked.bin")
     moved_ever = set()
     noticed = collections.Counter()
@@ -2159,6 +2194,10 @@ def coh_self_test(args, tmp, arm):
         if p.ref.win_hi is not None:
             _drop_lag(ref)
         try:
+            clean = _coh_verdicts(ref, cpp_coherent(args.exe, paths[p.stream], p.ref))
+            if any(clean.values()):
+                bad.append("%s: the arms part without it" % p.what)
+                continue
             verdict = _coh_verdicts(ref, cpp_coherent(args.exe, path, p.case))
         except CppFailed as e:
             bad.append("%s: %s" % (p.what, e))
