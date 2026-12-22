@@ -1224,6 +1224,91 @@ def cmd_rung(args):
 # ---------------------------------------------------------------------------------------------
 # verify
 # ---------------------------------------------------------------------------------------------
+def day_references(h5py, out, n, day):
+    """One day's rung files as (path, ref_elem, new_rule, weak, low inputs), and the inputs
+    that are low in more than half of the files cut by rung_reference that are not weak:
+    dishes without the signal for the whole fleet, not one chain's trouble."""
+    files, votes, judged = [], {}, 0
+    for p in sorted(glob.glob(os.path.join(out, f"rung{n}", "*", "*", day + ".h5"))):
+        try:
+            with h5py.File(p, "r", locking=False) as f:
+                a = f.attrs
+                new = "ref_rule" in a
+                weak = bool(a["ref_weak"]) if new else False
+                low = [int(e) for e in a["ref_low"]] if new else []
+                files.append((p, int(a["ref_elem"]), new, weak, low))
+        except (OSError, KeyError) as e:
+            print(f"{p}: not read ({e})")
+            continue
+        if new and not weak:
+            judged += 1
+            for e in low:
+                votes[e] = votes.get(e, 0) + 1
+    return files, sorted(e for e, v in votes.items() if 2 * v > judged), judged
+
+
+def cmd_refcheck(args):
+    """Is every cohref of the day against an input that carries the signal?
+
+    Prints 'refcheck DAY: OK ...' or 'refcheck DAY: ATTENTION ...' and exits 1 on ATTENTION,
+    so a cron or the rung loop can raise it. ATTENTION is: a rung file whose ref_elem is one
+    of the day's low inputs (a file cut by the old rule, which chose by power: its cohref
+    needs a re-cut), or a set of low inputs that differs from --prev's (a dish lost or
+    regained the signal). A day with no file cut by rung_reference is judged by --low."""
+    h5py = h5py_mod()
+    files, low, judged = day_references(h5py, args.out, args.n, args.day)
+    if not judged:
+        low = sorted(args.low)
+    refs = {}
+    for _, ref, _, _, _ in files:
+        refs[ref] = refs.get(ref, 0) + 1
+    bad = [p for p, ref, _, _, _ in files if ref in low]
+    old = sum(1 for f in files if not f[2])
+    weak = sum(1 for f in files if f[3])
+    notes = []
+    if bad:
+        notes.append(f"{len(bad)} files have cohref against a low input (re-cut them)")
+    if args.prev:
+        _, low_prev, judged_prev = day_references(h5py, args.out, args.n, args.prev)
+        if judged and judged_prev and low_prev != low:
+            gone = sorted(set(low) - set(low_prev))
+            back = sorted(set(low_prev) - set(low))
+            notes.append(
+                f"low inputs changed since {args.prev}: lost {gone}, back {back}"
+            )
+    top = sorted(refs.items(), key=lambda x: -x[1])[:5]
+    print(
+        f"refcheck {args.day}: {'ATTENTION' if notes else 'OK'} rung{args.n}: "
+        f"{len(files)} files ({old} cut by the old rule, {weak} weak), "
+        f"reference inputs {', '.join(f'{e} ({c})' for e, c in top)}; "
+        f"low inputs {'from --low ' if not judged else ''}{low}"
+        f"{'; ' + '; '.join(notes) if notes else ''}"
+    )
+    for p in bad[: args.show]:
+        print(f"   {p}")
+    if args.json:
+        tmp = args.json + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(
+                dict(
+                    day=args.day,
+                    rung=args.n,
+                    checked=iso(time.time()),
+                    ok=not notes,
+                    files=len(files),
+                    old_rule=old,
+                    weak=weak,
+                    low=low,
+                    bad=bad,
+                    notes=notes,
+                ),
+                f,
+            )
+        os.replace(tmp, args.json)
+    if notes:
+        raise SystemExit(1)
+
+
 def cmd_verify(args):
     h5py = h5py_mod()
     epochs = load_pointings(args.pointings)
@@ -1426,6 +1511,20 @@ def main():
         "<out>/rung<n>/ ('' = the file name only)",
     )
     p.set_defaults(fn=cmd_rung)
+    p = sub.add_parser("refcheck", help="a day's rungs: is cohref against a live input")
+    p.add_argument("day", help="YYYYMMDD")
+    p.add_argument("--n", type=int, default=12, choices=(12, 60))
+    p.add_argument("--out", default="/mnt/cs00/data/kvand/gnss_cube")
+    p.add_argument("--prev", help="YYYYMMDD: report a change of the low inputs since")
+    p.add_argument(
+        "--low",
+        type=lambda v: [int(x) for x in v.split(",") if x],
+        default=[],
+        help="inputs to hold low when the day has no file cut by rung_reference",
+    )
+    p.add_argument("--show", type=int, default=8, help="list this many bad files")
+    p.add_argument("--json", help="also write the result here (for a health check)")
+    p.set_defaults(fn=cmd_refcheck)
     p = sub.add_parser("verify", help="raw <-> L0 bit-for-bit round trip")
     p.add_argument("--raw", required=True)
     p.add_argument("--l0", default="/mnt/cs00/data/kvand/gnss_cube")

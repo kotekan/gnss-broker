@@ -146,6 +146,12 @@ from file to file while that input is healthy. Attrs: `ref_rule`, `ref_k` (the c
 input stands 0.05 above the floor or none holds the signal throughout: the file's `cohref` is
 weak), `ref_k_blocks`, `ref_k_n_win`.
 
+A rung file WITHOUT `ref_rule` was cut by the old rule (largest summed incoh), which from
+2026-12-17 chose inputs without the signal. `gnss_cube_compact.py refcheck DAY [--prev DAY]
+[--low 1,4,...] [--json FILE]` reads one day's rung attrs and exits 1 with an ATTENTION line
+when a file's `ref_elem` is one of the day's low inputs (re-cut it) or when the low inputs
+changed since `--prev` (a dish lost or regained the signal).
+
 Phase stage (`format = gnss_cube_phase`, `gnss_cube_phase.py`, written by `compact` itself when
 `--phase-model` is given, off otherwise): per (F-engine epoch, block, prn) row and flush —
 `blk` (= window idx // 12, the rung-12 block), `prn`, `fe_utc0`, `utc0_ms`, `nwin`, `nodir`,

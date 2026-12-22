@@ -9,6 +9,7 @@ runs in venv, not venv-ft.
 """
 import contextlib
 import io
+import json
 import os
 import shutil
 import sys
@@ -229,6 +230,85 @@ class TestReference(unittest.TestCase):
         self.assertAlmostEqual(out["utc_mean"][0], T0 + 2.0, places=5)
         mid = (out["utc0"][0] + out["utc1"][0]) / 2
         self.assertAlmostEqual(mid, T0 + 2.5, places=5)
+
+
+class TestRefcheck(unittest.TestCase):
+    """refcheck reads attrs only, so the rung files here hold nothing else."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="test_cube_refcheck-")
+
+    def tearDown(self):
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def rung(self, sender, day, ref, low=None, weak=0):
+        p = os.path.join(self.d, "rung12", "p0", sender, day + ".h5")
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with h5py.File(p, "w") as g:
+            g.attrs["ref_elem"] = ref
+            if low is not None:  # cut by rung_reference
+                g.attrs["ref_rule"] = "rung_reference"
+                g.attrs["ref_low"] = np.array(low, np.int16)
+                g.attrs["ref_weak"] = weak
+
+    def check(self, day, **kw):
+        a = dict(day=day, n=12, out=self.d, prev=None, low=[], show=8, json=None)
+        a.update(kw)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            try:
+                cc.cmd_refcheck(Namespace(**a))
+                code = 0
+            except SystemExit as e:
+                code = e.code
+        return code, buf.getvalue()
+
+    def test_a_day_cut_by_the_new_rule_is_ok(self):
+        for s in ("a", "b", "c"):
+            self.rung(s, "20261222", 0, low=[5, 9])
+        code, text = self.check("20261222")
+        self.assertEqual(code, 0)
+        self.assertIn("OK", text)
+        self.assertIn("low inputs [5, 9]", text)
+
+    def test_an_old_file_against_a_low_input_is_raised(self):
+        for s in ("a", "b", "c"):
+            self.rung(s, "20261222", 0, low=[5, 9])
+        # two files cut by the old rule: one against a dish without signal, one a live input
+        self.rung("d", "20261222", 5)
+        self.rung("e", "20261222", 3)
+        js = os.path.join(self.d, "refcheck.json")
+        code, text = self.check("20261222", json=js)
+        self.assertEqual(code, 1)
+        self.assertIn("ATTENTION", text)
+        self.assertIn("1 files have cohref against a low input", text)
+        with open(js) as f:
+            st = json.load(f)
+        self.assertEqual((st["ok"], len(st["bad"]), st["old_rule"]), (False, 1, 2))
+
+    def test_a_day_of_old_files_is_judged_by_the_list_given(self):
+        self.rung("a", "20261217", 34)
+        self.rung("b", "20261217", 54)
+        self.assertEqual(self.check("20261217")[0], 0)  # nothing to judge by
+        code, text = self.check("20261217", low=[1, 23, 34])
+        self.assertEqual(code, 1)
+        self.assertIn("from --low", text)
+
+    def test_one_weak_chain_does_not_name_the_fleet_s_dead_dishes(self):
+        for s in ("a", "b", "c"):
+            self.rung(s, "20261222", 0, low=[5])
+        self.rung("w", "20261222", 0, low=list(range(1, 16)), weak=1)
+        code, text = self.check("20261222")
+        self.assertEqual(code, 0)
+        self.assertIn("low inputs [5]", text)
+
+    def test_a_dish_that_lost_the_signal_since_yesterday_is_raised(self):
+        for s in ("a", "b", "c"):
+            self.rung(s, "20261222", 0, low=[5])
+            self.rung(s, "20261223", 0, low=[5, 9])
+        code, text = self.check("20261223", prev="20261222")
+        self.assertEqual(code, 1)
+        self.assertIn("lost [9], back []", text)
 
 
 EPOCH_B = T0 + 5000.0  # a second F-engine start, 5000 s after the first
