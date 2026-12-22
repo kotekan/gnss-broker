@@ -64,6 +64,7 @@ import shlex
 import re
 import subprocess
 import sys
+import tempfile
 import urllib.parse
 
 K = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -122,6 +123,19 @@ RETIRED_FLAGS = {
     "--state-dongle": 1,
     "--state-file": 1,
     "--state-read-dir": 1,
+}
+
+
+# The flags that name a file or a directory the broker WRITES. A recording carries the production
+# paths, so a replay is given its own temporary ones: on 2026-12-22 replays had appended 13,650
+# rows of an August recording to the live fixtures/obs/elem_gps_l5 file. Redirected, not dropped:
+# the writer reads the clock, and a replay must make the reads the recording made.
+OUTPUT_FLAGS = {
+    "--decode-health-file": "decode_health.json",
+    "--element-archive-dir": "elem",
+    "--frame0-ledger": "frame0.json",
+    "--gw-seed-out": "gw_seed.json",
+    "--transcript-write": "transcript.jsonl",
 }
 
 
@@ -330,6 +344,23 @@ def replay(path, env=None, extra=()):
     # A run recorded with a gather replays against DARK_GATHER, never the recorded endpoint.
     gather = _last_value(argv, "--telem-gather")
     argv = _strip(argv, "--telem-gather")
+    with tempfile.TemporaryDirectory(prefix="broker_equiv_") as out_dir:
+        return _run(_redirect(argv, out_dir), path, pin, gather, env)
+
+
+def _redirect(argv, out_dir):
+    """`argv` with every non-empty OUTPUT_FLAGS value moved under `out_dir`."""
+    for flag, name in OUTPUT_FLAGS.items():
+        if _last_value(argv, flag):
+            to = os.path.join(out_dir, name)
+            if flag.endswith("-dir"):
+                os.mkdir(to)
+            argv = _strip(argv, flag) + [flag, to]
+    return argv
+
+
+def _run(argv, path, pin, gather, env):
+    """replay()'s broker process under the finished `argv`; (digest, stderr)."""
     cmd = [PY, "-u", BROKER] + argv
     cmd += ["--transcript-read", path, "--publish-port", "0"]
     if gather:

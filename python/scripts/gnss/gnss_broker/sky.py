@@ -96,6 +96,37 @@ def _with_decoded(readers, pa, pb, lat, lon, alt_m, t_utc, sysc, dt):
                     rows[k] = v
 
 
+def arc_rates(az0, el0, az1, el1, dt):
+    """(az rate, el rate) in deg/s at the first of two directions (degrees) @p dt seconds apart.
+
+    The rate is the great-circle one: the angle between the directions over dt, along the arc at
+    its start. The assemblers turn it back into the line of sight's velocity and extrapolate
+    (gnssElemSteer.hpp). Differences of az and el themselves describe the middle of the interval,
+    and az turns fast near the zenith: over 4 s a GuoWang pass that culminates at 85 deg was
+    off by up to 0.3 cycle per second on a 74 m baseline (0.015 this way, at any elevation).
+    """
+    a0, h0, a1, h1 = (math.radians(x) for x in (az0, el0, az1, el1))
+    e0 = (math.cos(h0) * math.sin(a0), math.cos(h0) * math.cos(a0), math.sin(h0))
+    e1 = (math.cos(h1) * math.sin(a1), math.cos(h1) * math.cos(a1), math.sin(h1))
+    c = sum(x * y for x, y in zip(e0, e1))
+    u = [y - c * x for x, y in zip(e0, e1)]  # the part of e1 across e0
+    n = math.sqrt(sum(x * x for x in u))
+    if n < 1e-12:
+        return 0.0, 0.0
+    k = math.atan2(n, c) / n / dt
+    ch = max(math.cos(h0), 1e-9)  # azimuth has no meaning at the zenith itself
+    return (
+        math.degrees(k * (u[0] * math.cos(a0) - u[1] * math.sin(a0)) / ch),
+        math.degrees(
+            k
+            * (
+                u[2] * math.cos(h0)
+                - (u[0] * math.sin(a0) + u[1] * math.cos(a0)) * math.sin(h0)
+            )
+        ),
+    )
+
+
 def brdc_predict(
     state, lat, lon, alt_m, sysc, min_prn, t_utc, f_carrier_hz, fdma_df=None
 ):
@@ -221,8 +252,7 @@ def brdc_predict(
         # a bridged (frozen) sky extrapolates from when it was true rather than being stamped
         # as current.
         if v2:
-            _daz = (v2["az"] - v["az"] + 540.0) % 360.0 - 180.0
-            _az_rate, _el_rate = _daz / dt, (v2["el"] - v["el"]) / dt
+            _az_rate, _el_rate = arc_rates(v["az"], v["el"], v2["az"], v2["el"], dt)
         else:
             _az_rate = _el_rate = 0.0
         out[prn] = (

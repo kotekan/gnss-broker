@@ -74,8 +74,9 @@ h5py) **on cf06** with absolute paths — the nodes are production trackers.
     `--skip-done` skips an L0 file whose rungs are newer; `--max-read-mbps` holds the reads to
     an average. ~25 s for both rungs of a 5.2 GB L0 file on corrcal (~200 MB/s).
   - `verify --raw F.raw` — N random live cells re-read from L0 and compared BIT-FOR-BIT.
-- `scripts/gnss/site/cube_staging_loop.sh` on corrcal (the only L0 writer since 11-03): fold,
-  ship, and with RUNG_MBPS > 0, once a day from 00:20 UTC, `cube_rungs.sh` in the background:
+- `scripts/gnss/site/cube_staging_loop.sh` on cx40 (the only L0 writer): fold, rename the
+  folded raw files into `raw_done/` (deleted by cron 3 days later) and refused ones into
+  `raw_refused/` (kept), and with RUNG_MBPS > 0, once a day from 00:20 UTC, `cube_rungs.sh` in the background:
   rungs for every closed day of the last 14 that lacks them, newest first.
 - `scripts/gnss/site/cubecompact_up.sh` (cf06 stack style, restarts the loop) →
   `cubecompact_loop.sh`: `compact` every 300 s; after 00:20 UTC, rungs for YESTERDAY once.
