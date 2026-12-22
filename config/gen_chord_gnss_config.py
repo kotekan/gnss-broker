@@ -12,8 +12,9 @@ config/chord/pathfinder.j2 are picked up and the ingest stages are preserved by 
 
 The fleet's full flag set lives in config/gnss_fleet_chord.yaml; scripts/gnss/gen_fleet.py
 regenerates every node config from it, and its --check verifies them without writing.
---aggregator-instance, --gather-instance and --cube-archive-instance emit the off-node search,
-telemetry-gather and beam-cube-archiver instances instead of a node config.
+--aggregator-instance, --gather-instance, --cube-archive-instance and --rec-sum-instance emit the
+off-node search, telemetry-gather, beam-cube-archiver and record-stream-sum instances instead of a
+node config.
 
 The production science pipeline (correlator, RFI, eigen) runs unchanged beside the GNSS
 branch. Its bufferSend legs are dropped unless --n2-send, which keeps the N2 legs and the
@@ -251,6 +252,33 @@ REC_STREAM_PACING_MBPS = 1400
 REC_STREAM_POOL_SLOT = (6, 8)
 # The block that switches the stream on a running node, for both GPUs. It starts off.
 REC_STREAM_SWITCH = "/updatable_config/gnss_rec_stream"
+# The stream's receiver on cx40 (--rec-sum-instance, kept as config/gnss_rec_sum.yaml): 2.7 s of all
+# 16 connections in its buffer, REST on 127.0.0.1 only (gnss-rec-sum.service).
+REC_SUM_FRAMES = 1024
+REC_SUM_REST_PORT = 12149
+# cx40's NUMA node 1 without its isolated cpus (20-23, 52-55) and those lent to the site standalone
+# (28-31, 60-63), as the other units have it. No thread is pinned to one of them: all are busy.
+REC_SUM_CORES = [*range(16, 20), *range(24, 28), *range(48, 52), *range(56, 60)]
+REC_SUM_DIR = "/var/tmp/gnss-rec"
+# The checkout the services run from, and the element model of the cube fold's phase stage.
+PRODUCTION = "/home/kvand/gnss/gnss-broker"
+REC_SUM_MODEL = "/home/kvand/gnss/fixtures/cube_phase_ref/current.json"
+# Its chains: name -> (on, the chain's key in REC_SUM_MODEL, its other settings). Symbols shorter
+# than a record (needs_signs) keep a record without the node's signs out of the complex sums. High
+# satellites get one row in 12 windows.
+_REC_SUM_HIGH = {"n_win": 12, "phase": False}
+REC_SUM_CHAINS = {
+    "gw_1202": (True, "1202", {"needs_signs": True}),
+    "cs_1176": (True, "cs1176", {}),
+    "gps_l5": (False, "l5", _REC_SUM_HIGH),
+    "gal_e5a": (False, "e5a", _REC_SUM_HIGH),
+    "bds_b2a": (False, "b2a", _REC_SUM_HIGH),
+    "gal_e5b": (False, "e5b", _REC_SUM_HIGH),
+    "gps_l2c": (False, "l2c", _REC_SUM_HIGH),
+    "bds_b3i": (False, "b3i", _REC_SUM_HIGH),
+    "gal_e6": (False, "e6", _REC_SUM_HIGH),
+    "gal_e1c": (False, "e1c", _REC_SUM_HIGH),
+}
 # The aggregator's band searches (--search-band on the nodes, --aggregator-band-search on the
 # aggregator): a node GPU's tap for SIGNAL sends to its search port plus SIGNAL's offset here, so
 # the two sides agree on the port by name, clear of the L5 feeds (11040 + 2 x slot), TELEM_PORT
@@ -4661,6 +4689,74 @@ def build_cube_archive_instance(cfg, args, port):
     return out
 
 
+def build_rec_sum_instance(args, port):
+    """The record stream's receiver: one bufferRecv for every node GPU's GnssRecStreamSend, and
+    GnssRecSum, which steers and sums the records and writes the sums to this host's disk.
+
+    An instance of its own, so that a restart costs only its own products some seconds: the
+    senders drop, and it never holds up a node. The dish positions are the nodes'
+    (elem-positions-file in the manifest), and the inputs left out of the array sum are the
+    ones out for hardware reasons.
+    """
+    with open(gnss_chain_table.MANIFEST) as fh:
+        positions = yaml.safe_load(fh)["common"]["elem-positions-file"]
+    return {
+        "type": "config",
+        "log_level": "info",
+        "cpu_affinity": REC_SUM_CORES,
+        "rest_server": {"port": port, "cpu_affinity": REC_SUM_CORES},
+        # As in the archiver's instance: every kotekan constructs a Telescope.
+        "telescope": {
+            "name": "ICETelescope",
+            "num_polarizations": 1,
+            "num_dishes": 1,
+            "query_gps": False,
+            "require_gps": False,
+        },
+        "gnss_pool": {
+            "kotekan_metadata_pool": "GnssChanMetadata",
+            "num_metadata_objects": 2 * REC_SUM_FRAMES,
+        },
+        "rec_buf": {
+            "kotekan_buffer": "standard",
+            "metadata_pool": "gnss_pool",
+            "num_frames": REC_SUM_FRAMES,
+            "frame_size": REC_STREAM_FRAME_BYTES,
+            "numa_node": 1,
+        },
+        "rec_recv": {
+            "kotekan_stage": "bufferRecv",
+            "buf": "rec_buf",
+            "listen_port": REC_STREAM_PORT,
+            "num_threads": 4,
+            "drop_frames": True,
+            # A frame comes at its own length, up to frame_size.
+            "allow_short_frames": True,
+            # Must match the senders: see srch_send in build_search_leg.
+            "use_config_tracker": False,
+        },
+        "gnss_rec_sum": {
+            "kotekan_stage": "GnssRecSum",
+            "in_buf": "rec_buf",
+            "base_dir": REC_SUM_DIR + "/sums",
+            "dirs_file": REC_SUM_DIR + "/dirs.bin",
+            "model_file": REC_SUM_MODEL,
+            "positions_file": os.path.join(PRODUCTION, positions),
+            "chains": {
+                name: {"on": on, "model_key": key, **more}
+                for name, (on, key, more) in REC_SUM_CHAINS.items()
+            },
+            "left_out_inputs": sorted(manual_bad_input_set(args)),
+            "close_after_s": 120,
+            "file_s": 3600,
+            # Above the 800 GB that the cube archiver on the same disk needs to start, so that
+            # this stage gives way first.
+            "min_free_gb": 1000,
+            "check_clock": True,
+        },
+    }
+
+
 def build_gather_instance(cfg, args, port):
     """The gather instance: the whole fleet's record telemetry into one local stream.
 
@@ -4867,7 +4963,10 @@ def node_rest_port(cfg, args):
     """The port to ask our running nodes on: --rest-port for a node config, which gives the node
     that port; runtime.rest_port for an off-node instance, whose --rest-port is its own."""
     instance = (
-        args.aggregator_instance or args.gather_instance or args.cube_archive_instance
+        args.aggregator_instance
+        or args.gather_instance
+        or args.cube_archive_instance
+        or args.rec_sum_instance
     )
     if args.rest_port is not None and not instance:
         return args.rest_port
@@ -5387,7 +5486,8 @@ def main():
         help="REST port of the generated instance. Default: runtime.rest_port from "
         "config/chord_gnss_node.yaml for a node config, runtime.aggregator_rest_port for "
         "--aggregator-instance, runtime.aggregator_rest_port + 1 for --gather-instance and "
-        "+ 2 for --cube-archive-instance (those two refuse runtime.rest_port and "
+        "+ 2 for --cube-archive-instance, " + str(REC_SUM_REST_PORT) + " for --rec-sum-instance "
+        "(those three refuse runtime.rest_port and "
         "runtime.aggregator_rest_port). The generator queries our running nodes (EOP table, "
         "frame 0) on this port for a node config and on runtime.rest_port for an off-node "
         "instance; the stock reference nodes always on runtime.rest_port.",
@@ -6540,6 +6640,14 @@ def main():
         "node by a POST to " + REC_STREAM_SWITCH + ". Needs a kotekan with both stages. "
         "Default: neither stage in the config.",
     )
+    ap.add_argument(
+        "--rec-sum-instance",
+        action="store_true",
+        help="emit the record stream's receiver, the instance on --rec-stream-host: one bufferRecv "
+        "for every node GPU, and GnssRecSum, which steers and sums the records and writes the sums "
+        "to its own disk. No DPDK, no GPU, no hugepages. Everything in it is fixed here and in the "
+        "manifest; the file in use is config/gnss_rec_sum.yaml.",
+    )
     # -- The beam cube: the continuous per-(subband x element) recording ----------------------
     ap.add_argument(
         "--cube-host",
@@ -6878,7 +6986,10 @@ def main():
     # Only a node config indexes the F-engine's combs; the aggregator, gather and archiver run on
     # their own (captured) base, whose telescope block is not the nodes'.
     if not (
-        args.aggregator_instance or args.gather_instance or args.cube_archive_instance
+        args.aggregator_instance
+        or args.gather_instance
+        or args.cube_archive_instance
+        or args.rec_sum_instance
     ):
         check_science_band(cfg, base)
 
@@ -7037,6 +7148,41 @@ def main():
         print(f"  listens  {CUBE_PORT} (all senders)", file=sys.stderr)
         print(f"  writes   {args.cube_archive_dir}", file=sys.stderr)
         print(f"  frame    {nbytes} B", file=sys.stderr)
+        print(f"  rest     {port}", file=sys.stderr)
+        return
+
+    if args.rec_sum_instance:
+        port = args.rest_port if args.rest_port is not None else REC_SUM_REST_PORT
+        if port in refused:
+            raise SystemExit(
+                f"refusing port {port} ({refused[port]}; an off-node instance takes its own)"
+            )
+        out = build_rec_sum_instance(args, port)
+        # No interface stamp: every frame of the stream carries its version, and the stage refuses
+        # another one.
+        text = (
+            "# GENERATED by config/gen_chord_gnss_config.py --rec-sum-instance -- DO NOT HAND-EDIT.\n"
+            "# The receiver of the 10-ms record stream on cx40 (gnss-rec-sum.service,\n"
+            "# docs/CHORD_REC_STREAM.md): every node GPU's records in, 1-s sums out.\n"
+            f"# listen {REC_STREAM_PORT}; frames of up to {REC_STREAM_FRAME_BYTES} B, as the nodes'"
+            f" GnssRecStream makes them; rest {port}\n"
+            "# This file is in the tree, and test_gen_chord_gnss_config.py holds it to the generator.\n"
+            "# After a change of the dish positions (elem-positions-file in\n"
+            "# config/gnss_fleet_chord.yaml), of config/gnss_bad_inputs.json or of REC_SUM_* in the\n"
+            "# generator, make it again and restart the service:\n"
+            "#   config/gen_chord_gnss_config.py --base config/base/live_config_20260831.json \\\n"
+            "#       --node cx19 --rec-sum-instance --out config/gnss_rec_sum.yaml\n"
+            + yaml.safe_dump(out, default_flow_style=False, sort_keys=True)
+        )
+        if args.out:
+            os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+            open(args.out, "w").write(text)
+            print(f"wrote {args.out}")
+        else:
+            sys.stdout.write(text)
+        print("  RECORD SUM instance", file=sys.stderr)
+        print(f"  listens  {REC_STREAM_PORT} (every node GPU)", file=sys.stderr)
+        print(f"  writes   {out['gnss_rec_sum']['base_dir']}", file=sys.stderr)
         print(f"  rest     {port}", file=sys.stderr)
         return
 

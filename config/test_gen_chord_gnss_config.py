@@ -182,6 +182,7 @@ def instance_args(**kw):
         aggregator_instance=None,
         gather_instance=False,
         cube_archive_instance=False,
+        rec_sum_instance=False,
         frame0_nano=None,
     )
     a.update(kw)
@@ -354,7 +355,7 @@ def test_pool_cores():
 
 
 def test_instance_refuses_aggregator_port():
-    for flag in ("--gather-instance", "--cube-archive-instance"):
+    for flag in ("--gather-instance", "--cube-archive-instance", "--rec-sum-instance"):
         rc, _, err = run_gen(
             "--base", BASE, "--node", "cx19", flag, "--rest-port", "12050"
         )
@@ -5143,6 +5144,52 @@ def test_rec_stream():
             and buf["numa_node"] == n,
             "half %d: %d B frames hold every slot, %d B" % (n, buf["frame_size"], need),
         )
+
+
+def test_rec_sum_instance():
+    """--rec-sum-instance is config/gnss_rec_sum.yaml, the receiver in use, and it takes what the
+    nodes' GnssRecStreamSend sends: same port, a buffer as large, the tracker off on both ends (it
+    makes the header longer, and is on by default where it runs)."""
+    rc, out, _ = run_gen("--base", BASE, "--node", "cx19", "--rec-sum-instance")
+    with open(os.path.join(HERE, "gnss_rec_sum.yaml")) as fh:
+        check(rc == 0 and fh.read() == out, "config/gnss_rec_sum.yaml is as generated (rc %d)" % rc)
+    cfg = yaml.safe_load(out)
+    recv, buf, stage = cfg["rec_recv"], cfg["rec_buf"], cfg["gnss_rec_sum"]
+    blocks = {}
+    args = argparse.Namespace(rec_stream_host="h")
+    for gpu in (0, 1):
+        g.rec_stream_form(blocks, args, gpu, 40)
+        send = blocks["gnss%d_rec_stream_send" % gpu]
+        check(
+            recv["listen_port"] == send["server_port"]
+            and buf["frame_size"] == blocks["gnss%d_rec_stream_buf" % gpu]["frame_size"]
+            and recv["use_config_tracker"] is False
+            and send["use_config_tracker"] is False,
+            "GPU %d: sender and receiver agree on port, frame size and the config tracker" % gpu,
+        )
+    check(
+        recv["kotekan_stage"] == "bufferRecv"
+        and recv["allow_short_frames"] is True
+        and recv["drop_frames"] is True
+        and recv["buf"] == stage["in_buf"] == "rec_buf"
+        and buf["metadata_pool"] == "gnss_pool"
+        and cfg["gnss_pool"]["kotekan_metadata_pool"] == "GnssChanMetadata",
+        "it takes frames shorter than the buffer's and never holds a sender up",
+    )
+    with open(os.path.join(HERE, "gnss_fleet_chord.yaml")) as fh:
+        common = yaml.safe_load(fh)["common"]
+    check(
+        stage["positions_file"].endswith("/" + common["elem-positions-file"])
+        and stage["left_out_inputs"] == sorted(g.gnss_arraymap.manual_bad_inputs()),
+        "the dish positions are the nodes', and the inputs out for hardware reasons are left out",
+    )
+    # The isolated cpus belong to the gather, the aggregator and the site's receiver.
+    busy = {5, 34, 35, 37, *range(8, 16), *range(20, 24), *range(52, 56)}
+    check(
+        set(_pins(cfg)) == {"/", "rest_server"} and not busy & set(cfg["cpu_affinity"]),
+        "no stage is pinned apart from the instance's cpus, and none of those is taken (%s)"
+        % cfg["cpu_affinity"],
+    )
 
 
 def main():

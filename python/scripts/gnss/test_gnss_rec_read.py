@@ -855,6 +855,41 @@ class Adding(Base):
             self.assertIn(text, out.getvalue())
 
 
+class Config(unittest.TestCase):
+    def test_the_receivers_config(self):
+        """config/gnss_rec_sum.yaml (what it shares with the nodes: test_gen_chord_gnss_config.py)."""
+        import yaml
+
+        conf = os.path.join(rs.rd.HERE, "..", "..", "..", "config")
+        with open(os.path.join(conf, "gnss_rec_sum.yaml")) as f:
+            cfg = yaml.safe_load(f)
+        c = cfg["gnss_rec_sum"]
+        on = {k for k, v in c["chains"].items() if v["on"]}
+        self.assertEqual(on, {"gw_1202", "cs_1176"})
+        self.assertEqual(len(c["chains"]), 10)
+        for name, v in c["chains"].items():
+            self.assertIn(name.split("_")[0], rs.rd.SYSTEMS)
+            self.assertEqual(v.get("needs_signs", False), name == "gw_1202")
+            self.assertEqual(v.get("n_win", 1), 1 if name in on else 12)
+            self.assertEqual(v.get("phase", True), name in on)
+            self.assertIsInstance(v["model_key"], str)
+        self.assertEqual(c["dirs_file"], rs.rd.DEFAULT_OUT)
+        self.assertEqual(c["base_dir"], rr.BASE)
+        self.assertEqual(c["file_s"], rr.FILE_S)
+        # The numpy version reads the same block, and finds all its files.
+        c = dict(
+            c, positions_file=os.path.join(conf, os.path.basename(c["positions_file"]))
+        )
+        s = rs.Sums(c)
+        self.assertEqual(s.pos.shape, (64, 3))
+        if not os.path.exists(c["model_file"]):
+            self.skipTest("no element model here")
+        for name in c["chains"]:
+            g, ref_id = s._model(name)
+            self.assertEqual((g[16], g[80]), (0, 0), name)
+            self.assertGreater(np.count_nonzero(g[:64]), 40, name)
+
+
 class Program(Base):
     """The numpy version against kotekan's, on the same frames."""
 

@@ -280,7 +280,11 @@ class Sky:
             g = np.maximum(a, 0.2) * np.exp(2j * np.pi * rng.random(N_INPUT))
             self.gain[name] = g
             self.model[name] = g / np.abs(g)
-        self.f0 = [1.0e6 * rng.random() - 5e5 for _ in sats]
+        # The carrier on the sky, as the node's fcar has it, and a Doppler shift.
+        self.f0 = [
+            np.mean(chains[s.chain][0]) * FS / FFT_LEN + rng.uniform(-3e4, 3e4)
+            for s in sats
+        ]
         self.phi0 = rng.random(len(sats))
         # Channels of a satellite have different phases.
         self.chan_phase = {id(s): rng.random(len(chains[s.chain][0])) for s in sats}
@@ -288,8 +292,8 @@ class Sky:
 
     # -- the right answers ------------------------------------------------------------------
     def signal_phase(self, s, k, chan):
-        """[cycles] The signal's phase at the middle of record k of the sky: 30 kHz of Doppler
-        and -60 Hz/s on some carrier."""
+        """[cycles] The signal's phase at the middle of record k of the sky. Its frequency is
+        f0 at the sky's start and falls by 60 Hz/s."""
         i = self.sats.index(s)
         t = np.longdouble((np.asarray(k) * 2 + 1) * (REC // 2)) / np.longdouble(FS)
         turn = (
@@ -453,7 +457,7 @@ class Sky:
             run=RUN | (RUN_SIGNS if wiped else 0),
             reanchored=1 if fresh else 3 if s.steps else 0,
             prn=s.prn,
-            fcar_report=fcar,
+            fcar_report=fcar - round(fcar, -5),
             cp_seed=rng.uniform(0, 1e4),
             chan_mask=(1 << len(ids)) - 1,
             ctrim_hz=ctrim,
