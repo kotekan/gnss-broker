@@ -252,18 +252,18 @@ class Group:
                 return False
             with open(self.spec["library"]) as fh:
                 sats = json.load(fh)["satellites"]
-        except (OSError, ValueError, KeyError):
+            lib = {
+                int(v["catnum"]): (name, int(v["g2_phase"]) + 1)
+                for name, v in sats.items()
+                if v.get("status") == "transmitting"
+                and v.get("catnum")
+                and v.get("g2_phase") is not None
+            }
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             if first:
                 raise
-            return False
-        self.lib_mtime = mtime
-        self.lib = {
-            int(v["catnum"]): (name, int(v["g2_phase"]) + 1)
-            for name, v in sats.items()
-            if v.get("status") == "transmitting"
-            and v.get("catnum")
-            and v.get("g2_phase") is not None
-        }
+            return False  # read again at the next look
+        self.lib, self.lib_mtime = lib, mtime
         return True
 
     def load_elements(self, t):

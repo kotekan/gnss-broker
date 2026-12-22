@@ -80,11 +80,13 @@ class TableCodes:
     def __init__(self):
         self.eph = None
         self.pilots = set()
+        self.floor = None  # the configured --detectors-prns
+        self.codes = []  # those and the table's
         self.poll_t = float("-inf")
         self.held = {}  # search -> the list it was last given
 
     def learn(self, args, eph):
-        """Add the table's codes to args.detectors_prns and args.detections_pair."""
+        """Add the table's codes to the chain's, and its pairs to args.detections_pair."""
         if eph is self.eph:
             return
         self.eph = eph
@@ -93,12 +95,14 @@ class TableCodes:
         have = dict(args.detections_pair or {})
         used = set(have) | set(have.values())
         add = {p: q for p, q in pairs.items() if p not in used and q not in used}
+        if self.floor is None:
+            self.floor = set(args.detectors_prns)
+            self.codes = list(args.detectors_prns)
         codes = set(pilots) | set(pairs) | set(pairs.values())
-        new = sorted(codes - set(args.detectors_prns))
+        new = sorted(codes - set(self.codes))
+        self.codes += new
         if add:
             args.detections_pair = {**have, **add}
-        if new:
-            args.detectors_prns = list(args.detectors_prns) + new
         if new or add:
             _log(
                 "TABLE CODES %s: detections taken for PRN %s, pairs %s (from the table)"
@@ -159,6 +163,22 @@ class TableCodes:
                     )
                 )
 
+    def own(self, args, detectors, t_gpst):
+        """args.detectors_prns: the codes whose detections can come. A code named there takes its
+        seed from detections alone, so a pilot in the sky that no search holds, and its partner,
+        are left to the model; so are the table's codes while no search's list is known.
+        """
+        held = [set(self.held[ep]) for ep in detectors if ep in self.held]
+        if held:
+            out = (self.pilots & in_sky(self.eph, t_gpst)) - set.union(*held)
+        else:
+            out = self.pilots - self.floor
+        pairs = args.detections_pair or {}
+        out |= {pairs[p] for p in out if p in pairs}
+        if not held:
+            out -= self.floor
+        args.detectors_prns = [p for p in self.codes if p not in out]
+
 
 def stage_table_codes(ctx, state, eph, t_gpst):
     """Once a cycle, after the table is read and before the search is hinted."""
@@ -167,3 +187,4 @@ def stage_table_codes(ctx, state, eph, t_gpst):
     state.learn(ctx.args, eph)
     if ctx.detectors:
         state.search(ctx, t_gpst)
+    state.own(ctx.args, ctx.detectors, t_gpst)

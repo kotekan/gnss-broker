@@ -191,6 +191,18 @@ def test_library_reload():
             g.read_library() and g.lib == {2: ("B", 3)},
             "a changed library is read again",
         )
+        write([("A", "bad", "transmitting")], 3 * 10**18)
+        check(
+            not g.read_library() and g.lib == {2: ("B", 3)},
+            "one bad entry keeps the last list",
+        )
+        write([("A", 1, "transmitting")], 3 * 10**18)
+        check(
+            g.read_library() and g.lib == {1: ("A", 2)},
+            "and the file is read again, though its time is the same",
+        )
+        write([("B", 2, "transmitting")], 2 * 10**18)
+        g.read_library()
         with open(p, "w") as fh:
             fh.write("{")
         os.utime(p, ns=(3 * 10**18, 3 * 10**18))

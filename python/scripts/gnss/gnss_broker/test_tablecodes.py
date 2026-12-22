@@ -45,11 +45,11 @@ class Lists(unittest.TestCase):
         first = a.detectors_prns
         s = tc.TableCodes()
         s.learn(a, EPH)
-        self.assertEqual(a.detectors_prns, [25, 1365, 24, 823, 1209])
+        self.assertEqual(s.codes, [25, 1365, 24, 823, 1209])
         self.assertEqual(a.detections_pair, {25: 1365, 823: 1209})
         self.assertEqual(first, [25, 1365, 24])
         s.learn(a, {("X", 25): EPH[("X", 25)]})
-        self.assertEqual(a.detectors_prns, [25, 1365, 24, 823, 1209])
+        self.assertEqual(s.codes, [25, 1365, 24, 823, 1209])
         self.assertIn(823, s.pilots)
 
     def test_configured_pair_wins(self):
@@ -63,6 +63,32 @@ class Lists(unittest.TestCase):
         a = _args()
         tc.TableCodes().learn(a, {("W", 5): [_rec("DIGUI-57")]})
         self.assertEqual(a.detectors_prns, [25, 1365, 24])
+
+
+class Own(unittest.TestCase):
+    """A code is seeded from detections only while a search can detect it."""
+
+    def _own(self, held, t_gpst):
+        a, s = _args(), tc.TableCodes()
+        s.learn(a, EPH)
+        if held is not None:
+            s.held["ep"] = held
+        s.own(a, ["ep"], t_gpst)
+        return a.detectors_prns
+
+    def test_held(self):
+        self.assertEqual(self._own([823, 24], 300.0), [25, 1365, 24, 823, 1209])
+
+    def test_no_place(self):
+        """A pilot left out of a full search, and its partner, go to the model."""
+        self.assertEqual(self._own([24, 1000], 300.0), [25, 1365, 24])
+
+    def test_configured_pilot_without_place(self):
+        self.assertEqual(self._own([823, 24], 5100.0), [24, 823, 1209])
+
+    def test_list_unknown(self):
+        """Before the search's list is known the chain runs on its configured lists."""
+        self.assertEqual(self._own(None, 300.0), [25, 1365, 24])
 
 
 class Search(unittest.TestCase):
