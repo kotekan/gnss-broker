@@ -27,7 +27,9 @@ persistently bad, --persist-flag lists them (the file sessions read at pickup). 
 
   cube    the beam cube's raw files on this host's disk (cube_spool.py; nothing before its raw/
           holds a file): the oldest one not folded and set aside, the guard's last run and what it
-          had to do, the free disk, and whether the archiver writes. Reads nothing on cs00.
+          had to do, the free disk, whether the archiver writes, and whether the last fold's phase
+          stage ran without errors: what it drops can be made again only while the raw files last,
+          about 11 h. Reads nothing on cs00.
 
 --nodes defaults to the fleet (config/gnss_fleet.py hosts).
 """
@@ -252,7 +254,19 @@ def check_choco(skip):
     return {"bad": bool(bad), "issues": bad}
 
 
-def check_cube(spool, max_fold_age):
+def last_phase_stage(loop_log):
+    """The last line in which a fold says how its phase stage went, or None."""
+    try:
+        with open(loop_log, "rb") as f:
+            f.seek(max(0, os.path.getsize(loop_log) - 1000000))
+            text = f.read().decode(errors="replace")
+    except OSError:
+        return None
+    said = re.findall(r"^phase stage(?: OFF.*|: \d+ frames .* errors)$", text, re.M)
+    return said[-1] if said else None
+
+
+def check_cube(spool, max_fold_age, loop_log):
     """{part: verdict} of the beam cube's local spool. A file leaves raw/ at the end of the pass
     that folds it. In a healthy loop the oldest one there reaches 80 min: 9 min behind the last
     pass before a pause, that pass (21 min), the pause (30) and the next pass (21); 96 min when
@@ -277,12 +291,14 @@ def check_cube(spool, max_fold_age):
         (guard.get("errors"), "; ".join(guard.get("errors") or [])),
     ) if bad]
     free = cube_spool.free_bytes(spool) / cube_spool.GB
+    phase = last_phase_stage(loop_log)
     return {
         "fold": {"bad": oldest > max_fold_age, "oldest_min": round(oldest / 60),
                  "files": len(waiting), "GB": round(sum(f.size for f in waiting) / cube_spool.GB)},
         "guard": {"bad": bool(issues), "issues": issues},
         "disk": {"bad": free < cube_spool.DISK_FLOOR_GB, "free_GB": round(free)},
         "archiver": {"bad": newest > 120, "newest_file_age_s": round(newest)},
+        "phase": {"bad": phase is not None and not phase.endswith(", 0 errors"), "last": phase},
     }
 
 
@@ -355,6 +371,7 @@ def main():
     ap.add_argument("--broker-log", default="/var/tmp/gnss-logs/broker.log")
     ap.add_argument("--n2-root", default="/mnt/cs00/data/kotekan_vis_files/subset")
     ap.add_argument("--cube-spool", default=cube_spool.SPOOL)
+    ap.add_argument("--cube-loop-log", default="/var/tmp/kvand-cubecompact/loop.log")
     ap.add_argument("--max-fold-age-s", type=float, default=7200.0,
                     help="cube: the oldest raw file not set aside (see check_cube)")
     ap.add_argument("--status", default="/var/tmp/gnss-logs/fleet_health.json")
@@ -392,7 +409,7 @@ def main():
         except Exception as e:
             st[name] = {"bad": None, "error": repr(e)[:120]}
     try:
-        st["cube"] = check_cube(a.cube_spool, a.max_fold_age_s)
+        st["cube"] = check_cube(a.cube_spool, a.max_fold_age_s, a.cube_loop_log)
     except Exception as e:
         st["cube"] = {"check": {"bad": True, "error": repr(e)[:120]}}
     if isinstance(st.get("pin"), tuple):

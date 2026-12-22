@@ -616,7 +616,7 @@ class TestFleetHealth(SpoolCase):
         cls.check = staticmethod(fleet_health.check_cube)
 
     def bad(self):
-        return sorted(k for k, r in self.check(self.spool, 7200).items() if r["bad"])
+        return sorted(k for k, r in self.check(self.spool, 7200, self.path("loop.log")).items() if r["bad"])
 
     def live(self, ages, **state):
         """Raw files last written `ages` seconds ago, oldest first, and a guard's last run."""
@@ -637,8 +637,8 @@ class TestFleetHealth(SpoolCase):
         self.module = cube_spool
 
     def test_quiet_before_the_archiver_writes_here(self):
-        self.assertEqual(self.check(self.path("raw"), 7200), {})
-        self.assertEqual(self.check(os.path.join(self.d, "nowhere"), 7200), {})
+        self.assertEqual(self.check(self.path("raw"), 7200, "none"), {})
+        self.assertEqual(self.check(os.path.join(self.d, "nowhere"), 7200, "none"), {})
 
     def test_a_healthy_spool(self):
         self.live([108 * 60, 4000, 9, 1])
@@ -661,6 +661,32 @@ class TestFleetHealth(SpoolCase):
         self.live([20, 9, 1])
         self.module.DISK_FLOOR_GB = 1e9
         self.assertEqual(self.bad(), ["disk"])
+
+    def test_the_last_phase_stage(self):
+        """In the words of gnss_cube_phase.py's summary() and gnss_cube_compact.py's phase_stage()."""
+        sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "python", "scripts", "gnss"))
+        import gnss_cube_phase
+
+        def ran(errors):
+            stats = dict.fromkeys(("frames", "windows", "nodir", "rows", "skipped", "offgrid"), 7)
+            stage = mock.Mock(stats=dict(stats, errors=errors), seconds=1.0, flush_seconds=1.0,
+                              el_min_deg=0.0)
+            stage.dirs.seconds = 1.0
+            return gnss_cube_phase.PhaseStage.summary(stage) + "\n"
+
+        self.live([20, 9, 1])
+        off = "phase stage OFF for this pass: KeyError('x')\n"
+        skipped = "phase stage: cx43//gnss0_sbas_l1_n2assemble skipped (no orbit system)\n"
+        for lines, bad in (
+            ([ran(0)], []),
+            ([ran(3)], ["phase"]),
+            ([ran(10)], ["phase"]),
+            ([ran(0), off], ["phase"]),
+            ([off, ran(3), ran(0), skipped], []),
+        ):
+            with open(self.path("loop.log"), "w") as f:
+                f.write("x" * 1200000 + "\n" + "".join(lines) + "== 2026-12-22T00:00:00Z pause\n")
+            self.assertEqual(self.bad(), bad, lines)
 
     def test_a_hanging_archive_does_not_keep_an_alarm_from_the_log(self):
         import fleet_health as fh

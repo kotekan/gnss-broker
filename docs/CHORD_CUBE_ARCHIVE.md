@@ -142,9 +142,11 @@ The rules that keep each raw file in one piece and folded once:
   one go. A kill leaves it whole in one place or in both, and the manifest, keyed by name, keeps the
   second copy from being folded.
 - A fold killed after its write of L0 and before its lines in the manifest reads those files again;
-  an L0 file takes no rows from a raw file it already lists in `source_files`, so no window is
-  there twice. `phase12` is written after L0 and may lack the windows of that batch (up to 12 raw
-  files, 105 s): `wmask` shows it, and the fold's log names the files.
+  an L0 file takes no rows from a raw file it already lists in `source_files`, so its windows are
+  there once. The exception is a kill inside HDF5's own write of one day file (about 1 ms a file, by
+  estimate 1 % of the moments a kill can fall on): that one sender's file can then hold the batch
+  twice, or not open. `phase12` is written after L0 and may lack the windows of that batch (up to 12
+  raw files, 105 s): `wmask` shows it, and the fold's log names the files.
 - The files are not synced to the local disk: a crash of cx40 can cut short the last ~30 s.
 
 **What a person has to do**
@@ -156,6 +158,11 @@ The rules that keep each raw file in one piece and folded once:
 - *`cube fold` alarm*: the loop's log says which file the fold stops at or leaves alone (`FOLD FAILED`,
   `cannot be read`, `refusing to mix`). Newer files are folded meanwhile, unless the fault is in the
   current day's L0: then everything waits in `raw/`.
+- *After any killed fold*, within about 11 h, while `done/` still holds its raw files: open every L0
+  file of that day and look for a repeated `win` at the same `idx`. A file that has one, or does not
+  open, is a day file damaged later (below).
+- *`cube phase` alarm*: the last fold ran without its phase stage, or the stage dropped rows; the
+  loop's log says why. `phase12` can be made again only from raw files still in `done/`.
 - *An L0 day file that does not open*, from a fold killed in the first flush of a new day: delete
   that one file. None of its raw files is in the manifest, so the next pass writes it again, and
   the other senders' files take nothing twice.
@@ -168,7 +175,7 @@ The rules that keep each raw file in one piece and folded once:
 A file waits at most 80 min in `raw/` in normal running (96 min at the end of a backlog, 108 at the
 slowest fold seen): a pass of 200 files (337 s and 4.6 s a file, 21 min), the 30-min pause, a pass.
 The loop keeps up as long as a file takes less than 7 s. `fleet_health.py` (checks `cube fold`,
-`guard`, `disk`, `archiver`) calls 2 h a fault, also while cs00 hangs. It reports nothing while
+`guard`, `disk`, `archiver`, `phase`) calls 2 h a fault, also while cs00 hangs. It reports nothing while
 `raw/` is empty or missing.
 
 **Regenerating the archiver's config** (in a gnss-broker checkout; `config/generated` is the
