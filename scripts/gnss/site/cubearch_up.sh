@@ -5,7 +5,8 @@
 #   scripts/gnss/site/cubearch_up.sh --check [config]   # the pre-flight only (the unit's ExecStartPre)
 #
 # The far side of the beam-cube push leg: one bufferRecv on :11070 for the whole fleet's
-# completed ~1 s (subband x element) windows, and a GnssCubeWrite that lands them, packed, on cs00. This
+# completed ~1 s (subband x element) windows, and a GnssCubeWrite that lands them, packed, in the
+# config's base_dir (cx40: its own disk, cube_spool.py; the fold puts them on cs00 as L0). This
 # archive is what the per-element, per-frequency beam maps are built from. It is a separate
 # process from the gather and the search aggregator so that restarting either cannot punch a
 # hole in it.
@@ -64,8 +65,7 @@ EOF
 echo "cube archiver: $(basename "$CFG") -- recv :$PORT, frame $FRAME B, writing $DIR"
 
 # The archive directory must exist and be writable before the stage opens a file: GnssCubeWrite
-# takes base_dir from the config and exits on a missing path, and on cs00 that is an NFS mount
-# that can be absent without the host noticing.
+# takes base_dir from the config and exits on a missing path.
 if ! mkdir -p "$DIR" 2>/dev/null || ! touch "$DIR/.wtest" 2>/dev/null; then
     echo "FAILED: cannot write $DIR (mounted? owned by you?)." >&2
     exit 1
@@ -73,7 +73,7 @@ fi
 rm -f "$DIR/.wtest"
 AVAIL=$(df -BG --output=avail "$DIR" 2>/dev/null | tail -1 | tr -dc '0-9')
 if [ -n "$AVAIL" ] && [ "$AVAIL" -lt 500 ]; then
-    echo "  warning: only ${AVAIL} GB free on $DIR -- this leg writes ~780 GB/day raw." >&2
+    echo "  warning: only ${AVAIL} GB free on $DIR -- this leg writes ~2.2 TB/day raw." >&2
 fi
 
 # The fleet's cube frame_size must match this buffer's. bufferRecv closes a connection whose

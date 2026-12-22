@@ -432,6 +432,141 @@ def test_inst_phase():
     check(r.phase_due(u) == r.phase, "but is after PHASE_REPOST_S")
 
 
+def test_live_phase_table():
+    """The live table of the present start goes out before anything else; one of an earlier start
+    never does. With no table the protect and model lists go out empty, and the status says so.
+    """
+    import json
+
+    d = tempfile.mkdtemp()
+    source = os.path.join(d, "current.json")
+    frame0, steps = os.path.join(d, "frame0.json"), os.path.join(d, "steps.json")
+    tab = {
+        "made_frame0": 100,
+        "adc_sample_ns": 0.3125,
+        "n_inputs": 2,
+        "fids": [6000],
+        "phase_deg": [[0.0, 10.0]],
+    }
+    follow = {
+        "sha1": "x",
+        "steps": [0, 1],
+        "passes": [[1.0, 1.0, [0, 1]]],
+        "checked": 1.0,
+        "poor": "",
+        "pol_known_frame0": 100,
+        "quality": {
+            "score": [0.97, 0.98],
+            "median_rms_deg": [9.0, 10.0],
+            "astray": [1],
+            "unread": [0],
+        },
+        "moved": {"1": 250.0},
+    }
+
+    def dump(path, obj):
+        with open(path, "w") as fh:
+            json.dump(obj, fh)
+
+    dump(source, tab)
+    dump(frame0, [{"frame0_int": 100}, {"frame0_int": 200}])
+    dump(steps, {"adc_sample_ns": 0.3125, "n_inputs": 2, "rows": []})
+    live = lane_relay.inst_phase_table.live_path(source)
+    dump(live, dict(tab, made_frame0=200, phase_deg=[[0.0, 55.0]], follow=follow))
+    r = lane_relay.Relay.__new__(lane_relay.Relay)
+    r.a = types.SimpleNamespace(
+        inst_phase=source,
+        frame0=frame0,
+        steps=steps,
+        inst_period=0.0,
+        timeout=1.0,
+        protect_cut_jy=6.7,
+    )
+    r.rl = lane_relay.RateLimited()
+    r.phase, r.phase_why, r.phase_sent, r.inst_t = None, "", {}, -1e9
+    r.units, r.bright = [], {}
+    r.psrc, r.msrc = [{"name": "Sun"}], [{"name": "SVN49"}]
+    r.collect = lambda: ({}, {}, {})
+    r.make_protect = lambda: [{"name": "Sun"}]
+    r.make_model = lambda: [{"name": "SVN49", "fids": [[6255, 6255]]}]
+    r.protect_why, r.model_stats = [], {}
+
+    class Pool:
+        map = staticmethod(lambda f, xs: [f(x) for x in xs])
+
+    r.pool = Pool()
+    st = r.cycle(post=False)
+    p = st["inst_phase"]
+    check(
+        r.phase["phase_deg"] == [[0.0, 55.0]] and r.phase["made_frame0"] == 200,
+        "the live table goes out",
+    )
+    check(
+        (p["from"], p["start"], p["knots"], p["poor"], p["withheld"])
+        == ("live", 200, 1, "", [])
+        and p["median_rms_deg"] == [9.0, 10.0]
+        and (p["astray"], p["unread"], p["pol_known_frame0"]) == ([1], [0], 100)
+        and p["moved"] == {"1": 250.0},
+        "the status says which table and how good (%s)" % p,
+    )
+    check(
+        st["protect"]["sent"] == ["Sun"] and st["model"] == ["SVN49"],
+        "with a table both lists go out",
+    )
+    dump(frame0, [{"frame0_int": 100}, {"frame0_int": 200}, {"frame0_int": 300}])
+    st = r.cycle(post=False)
+    p = st["inst_phase"]
+    check(
+        r.phase == {} and p["knots"] == 0 and p["from"] is None and p["start"] == 300,
+        "a live table of an earlier start is never used",
+    )
+    check(
+        p["why_none"] != "" and p["withheld"] == ["protect", "model"],
+        "the status says why there is none and what is held back (%s)" % p,
+    )
+    check(
+        r.protect == [] and r.model == [] and st["protect"]["sent"] == [],
+        "without a table both lists go out empty",
+    )
+    u = _Unit("cx43/0", [6255])
+    u.protect = u.model = True
+    body = r.body_for(u, {}, None, (), r.phase_due(u), None, r.protect, r.model)
+    check(
+        body["protect"] == [] and body["model"] == [] and body["inst_phase"] == {},
+        "the nodes are cleared of the table and of both lists",
+    )
+    dump(live, dict(tab, made_frame0=300, follow=follow))
+    r.cycle(post=False)
+    check(r.phase["made_frame0"] == 300, "the new start's live table goes out")
+    with open(live, "w") as fh:
+        fh.write("{")
+    r.cycle(post=False)
+    check(r.phase == {}, "a live file that cannot be read is none")
+    rows = [
+        {
+            "frame0_int": t,
+            "prev_frame0_int": t0,
+            "start_utc": "x",
+            "steps": [0, 0],
+            "pol_step": 0,
+        }
+        for t, t0 in ((100, None), (200, 100), (300, 200))
+    ]
+    dump(steps, {"adc_sample_ns": 0.3125, "n_inputs": 2, "rows": rows})
+    dump(live, dict(tab, made_frame0=300, phase_deg=[[0.0, 55.0]]))
+    p = r.cycle(post=False)["inst_phase"]
+    check(
+        p["from"] == "steps" and r.phase["phase_deg"] == tab["phase_deg"],
+        "a table somebody copied to live.json is none either: --inst-phase goes out",
+    )
+    r.a.inst_phase = ""
+    st = r.cycle(post=False)
+    check(
+        st["protect"]["sent"] == ["Sun"] and st["model"] == ["SVN49"],
+        "without --inst-phase the lists go out as before",
+    )
+
+
 def test_model():
     """--model: each lane_model GPU gets the emitters whose channels meet its live ones; []
     clears; the field is left out when the list cannot be made."""

@@ -1,5 +1,6 @@
 """The broker's command-line surface: the argument parser, the frozen tuning constants, and
-the post-parse checks and resolutions of single flags (--joint-consume, --telem-gather).
+the post-parse checks and resolutions of single flags (--joint-consume, --telem-gather,
+--coherent-cpp and its mode file).
 
 None of them depends on anything in the broker, so they live here rather than in
 gps_distributed_broker.main().
@@ -56,6 +57,10 @@ _FROZEN = dict(
     # nothing that is not there; at 384 records the weakest servable satellite is ~14 dB-Hz, below
     # anything the loop holds.
     cn0_prompt_min_sig=5.0,
+    # Seconds between the COH-CPP checks of a chain under --coherent-cpp 1 or 2: the gather's
+    # fleet_coherent reply against this process's own, on the same windows. A check costs one
+    # Python fold (~70 ms) and one GET, so it is sampled, each chain at its own phase of the period.
+    coherent_cpp_check_s=60.0,
     # Bar (Hz) for the CLOCK DRIFT ALARM log: the bias EMA departing the calibration by more than
     # this, widened by sqrt(5/n) below 5 satellites. A stale-rescue re-solve that moves the
     # calibration by more than this logs CLOCK BIAS RECALIBRATED. A GPSDO unlock or thermal event is
@@ -146,10 +151,6 @@ _FROZEN = dict(
     # Combined |A| below which a seeded PRN counts against its coast budget; used only when no
     # status row reports a significance (sig_of), since |A| is biased by the noise floor.
     drop_amplitude=0.3,
-    # Cadence (s) of the --element-archive-dir appends. The gains move on the calibration EMA
-    # (~1 s), but the beam traces the archive feeds move on the transit timescale, so 60 s loses
-    # nothing downstream and keeps the file to ~MB/day.
-    element_archive_every_s=60.0,
     # Veto a hold escape while the held track's incoherent amp_snr exceeds this absolute value. The
     # false lobes the escape exists to catch sit ~12 dB below the prompt, so a hold despreading at
     # full amplitude cannot be on one. amp_snr only: deep_snr stays coherent on a wrong lobe.
@@ -250,8 +251,8 @@ _FROZEN = dict(
     dr_slew_max_us=100.0,
     # Minimum seconds between /get_elements polls per chain (--element-poll; 0 = every cycle). The
     # gain table feeds only the display and the beam archive (itself throttled to
-    # element_archive_every_s), and the beam traces move on the transit timescale, so polling every
-    # cycle costs a GET per instance for nothing.
+    # --element-archive-every-s), and the beam traces move on the transit timescale, so polling
+    # every cycle costs a GET per instance for nothing.
     element_poll_every_s=20.0,
     # Leak (1/s) published to the C++ fleet loop. Sets both the noise mean-reversion time
     # (1/leak ~ 8 s) and the reachable-correction ceiling, trim_max = 0.25 x bandwidth / leak:
@@ -695,6 +696,55 @@ DARK_GATHER = "127.0.0.1:1"
 def telem_gather_endpoint(telem_gather, transcript_read):
     """The --telem-gather this run connects to: DARK_GATHER when a replay names one."""
     return DARK_GATHER if (telem_gather and transcript_read) else telem_gather
+
+
+# The --coherent-cpp modes by name, as the mode file and the COH-CPP lines spell them.
+COHERENT_MODES = {"off": 0, "shadow": 1, "arm": 2}
+
+
+def check_coherent_cpp(args):
+    """SystemExit when --coherent-cpp, or a mode file that could switch it on, is set without
+    the flags it works through: a chain missing one would run as before, silently."""
+    if not (args.coherent_cpp or args.coherent_cpp_mode_file):
+        return
+    missing = [
+        flag
+        for flag, v in (
+            ("--telem-gather", args.telem_gather),
+            ("--telem-coherent", args.telem_coherent),
+            ("--fleet-trim-url", args.fleet_trim_url),
+        )
+        if not v
+    ]
+    if missing:
+        raise SystemExit("--coherent-cpp needs %s" % ", ".join(missing))
+
+
+def parse_coherent_mode(text, chain):
+    """A --coherent-cpp-mode-file's text -> `chain`'s mode (a COHERENT_MODES value).
+
+    One mode word for every chain, then any number of chain=mode words that override it:
+    "arm gal_e5a=shadow gal_e5b=off". ValueError when any word is not one of those or names a
+    chain twice, for every chain alike, so a file wrong in one place is never half obeyed.
+    """
+    words = text.split()
+    if not words:
+        raise ValueError("empty")
+
+    def _mode(word):
+        if word.lower() not in COHERENT_MODES:
+            raise ValueError("%r is not one of %s" % (word, ", ".join(COHERENT_MODES)))
+        return COHERENT_MODES[word.lower()]
+
+    mode, over = _mode(words[0]), {}
+    for w in words[1:]:
+        name, eq, m = w.partition("=")
+        if not (name and eq):
+            raise ValueError("%r is not chain=mode" % w)
+        if name in over:
+            raise ValueError("chain %s is named twice" % name)
+        over[name] = _mode(m)
+    return over.get(chain, mode)
 
 
 def _boresight_arg(v):
@@ -2154,9 +2204,19 @@ def build_parser(description):
         default="",
         help="append the raw per-element gain parts (u, p2, q per antenna) of present "
         "satellites and noise probes to <dir>/elem_<chain>_<YYYYMMDD>.jsonl (UTC "
-        "date) every element_archive_every_s (cli.py _FROZEN). Raw parts because the "
-        "beam map and peel solves are offline consumers, and a combined number cannot "
-        "be un-combined. Needs --element-poll. Empty (default) = no archive.",
+        "date) every --element-archive-every-s. Raw parts because the beam map and "
+        "peel solves are offline consumers, and a combined number cannot be "
+        "un-combined. Needs --element-poll. Empty (default) = no archive.",
+    )
+    ap.add_argument(
+        "--element-archive-every-s",
+        type=float,
+        default=60.0,
+        help="minimum seconds between --element-archive-dir appends; 0 = every poll "
+        "(element_poll_every_s, cli.py _FROZEN). A row is the combiner's ~1 s "
+        "calibration EMA at the poll. A MEO moves ~0.6 deg in 60 s, which its beam "
+        "traces tolerate. A LEO moves ~8 deg and an element's response against the "
+        "array changes within half a degree, so a LEO chain sets 0.",
     )
     # -- The comb DLL and the fleet (gnss_broker/combdll.py, fleetdll.py, fleet.py) ------------
     ap.add_argument(
@@ -2196,6 +2256,39 @@ def build_parser(description):
         "stands) and prompt C/N0.",
     )
     ap.add_argument(
+        "--coherent-cpp",
+        type=int,
+        default=0,
+        choices=(0, 1, 2),
+        help="where fleet_coherent's answer (deep_snr, the per-instance SNRs, rate_hz) is "
+        "computed. 0 (default) = here, from the gathered records. 2 (arm) = in the "
+        "telemetry gather (GET <fleet-trim-url>/get_coherent): the same estimator on "
+        "the same frames, without this process building ~1500 records' objects per "
+        "chain per cycle; a failed GET, or a reply that is not exactly fleet_coherent's "
+        "shape, runs the Python path in the same cycle and logs COH-CPP: fallback. "
+        "1 (shadow) = served from here, and compared. Under 1 and 2 every "
+        "coherent_cpp_check_s (cli.py _FROZEN) the chain computes both on the same "
+        "windows with the same seed and logs the differences (COH-CPP <chain>:), and "
+        "the FLEET-COH line ends in the source served (src cpp or src py). "
+        "scripts/gnss/fleetdll_gate.py requires the two to agree on identical bytes; "
+        "the live lines catch a chain name, depth or instance mismatch, which it cannot, "
+        "and differ by the frames that land between the two reads. The interface fence "
+        "drops a fenced node's frames here as they arrive and there at the request, so "
+        "the two differ for a ring's length when it changes. Needs --telem-gather, "
+        "--telem-coherent and --fleet-trim-url. Off while a transcript is written or "
+        "read, whatever this says: a replay has no gather to ask.",
+    )
+    ap.add_argument(
+        "--coherent-cpp-mode-file",
+        default="",
+        help="a file read every pass whose mode overrides --coherent-cpp without a "
+        "restart: off, shadow or arm for every chain, then optional chain=mode words, "
+        'e.g. "arm gal_e5a=shadow gal_e5b=off". Missing, empty or malformed, it is '
+        "logged and --coherent-cpp holds. Each chain logs its mode when it changes, "
+        "which is where a mistyped chain name shows. Every chain reads it on its own "
+        "thread, so keep it on a local disk. Empty (default) = no file.",
+    )
+    ap.add_argument(
         "--fleet-trim-url",
         default="",
         help="base URL of the C++ fast code loop (GnssFleetTrim in the telemetry "
@@ -2212,7 +2305,7 @@ def build_parser(description):
         "policy stays in the broker: presence, the floors, the deep gate and the "
         "arming decision cross only as their result (fleet_trim_hold_s and "
         "fleet_trim_leak_per_s are constants in cli.py _FROZEN). Also the base for "
-        "--comb-taps-cpp and --fleet-trim-readback.",
+        "--comb-taps-cpp, --coherent-cpp and --fleet-trim-readback.",
     )
     ap.add_argument(
         "--fleet-trim-half-targets",

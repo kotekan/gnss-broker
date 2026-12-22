@@ -19,6 +19,12 @@
 # $OBS/elem_ref/models, and the start's steps are measured from them. With ELEM_REF_ACT=1 a
 # reference entry made under an earlier start is turned by the steps since.
 #
+# From the same models it keeps the instrumental phase table for the present start,
+# $OBS/inst_phase/live.json: the last Tau A calibration ($OBS/inst_phase/current.json) turned by
+# the steps that fit them (inst_phase_table.py). It is there 15-25 min after a start (40-45 if no
+# input is seen to have moved), with no transit and no row of the step table needed; the lane relay
+# sends it to the nodes.
+#
 # ELEM_REF_HOLD: bands that have no reference and are to stay without one (ALERT lists them,
 # nothing is taken). Default: GLONASS L2 FDMA and the GuoWang chain, which have never had one.
 set -u

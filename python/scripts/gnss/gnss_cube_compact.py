@@ -40,6 +40,8 @@ counts (`w`), so cells still add; a rung is a sum of sums. The one derived quant
 windows needs a common phase reference (phi0 is per window), while the cross-element product
 is blind to that common phase and is the per-element relative response the phased-array
 calibration wants. `ref_elem` is recorded in the attrs; `cohpow` = SUM_windows |coh|^2.
+The reference must carry the signal in every window it multiplies: rung_reference() chooses it
+by how well the windows of a block add against it, never by its power.
 
 @author Keith Vanderlinde
 """
@@ -51,6 +53,7 @@ import glob
 import json
 import os
 import re
+import struct
 import sys
 import time
 
@@ -261,6 +264,7 @@ class L0File:
         )
         self.utc0_set.add(float(utc0))
         self.sources = list(json.loads(self.f.attrs["source_files"]))
+        self.folded = set(self.sources)  # the raw files whose rows are here already
 
     def _mk(self, g, name, dtype, inner=()):
         chunk = (
@@ -408,24 +412,31 @@ class ReadPace:
         self.take(os.path.getsize(path))
 
 
+def read_frames(path):
+    """The frames of one raw file, or the exception that kept them from being read: the disk's, or
+    iter_frames's on a bad version or length."""
+    try:
+        return list(raw.iter_frames(path, expand=False))
+    except (SystemExit, KeyError, ValueError, struct.error, OSError) as e:
+        return e
+
+
 def prefetched(paths, readers, mbps=0.0):
-    """(path, frames) for each path in order, with up to `readers` files read and parsed ahead
+    """(path, read_frames) for each path in order, with up to `readers` files read and parsed ahead
     on threads. Reading the raw store is the bound (a 356 MB file takes ~17 s cold, its fold
     ~2 s), and parallel reads raise its throughput."""
     pace = ReadPace(mbps)
     if readers <= 1:
         for p in paths:
             pace.wait(p)
-            yield p, list(raw.iter_frames(p, expand=False))
+            yield p, read_frames(p)
         return
     with concurrent.futures.ThreadPoolExecutor(readers) as ex:
         it = iter(paths)
         ahead = collections.deque()
         for p in it:
             pace.wait(p)
-            ahead.append(
-                (p, ex.submit(lambda q=p: list(raw.iter_frames(q, expand=False))))
-            )
+            ahead.append((p, ex.submit(read_frames, p)))
             if len(ahead) == readers:
                 break
         while ahead:
@@ -433,12 +444,7 @@ def prefetched(paths, readers, mbps=0.0):
             nxt = next(it, None)
             if nxt is not None:
                 pace.wait(nxt)
-                ahead.append(
-                    (
-                        nxt,
-                        ex.submit(lambda q=nxt: list(raw.iter_frames(q, expand=False))),
-                    )
-                )
+                ahead.append((nxt, ex.submit(read_frames, nxt)))
             yield p, fut.result()
 
 
@@ -515,6 +521,29 @@ def save_manifest(root, entries):
             fh.write(manifest_lines(entries))
 
 
+def phase_stage(args, h5py):
+    """The phase stage (gnss_cube_phase.py) when --phase-model names its inputs, else None."""
+    model = getattr(args, "phase_model", None)
+    if not model:
+        return None
+    try:
+        import gnss_cube_phase as gp
+
+        pos, bands = gp.load_inputs(args.phase_positions, model)
+        return gp.PhaseStage(
+            h5py,
+            args.out,
+            pos,
+            bands,
+            gp.archive_geometry(),
+            el_min_deg=args.phase_el_min,
+            log=lambda m: print(m, file=sys.stderr, flush=True),
+        )
+    except Exception as e:  # noqa: BLE001  the fold runs without its side product
+        print(f"phase stage OFF for this pass: {e!r}", file=sys.stderr, flush=True)
+        return None
+
+
 def cmd_compact(args):
     h5py = h5py_mod()
     epochs = load_pointings(args.pointings)
@@ -587,9 +616,10 @@ def cmd_compact(args):
         + (f"; {deferred} left for later passes (--max-files)" if deferred else "")
     )
 
+    stage = phase_stage(args, h5py)
     open_files = {}  # (pointing, sender, day, n_bin, n_elem) -> L0File
     claimed = {}  # plain L0 path -> (n_bin, n_elem) it holds
-    stats = dict(frames=0, rows=0, files=0, refused=0)
+    stats = dict(frames=0, rows=0, files=0, refused=0, unread=0)
     t_start = time.time()
     batch_sources = []
 
@@ -598,6 +628,8 @@ def cmd_compact(args):
         for lf in open_files.values():
             n += lf.flush(batch_sources)
         batch_sources.clear()
+        if stage:
+            stage.flush()
         return n
 
     file_days = set()  # the days the last folded file wrote
@@ -605,6 +637,12 @@ def cmd_compact(args):
         prefetched(todo, args.readers, getattr(args, "max_read_mbps", 0.0))
     ):
         key = os.path.basename(path)
+        if isinstance(frames, BaseException):
+            # Not recorded, so the file stays where it is and is tried again: only a person can
+            # say what it is, and the files after it must not wait for that.
+            print(f"✗ {key}: cannot be read ({frames!r}); left alone", file=sys.stderr)
+            stats["unread"] += 1
+            continue
         st = os.stat(path)
         if not frames:
             record(
@@ -681,6 +719,7 @@ def cmd_compact(args):
             stats["refused"] += 1
             continue
         file_days = set()
+        there = 0  # frames already in L0
         for h, a in frames:
             utc = frame_utc(h, utc0)
             day = utc_day(utc)
@@ -701,8 +740,22 @@ def cmd_compact(args):
                     )
                 lf = L0File(h5py, path, h, utc0, src, pid, day)
                 open_files[k] = lf
+            if key in lf.folded:
+                # A fold was killed after it wrote this L0 file and before the manifest line.
+                # phase12, written after L0, may lack these windows then. Its wmask shows that;
+                # windows added twice would show only as an nwin above the bits of wmask.
+                there += 1
+                continue
             lf.add(h, a, utc)
+            if stage:
+                stage.add(h, a, utc, pid, snd, day)
             stats["frames"] += 1
+        if there:
+            print(
+                f"{key}: {there} of its {len(frames)} frames are in L0 from a fold that was "
+                f"killed before its manifest line; not added again, nor to phase12",
+                file=sys.stderr,
+            )
         batch_sources.append(key)
         record(
             key,
@@ -749,12 +802,16 @@ def cmd_compact(args):
     print(
         f"done: {stats['files']} raw files, {stats['frames']} frames, {stats['rows']} live rows "
         f"in {el:.0f} s; {stats['refused']} refused"
+        + (f"; {stats['unread']} NOT READABLE, left alone" if stats["unread"] else "")
         + (
             f"; {reskipped} previously-refused skipped (--redo to retry)"
             if reskipped
             else ""
         )
     )
+    if stage:
+        stage.close()
+        print(stage.summary())
 
 
 # ---------------------------------------------------------------------------------------------
@@ -895,25 +952,144 @@ def paced_read(ds, pace, chunk_bytes=64 << 20):
     return out
 
 
+# The rung's phase reference (rung_reference). K is judged above its noise floor: an input
+# counts as carrying the signal while (K - floor) is within REF_NEAR of the best input's;
+# with the best K less than REF_WEAK above the floor no input stands out from the noise and
+# the file's cohref is flagged weak.
+REF_NEAR = 0.75
+REF_WEAK = 0.10
+REF_BLOCKS = 300
+REF_BLOCK_N = 12
+REF_CHUNKS = 8
+
+
+def rung_reference(rows, max_blocks=REF_BLOCKS):
+    """(ref, K, info): the input cohref is formed against, and every input's K.
+
+    cohref multiplies each window by conj(coh[ref]) before the block sum, so ref must carry
+    the signal in every window. K[r] says how well a block's windows add against input r:
+
+        K[r] = SUM |SUM_k u[e] conj(u[r])| / SUM (windows in the sum),   u = coh / |coh|
+
+    summed over a sample of blocks (REF_BLOCK_N windows of one slot and prn), over the bins
+    and over the other inputs e. It needs no geometry and no model. An input with the signal
+    keeps a large share (0.63-0.67 for GPS L5 on 2026-12-17); one without it falls to the
+    noise floor, sqrt(pi / 4n) for n windows (0.27; measured 0.31-0.37), however much power
+    it has. Only phases enter, so a window in which one input is far stronger than the rest
+    counts as any other.
+
+    level = what an input with the signal keeps above the floor: the median of the best
+    quarter of the inputs over the whole sample (never one input's luck). q[r] = (K - floor)
+    / level. An input can lose or gain the signal inside a day, so the sample is also judged
+    in up to REF_CHUNKS stretches of the file, each against the median of the inputs still
+    held good, with allowance for that stretch's noise; q is the lowest ratio met.
+    ref = the FIRST input held good throughout, so the reference holds the signal through the
+    file and stays the same input from file to file while that input is healthy; its change
+    shows when it is not. (Until 2026-12-22 ref was the input with the largest summed incoh.
+    On 12-17 that chose dish 34, which had no signal that morning and was the brightest
+    input by the next, and cohref lost almost half its sensitivity.)
+
+    weak: level < REF_WEAK. The signal in one window of one input is then too faint for any
+    reference to make a good cohref. The stretches are too noisy to judge at that level, so
+    ref is the first input within REF_NEAR of the level over the whole sample and low is
+    left empty. A file with no block to judge by, or with no input good throughout, is weak
+    too (ref = the brightest input, or the best there is).
+
+    info: blocks (sampled), n_win (mean windows per sampled block), floor, level, q (per
+    input), low (inputs not held good: without the signal, or with little of it, in some
+    stretch), weak."""
+    R, ne = len(rows["idx"]), rows["coh"].shape[2]
+    ep = np.asarray(rows["ep"], np.int64) if "ep" in rows else np.zeros(R, np.int64)
+    key = np.stack(
+        [ep, rows["idx"].astype(np.int64) // REF_BLOCK_N, rows["slot"], rows["prn"]],
+        axis=1,
+    )
+    _, inv, cnt = np.unique(key, axis=0, return_inverse=True, return_counts=True)
+    inv = inv.ravel()
+    ok = np.flatnonzero(cnt >= max(2, min(8, cnt.max())))
+    if not len(ok):
+        ref = int(np.argmax(rows["incoh"].sum(axis=(0, 1))))
+        none, zero = np.zeros(0, np.int64), np.zeros(ne, np.float32)
+        info = dict(blocks=0, n_win=0.0, floor=0.0, level=0.0, q=zero, low=none)
+        return ref, zero, dict(info, weak=True)
+    pick = ok[
+        np.unique(np.linspace(0, len(ok) - 1, min(len(ok), max_blocks)).astype(int))
+    ]
+    sel = np.flatnonzero(np.isin(inv, pick))
+    sel = sel[np.argsort(inv[sel], kind="stable")]
+    cut = np.flatnonzero(np.r_[True, inv[sel][1:] != inv[sel][:-1], True])
+    nch = max(1, min(REF_CHUNKS, len(pick) // 25))
+    num, den, rnd = np.zeros((nch, ne)), np.zeros((nch, ne)), np.zeros((nch, 2))
+    for i, (a, b) in enumerate(zip(cut[:-1], cut[1:])):
+        j = i * nch // len(pick)
+        c = rows["coh"][np.sort(sel[a:b])].astype(np.complex64)
+        mag = np.abs(c)
+        live = (mag > 0).astype(np.float32).transpose(1, 2, 0)
+        u = (c / np.maximum(mag, 1e-30)).transpose(1, 2, 0)
+        # [bin, e, r]: the block's sum of u[e] conj(u[r]), and how many windows went into it
+        m = np.abs(u @ np.conj(u).transpose(0, 2, 1))
+        n = live @ live.transpose(0, 2, 1)
+        num[j] += m.sum(axis=(0, 1)) - np.einsum("bee->e", m)
+        den[j] += n.sum(axis=(0, 1)) - np.einsum("bee->e", n)
+        # what unit phasors with random phases keep: mean |sum of n| = sqrt(pi n) / 2
+        rnd[j] += np.sqrt(np.pi * (b - a)) / 2, b - a
+    K = (num.sum(0) / np.maximum(den.sum(0), 1e-30)).astype(np.float32)
+    floor = float(rnd[:, 0].sum() / rnd[:, 1].sum())
+    level = float(np.median(np.sort(K - floor)[-max(1, ne // 4) :]))
+    weak = level < REF_WEAK
+    q = (K - floor) / max(level, 1e-30)
+    good = q >= REF_NEAR
+    if not weak:
+        above = num / np.maximum(den, 1e-30) - (rnd[:, 0] / rnd[:, 1])[:, None]
+        for a in above if nch > 1 else ():
+            if not good.any():
+                break
+            h = float(np.median(a[good]))
+            if h < 0.5 * level:
+                continue  # the signal itself is faint in this stretch: no verdict from it
+            spread = 1.4826 * float(np.median(np.abs(a[good] - h)))
+            q = np.minimum(q, a / h)
+            good &= a >= min(REF_NEAR * h, h - 5 * spread)
+    near = np.flatnonzero(good)
+    info = dict(
+        blocks=len(pick),
+        n_win=float(cnt[pick].mean()),
+        floor=floor,
+        level=level,
+        q=q.astype(np.float32),
+        low=np.flatnonzero(~good) if not weak else np.zeros(0, np.int64),
+        weak=bool(weak or not len(near)),
+    )
+    return int(near[0] if len(near) else np.argmax(q)), K, info
+
+
 def rung_rows(ns, rows, ref):
-    """{n: (uk, out)}: the L0 rows summed per (block = idx // n, slot, prn) for each n, uk in
-    sorted key order. A prn change inside a block makes a second row. The sums are a sparse
-    group-indicator matrix times the rows in float64: each group sums in file order, the same
-    sums np.add.at makes, ~4x faster. Each per-row quantity is built once for every n."""
+    """{n: (uk, out)}: the L0 rows summed per (epoch, block = idx // n, slot, prn) for each n,
+    uk in sorted key order. A prn change inside a block makes a second row. The sums are a
+    sparse group-indicator matrix times the rows in float64: each group sums in file order, the
+    same sums np.add.at makes, ~4x faster. Each per-row quantity is built once for every n.
+
+    rows["ep"] (optional, default one epoch) numbers the F-engine start each row's window
+    counts from: idx restarts there, so blocks of two epochs with the same idx // n are
+    different blocks, hours apart. rows["utc"] (optional), each row's window UTC, gives
+    out["utc0"], out["utc1"]: the first and last window of the rung row, and out["utc_mean"]:
+    the mean over the windows it holds (not (utc0 + utc1) / 2 when windows are missing; it
+    is the instant an unsteered sum has to be steered at)."""
     import scipy.sparse
 
     R = len(rows["idx"])
     idx = rows["idx"].astype(np.int64)
+    ep = np.asarray(rows["ep"], np.int64) if "ep" in rows else np.zeros(R, np.int64)
     res = {}
     for n in ns:
-        key = np.stack([idx // n, rows["slot"], rows["prn"]], axis=1)
+        key = np.stack([ep, idx // n, rows["slot"], rows["prn"]], axis=1)
         uk, inv = np.unique(key, axis=0, return_inverse=True)
         inv = inv.ravel()
         m = len(uk)
         out = dict(
-            blk=uk[:, 0],
-            slot=uk[:, 1].astype(np.int16),
-            prn=uk[:, 2].astype(np.int16),
+            blk=uk[:, 1],
+            slot=uk[:, 2].astype(np.int16),
+            prn=uk[:, 3].astype(np.int16),
             idx0=np.full(m, np.iinfo(np.int64).max, np.int64),
             idx1=np.full(m, -1, np.int64),
             n_win=np.bincount(inv, minlength=m).astype(np.int32),
@@ -924,6 +1100,15 @@ def rung_rows(ns, rows, ref):
         np.maximum.at(out["idx1"], inv, idx)
         np.add.at(out["n_rec"], inv, rows["n_rec"])
         np.add.at(out["n_reanchor"], inv, rows["n_reanchor"])
+        if "utc" in rows:
+            out["utc0"] = np.full(m, np.inf)
+            out["utc1"] = np.full(m, -np.inf)
+            np.minimum.at(out["utc0"], inv, rows["utc"])
+            np.maximum.at(out["utc1"], inv, rows["utc"])
+            # about the first window, so the mean keeps the microseconds
+            dt = np.zeros(m)
+            np.add.at(dt, inv, rows["utc"] - out["utc0"][inv])
+            out["utc_mean"] = out["utc0"] + dt / out["n_win"]
         group = scipy.sparse.csr_matrix((np.ones(R), (inv, np.arange(R))), shape=(m, R))
         res[n] = (uk, out, group)
 
@@ -975,25 +1160,42 @@ def cmd_rung(args):
             rows["prn"] = rows["prn"].astype(np.int64)
             widx = f["win/idx"][:]
             wutc = f["win/utc"][:]
+            wstart0 = f["win/wstart0"][:]
+            n_live = f["win/n_live"][:] if "n_live" in f["win"] else None
             fid_lo, fid_hi = f["win/freq_id_lo"][0], f["win/freq_id_hi"][0]
         if os.path.getmtime(p) != mtime:
             print(f"{p}: modified during the cut, not written")
             continue
-        # -- reference element: the largest total incoh over the file ---------------------------
-        ref = int(np.argmax(rows["incoh"].sum(axis=(0, 1))))
+        # -- each row's window, by position, and the F-engine epoch its idx counts from ----------
+        # idx restarts at an F-engine start: a day with two starts holds windows hours apart
+        # with the same idx, so neither the block nor the time may come from idx alone.
+        try:
+            wpos = raw.l0_row_windows(widx, n_live, rows["idx"], p)
+        except ValueError as e:
+            print(f"{e}: not written")
+            continue
+        fe_utc0, wep = np.unique(
+            np.round(wutc - wstart0 / float(a["sample_rate"]), 3), return_inverse=True
+        )
+        wep = wep.ravel()
+        # the exact utc0 of each epoch, from the file's own list where it has the epoch
+        known = np.array(sorted(json.loads(a.get("utc0_set", "[]"))), float)
+        if len(known):
+            near = known[np.abs(known[None] - fe_utc0[:, None]).argmin(axis=1)]
+            fe_utc0 = np.where(np.abs(near - fe_utc0) < 2e-3, near, fe_utc0)
+        rows["ep"], rows["utc"] = wep[wpos], wutc[wpos]
+        # -- reference element: the first input the block sums stay coherent against -------------
+        ref, ref_k, ref_info = rung_reference(rows)
         for n, (uk, out) in rung_rows(args.n, rows, ref).items():
             dst = dsts[n]
             m = len(uk)
-            # row time: UTC of the row's first and last window (idx0, idx1), from the window table
-            worder = np.argsort(widx)
-            widx_s, wutc_s = widx[worder], wutc[worder]
-            pos0 = np.searchsorted(widx_s, out["idx0"])
-            pos1 = np.searchsorted(widx_s, out["idx1"])
-            utc0 = wutc_s[np.clip(pos0, 0, len(wutc_s) - 1)]
-            utc1 = wutc_s[np.clip(pos1, 0, len(wutc_s) - 1)]
-            # windows present per block, for completeness
-            wblk = widx // n
-            ub, cnt = np.unique(wblk, return_counts=True)
+            # row time: UTC of the row's first and last window; fe_utc0: the epoch blk counts from
+            utc0, utc1 = out.pop("utc0"), out.pop("utc1")
+            out["fe_utc0"] = fe_utc0[uk[:, 0]]
+            # windows present per (epoch, block), for completeness
+            ub, cnt = np.unique(
+                np.stack([wep, widx // n], axis=1), axis=0, return_counts=True
+            )
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             if os.path.exists(dst):
                 os.remove(dst)
@@ -1006,6 +1208,23 @@ def cmd_rung(args):
                 g.attrs["format"] = f"gnss_cube_rung"
                 g.attrs["rung_n"] = n
                 g.attrs["ref_elem"] = ref
+                g.attrs["ref_rule"] = (
+                    "first input with K - floor >= %.2f of the level of the inputs with the "
+                    "signal, in every stretch of the file; K = share of amplitude kept by a "
+                    "%d-window sum of unit phasors against the input (rung_reference)"
+                    % (REF_NEAR, REF_BLOCK_N)
+                    if ref_info["blocks"]
+                    else "largest summed incoh (no block to judge K by)"
+                )
+                g.attrs["ref_k"] = float(ref_k[ref])
+                g.attrs["ref_k_all"] = ref_k
+                g.attrs["ref_k_floor"] = ref_info["floor"]
+                g.attrs["ref_k_level"] = ref_info["level"]
+                g.attrs["ref_q_all"] = ref_info["q"]
+                g.attrs["ref_k_blocks"] = ref_info["blocks"]
+                g.attrs["ref_k_n_win"] = ref_info["n_win"]
+                g.attrs["ref_low"] = ref_info["low"].astype(np.int16)
+                g.attrs["ref_weak"] = int(ref_info["weak"])
                 g.attrs["source_l0"] = p
                 # The covering channels, from the L0 window table (constant over a file unless
                 # the F-engine was reconfigured mid-day): a rung has no window table of its own.
@@ -1017,10 +1236,13 @@ def cmd_rung(args):
                     "stored float32; cohref complex64); cohpow = "
                     "SUM |coh|^2 per window; cohref = SUM coh[e]*conj(coh[ref_elem]) "
                     "-- the per-element relative response, blind to the per-window "
-                    "phase reference; n_win = windows with this (slot, prn) present"
+                    "phase reference; n_win = windows with this (slot, prn) present; "
+                    "blk = idx // rung_n counts from the F-engine start fe_utc0 (UTC of "
+                    "sample 0), so a block is (fe_utc0, blk), not blk alone"
                 )
                 b = g.create_group("blk")
-                b.create_dataset("blk", data=ub)
+                b.create_dataset("blk", data=ub[:, 1])
+                b.create_dataset("fe_utc0", data=fe_utc0[ub[:, 0]])
                 b.create_dataset("n_win_present", data=cnt.astype(np.int32))
                 r = g.create_group("rows")
                 r.create_dataset("utc0", data=utc0)
@@ -1032,10 +1254,12 @@ def cmd_rung(args):
                         v = v.astype(np.complex64)
                     r.create_dataset(k, data=v)
             os.replace(tmp, dst)
-            split = int(np.sum(np.unique(uk[:, :2], axis=0, return_counts=True)[1] > 1))
+            split = int(np.sum(np.unique(uk[:, :3], axis=0, return_counts=True)[1] > 1))
             print(
                 f"{dst}: {m} rows from {len(rows['idx'])} L0 rows, {len(ub)} blocks, "
-                f"ref_elem {ref}, "
+                f"ref_elem {ref} (K {ref_k[ref]:.2f}, floor {ref_info['floor']:.2f}, "
+                f"level {ref_info['level']:.3f} above it, {len(ref_info['low'])} inputs low"
+                f"{', WEAK' if ref_info['weak'] else ''}), "
                 f"{split} (block,slot) pairs split by a prn swap, "
                 f"{os.path.getsize(dst) / 1e6:.1f} MB (L0 {os.path.getsize(p) / 1e6:.1f} MB)"
             )
@@ -1044,6 +1268,105 @@ def cmd_rung(args):
 # ---------------------------------------------------------------------------------------------
 # verify
 # ---------------------------------------------------------------------------------------------
+def day_references(h5py, out, n, day):
+    """One day's rung files as (path, ref_elem, new_rule, weak, low inputs), and the inputs
+    that are low in more than half of the files cut by rung_reference that are not weak:
+    dishes without the signal for the whole fleet, not one chain's trouble."""
+    files, votes, judged = [], {}, 0
+    for p in sorted(glob.glob(os.path.join(out, f"rung{n}", "*", "*", day + ".h5"))):
+        try:
+            with h5py.File(p, "r", locking=False) as f:
+                a = f.attrs
+                new = "ref_rule" in a
+                weak = bool(a["ref_weak"]) if new else False
+                low = [int(e) for e in a["ref_low"]] if new else []
+                files.append((p, int(a["ref_elem"]), new, weak, low))
+        except (OSError, KeyError) as e:
+            print(f"{p}: not read ({e})")
+            continue
+        if new and not weak:
+            judged += 1
+            for e in low:
+                votes[e] = votes.get(e, 0) + 1
+    return files, sorted(e for e, v in votes.items() if 2 * v > judged), judged
+
+
+def cmd_refcheck(args):
+    """Is every cohref of the day against an input that carries the signal?
+
+    Prints 'refcheck DAY: OK ...' or 'refcheck DAY: ATTENTION ...' and exits 1 on ATTENTION,
+    so a cron or the rung loop can raise it. ATTENTION is: a file cut by the old rule (no
+    ref_rule attr; it chose by power) whose ref_elem is one of the day's low inputs: its
+    cohref needs a re-cut; or a set of low inputs that differs from --prev's (a dish lost or
+    regained the signal); or nothing to say OK on: no rung file for the day, no file that
+    can judge the inputs (none cut by rung_reference that is not weak) and no --low given,
+    or most of the day's new files weak. A file cut by rung_reference is never told to
+    re-cut: a re-cut would choose the same input, and one weak file is counted, not raised.
+    A day with no file that can judge is checked against --low."""
+    h5py = h5py_mod()
+    files, low, judged = day_references(h5py, args.out, args.n, args.day)
+    if not judged:
+        low = sorted(args.low)
+    refs = {}
+    for _, ref, _, _, _ in files:
+        refs[ref] = refs.get(ref, 0) + 1
+    bad = [p for p, ref, new, _, _ in files if not new and ref in low]
+    old = sum(1 for f in files if not f[2])
+    weak = sum(1 for f in files if f[3])
+    notes = []
+    if not files:
+        notes.append("no rung file for the day")
+    elif not judged and not low:
+        notes.append(
+            "no file can judge the inputs (give --low, or cut by the new rule)"
+        )
+    if 2 * weak > max(len(files) - old, 1):
+        notes.append(f"{weak} of the {len(files) - old} new-rule files are weak")
+    if bad:
+        notes.append(
+            f"{len(bad)} old-rule files have cohref against a low input (re-cut them)"
+        )
+    if args.prev:
+        _, low_prev, judged_prev = day_references(h5py, args.out, args.n, args.prev)
+        if judged and judged_prev and low_prev != low:
+            gone = sorted(set(low) - set(low_prev))
+            back = sorted(set(low_prev) - set(low))
+            notes.append(
+                f"low inputs changed since {args.prev}: lost {gone}, back {back}"
+            )
+    top = sorted(refs.items(), key=lambda x: -x[1])[:5]
+    print(
+        f"refcheck {args.day}: {'ATTENTION' if notes else 'OK'} rung{args.n}: "
+        f"{len(files)} files ({old} cut by the old rule, {weak} weak), "
+        f"reference inputs {', '.join(f'{e} ({c})' for e, c in top)}; "
+        f"low inputs {'from --low ' if not judged else ''}{low}"
+        f"{'; ' + '; '.join(notes) if notes else ''}"
+    )
+    for p in bad[: args.show]:
+        print(f"   {p}")
+    if args.json:
+        tmp = args.json + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(
+                dict(
+                    day=args.day,
+                    rung=args.n,
+                    checked=iso(time.time()),
+                    ok=not notes,
+                    files=len(files),
+                    old_rule=old,
+                    weak=weak,
+                    low=low,
+                    bad=bad,
+                    notes=notes,
+                ),
+                f,
+            )
+        os.replace(tmp, args.json)
+    if notes:
+        raise SystemExit(1)
+
+
 def cmd_verify(args):
     h5py = h5py_mod()
     epochs = load_pointings(args.pointings)
@@ -1191,11 +1514,29 @@ def main():
     p.add_argument(
         "--redo",
         action="store_true",
-        help="fold every raw file under --raw again (all days), refused ones included. "
-        "Rows already in L0 are duplicated, so first delete the L0 of every day those files "
-        "cover",
+        help="fold every raw file under --raw again (all days), refused ones included. An L0 "
+        "file takes nothing from a raw file it lists in source_files, so first delete the L0 "
+        "(and phase12) of every day those files cover",
     )
     p.add_argument("--pointings", default=DEFAULT_POINTINGS)
+    p.add_argument(
+        "--phase-model",
+        default=None,
+        help="an element model JSON (elem_ref's): also write the phase stage's 12-window "
+        "steered sums to <out>/phase12 (gnss_cube_phase.py; directions from "
+        "gnss_geom_archive.py, env GEOM_PIN). Off without it",
+    )
+    p.add_argument(
+        "--phase-positions",
+        default=None,
+        help="the by-dish element positions JSON the phase stage steers with",
+    )
+    p.add_argument(
+        "--phase-el-min",
+        type=float,
+        default=0.0,
+        help="the phase stage leaves out windows of satellites below this elevation, deg",
+    )
     p.set_defaults(fn=cmd_compact)
     p = sub.add_parser("ls", help="completeness of L0 files")
     p.add_argument("paths", nargs="+")
@@ -1228,6 +1569,20 @@ def main():
         "<out>/rung<n>/ ('' = the file name only)",
     )
     p.set_defaults(fn=cmd_rung)
+    p = sub.add_parser("refcheck", help="a day's rungs: is cohref against a live input")
+    p.add_argument("day", help="YYYYMMDD")
+    p.add_argument("--n", type=int, default=12, choices=(12, 60))
+    p.add_argument("--out", default="/mnt/cs00/data/kvand/gnss_cube")
+    p.add_argument("--prev", help="YYYYMMDD: report a change of the low inputs since")
+    p.add_argument(
+        "--low",
+        type=lambda v: [int(x) for x in v.split(",") if x],
+        default=[],
+        help="inputs to hold low when the day has no file cut by rung_reference",
+    )
+    p.add_argument("--show", type=int, default=8, help="list this many bad files")
+    p.add_argument("--json", help="also write the result here (for a health check)")
+    p.set_defaults(fn=cmd_refcheck)
     p = sub.add_parser("verify", help="raw <-> L0 bit-for-bit round trip")
     p.add_argument("--raw", required=True)
     p.add_argument("--l0", default="/mnt/cs00/data/kvand/gnss_cube")

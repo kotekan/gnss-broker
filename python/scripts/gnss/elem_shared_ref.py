@@ -51,6 +51,10 @@
                       then --act holds the re-posts and re-takes the start would otherwise trigger
                       (at most HOLD_MAX_S). An entry made under an earlier start is turned by the
                       steps since and POSTed (--act), unless the models then fit it worse.
+                      At each pass it also turns the instrumental phase table of the last Tau A
+                      calibration (--inst-phase) to the newest start from the same models, and
+                      keeps it as live.json beside it for the lane relay
+                      (inst_phase_table.update_live).
 
 Instances are read from config/generated/chord_gnss_<node>_multi.yaml (port 12048). Band names:
 the shared-ref-band of the assembler's chain in the chains table (config/gnss_fleet_chord.yaml
@@ -80,6 +84,7 @@ import gnss_chain_table  # noqa: E402
 import gnss_fleet  # noqa: E402
 from gnss_broker import node_api  # noqa: E402
 import fengine_steps  # noqa: E402
+import inst_phase_table  # noqa: E402
 
 GEN = os.path.join(K, "config", "generated", "chord_gnss_%s_multi.yaml")
 PORT = 12048
@@ -101,6 +106,12 @@ AFTER_START_S = 900.0
 # 2026-11-26 start the L5 and E5b bands settled in 15-20 min and the L1 bands in ~25.
 SETTLE_DEG = 10.0
 SETTLE_PASSES = 3
+# fresh_models reads the passes of this long: a boresight transit hides a band for 15 min.
+MODELS_FRESH_S = 3600.0
+# fresh_models: a band that moved less than this since the pass before (moved_deg) did not learn.
+# One that learns moves by 0.3-20 deg in 5 min, one whose trackers hold no satellite by exactly 0,
+# or by up to 0.2 when one more instance answers (2026-12-21/22).
+IDLE_DEG = 0.2
 # While the newest start's steps are not measured, --act holds its re-posts of an entry made under
 # an earlier start, and its re-takes, for at most this long after the start.
 HOLD_MAX_S = 3600.0
@@ -639,16 +650,21 @@ def save_models(d, now, stamp, res):
 
 
 def kept_passes(d, lo, hi):
-    """[(unix time, {band: reference vector})] of the passes kept in DIR/models at lo <= unix
-    time < hi, oldest first, each with the bands that had no frozen instance (a pass kept
-    before frozen counts were recorded counts as quiet)."""
+    """[(unix time, {band: reference vector}, frozen bands)] of the passes kept in DIR/models at
+    lo <= unix time < hi, oldest first: the vectors of the bands that had no frozen instance (a
+    pass kept before frozen counts were recorded counts as quiet), and the names of the
+    others."""
     out = []
     for t in (t for t in model_times(d) if lo <= t < hi):
         with open(os.path.join(d, "models", "%d.json" % t)) as f:
             kept = json.load(f)
         frozen = kept.get("frozen", {})
         out.append(
-            (t, {b: v for b, v in kept["bands"].items() if not frozen.get(b, 0)})
+            (
+                t,
+                {b: v for b, v in kept["bands"].items() if not frozen.get(b, 0)},
+                [b for b, n in frozen.items() if n],
+            )
         )
     return out
 
@@ -657,7 +673,7 @@ def saved_models(d, lo, hi, newest):
     """{band: reference vector} from the quiet passes kept in DIR/models at lo <= unix time
     < hi: per band from the newest pass that holds it (newest), or from the oldest."""
     out = {}
-    for _t, bands in sorted(kept_passes(d, lo, hi), reverse=newest):
+    for _t, bands, _frozen in sorted(kept_passes(d, lo, hi), reverse=newest):
         for band, ref in bands.items():
             out.setdefault(band, ref)
     return out
@@ -694,7 +710,9 @@ def settled_models(d, row, now):
     than SETTLE_DEG from the one before; the vector is their mean, each pol half turned onto
     the newest one's common phase."""
     by_band = {}
-    for t, bands in kept_passes(d, row["frame0_int"] + AFTER_START_S, now + 1):
+    for _t, bands, _frozen in kept_passes(
+        d, row["frame0_int"] + AFTER_START_S, now + 1
+    ):
         for band, ref in bands.items():
             by_band.setdefault(band, []).append(
                 np.array([complex(x, y) for x, y in ref])
@@ -709,26 +727,63 @@ def settled_models(d, row, now):
         if max(moved) >= SETTLE_DEG:
             why[band] = "moved %.0f deg" % max(moved)
             continue
-        h = len(vs[-1]) // 2
-        mean = np.zeros(len(vs[-1]), dtype=complex)
-        for v in vs:
-            v = v.copy()
-            for half in (slice(0, h), slice(h, None)):
-                c = np.vdot(v[half], vs[-1][half])
-                v[half] *= c / abs(c) if abs(c) > 0 else 1.0
-            mean += v
-        out[band] = mean / len(vs)
+        out[band] = mean_model(vs)
     return out, why
 
 
-def measure_steps(d, row, now, sample_ns):
+def mean_model(vs):
+    """The mean of one band's vectors, each pol half turned onto the last one's common phase."""
+    h = len(vs[-1]) // 2
+    mean = np.zeros(len(vs[-1]), dtype=complex)
+    for v in vs:
+        v = v.copy()
+        for half in (slice(0, h), slice(h, None)):
+            c = np.vdot(v[half], vs[-1][half])
+            v[half] *= c / abs(c) if abs(c) > 0 else 1.0
+        mean += v
+    return mean / len(vs)
+
+
+def fresh_models(d, start, now):
+    """{band: vector, NaN for an input not read} of the models learned under the F-engine start
+    `start`: per band the mean of its last SETTLE_PASSES quiet passes of the last MODELS_FRESH_S.
+
+    A pass counts once the band has learned for AFTER_START_S since the start (what it holds from
+    before is then exp(-3), 5 per cent; a fit goes wrong from about 14). A frozen model does not
+    learn, nor does one whose trackers hold no satellite: nothing marks that one, but it stays
+    where it was (IDLE_DEG; cs1176 for up to 8 h, 2026-12-21/22). The time starts again at such
+    a pass, and at the first pass kept, until the band has counted once."""
+    since, passes, last = {}, {}, {}
+    for t, bands, frozen in kept_passes(d, start - AFTER_START_S, now + 1):
+        for band in frozen:
+            if band not in passes:
+                since[band] = t
+        for band, ref in bands.items():
+            v = np.array([complex(x, y) for x, y in ref])
+            idle = band not in last or moved_deg(last[band], v) < IDLE_DEG
+            if idle and band not in passes:
+                since[band] = t
+            last[band] = v
+            if t >= max(since.get(band, start), start) + AFTER_START_S:
+                passes.setdefault(band, []).append((t, v))
+    out = {}
+    for band, ps in passes.items():
+        vs = [v for t, v in ps[-SETTLE_PASSES:] if t >= now - MODELS_FRESH_S]
+        if vs:
+            out[band] = mean_model(vs)
+            out[band][weak_inputs(out[band])] = np.nan
+    return out
+
+
+def measure_steps(d, row, now, sample_ns, before_end):
     """(steps, source) of the F-engine start of `row` (a row of the step table) from the
-    passes kept in DIR/models: each band's consensus at the last quiet pass before the start
-    against its settled consensus after it (settled_models). Per pol half,
+    passes kept in DIR/models: each band's consensus at its last quiet pass under the row
+    before (from AFTER_START_S after that start, up to unix time before_end, the first start
+    after it) against its settled consensus after the start (settled_models). Per pol half,
     fengine_steps.fit_steps finds the whole-sample steps that explain the phase each input
     gained in every band. Raises ValueError while too few bands have settled or no steps
     explain them; the watch tries again at its next pass."""
-    before = saved_models(d, row["prev_frame0_int"], row["frame0_int"], True)
+    before = saved_models(d, row["prev_frame0_int"] + AFTER_START_S, before_end, True)
     after, why = settled_models(d, row, now)
     freqs = band_freqs()
     bands = sorted(set(before) & set(after) & set(freqs))
@@ -769,10 +824,21 @@ def measure_steps(d, row, now, sample_ns):
     )
 
 
+def end_of(table, start):
+    """The first start the table knows after `start`, in the chain or not."""
+    return min(t for t in fengine_steps.starts(table) if t > start)
+
+
 def follow_starts(a, now, stamp, lines, notes):
     """The step table for this pass, or None (and an alert line) if it or the frame0 file
     cannot be read. A start in the frame0 file that is newer than the table's last row gets a
-    row, and the last row's steps are measured once the passes kept in DIR/models allow it."""
+    row, and the last row's steps are measured once the passes kept in DIR/models allow it.
+
+    A last row that was not measured by then leaves the chain (fengine_steps.drop_superseded),
+    and the new row is measured from the start before it, as long as the passes kept under that
+    one hold MIN_BANDS bands and are kept for HOLD_MAX_S more. If not, the last row stays, not
+    measured, and the new one follows it: only what was made before the last row can then not be
+    turned, and later starts can be measured."""
     try:
         table = fengine_steps.load(a.steps)
         with open(a.frame0) as f:
@@ -780,6 +846,12 @@ def follow_starts(a, now, stamp, lines, notes):
         added = False
         for s in starts:
             if s["frame0_int"] > table["rows"][-1]["frame0_int"]:
+                prev = table["rows"][-1]["prev_frame0_int"]
+                if prev is not None:
+                    kept = max(prev + AFTER_START_S, now - MODELS_KEEP_S + HOLD_MAX_S)
+                    before = saved_models(a.dir, kept, end_of(table, prev), True)
+                    if len(before) >= fengine_steps.MIN_BANDS:
+                        fengine_steps.drop_superseded(table, s["frame0_int"])
                 fengine_steps.add_start(table, s["frame0_int"], s["start_utc"])
                 added = True
         if added:
@@ -790,8 +862,11 @@ def follow_starts(a, now, stamp, lines, notes):
     row = table["rows"][-1]
     if row["steps"] is not None or row["prev_frame0_int"] is None:
         return table
+    before_end = end_of(table, row["prev_frame0_int"])
     try:
-        steps, source = measure_steps(a.dir, row, now, table["adc_sample_ns"])
+        steps, source = measure_steps(
+            a.dir, row, now, table["adc_sample_ns"], before_end
+        )
     except ValueError as e:
         lines.append(
             "the steps of the F-engine start %s are not measured: %s"
@@ -812,8 +887,30 @@ def made_under(table, entry, taken):
     it records and the last start at or before the time it was taken, since the frame0 file can
     trail a start by hours. None for an entry older than the table that records none."""
     t = calendar.timegm(time.strptime(taken, "%Y-%m-%dT%H:%M:%SZ"))
-    starts = [r["frame0_int"] for r in table["rows"] if r["frame0_int"] <= t]
+    starts = [s for s in fengine_steps.starts(table) if s <= t]
     return max(starts + [entry.get("frame0", 0)]) or None
+
+
+def follow_phase_table(a, table, now, lines, notes):
+    """Keep the live instrumental phase table beside a.inst_phase (inst_phase_table.update_live)
+    for the newest start of the step table. What stops it is an alert line, never an exception:
+    the watch goes on without it."""
+    start = table["rows"][-1]["frame0_int"]
+    try:
+        more, done = inst_phase_table.update_live(
+            a.inst_phase,
+            inst_phase_table.live_path(a.inst_phase),
+            fresh_models(a.dir, start, now),
+            band_freqs(),
+            table,
+            start,
+            now,
+        )
+    except (OSError, ValueError, KeyError, IndexError, TypeError) as e:
+        lines.append("the instrumental phase table is not kept: %s" % repr(e)[:160])
+        return
+    lines += more
+    notes += done
 
 
 def fold_steps(a, table, snap, base_taken, res, now, stamp, state, lines, notes):
@@ -917,6 +1014,8 @@ def watch(a):
     if getattr(a, "steps", ""):
         save_models(a.dir, now, stamp, res)
         table = follow_starts(a, now, stamp, lines, notes)
+    if table is not None and getattr(a, "inst_phase", ""):
+        follow_phase_table(a, table, now, lines, notes)
     if table is not None:
         folded = fold_steps(
             a, table, snap, base_taken, res, now, stamp, state, lines, notes
@@ -1206,6 +1305,11 @@ def main():
     )
     w.add_argument("--frame0", default=FRAME0)
     w.add_argument("--steps", default=fengine_steps.TABLE)
+    w.add_argument(
+        "--inst-phase",
+        default=os.path.join(inst_phase_table.DIR, "current.json"),
+        help='the instrumental phase table of the last Tau A calibration ("" leaves it out)',
+    )
     a = ap.parse_args()
     {
         "snapshot": snapshot,

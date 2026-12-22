@@ -36,6 +36,13 @@ def _warm_state():
     return {"i": 0, "t": float("-inf"), "cur": []}
 
 
+def _coh_cpp_state():
+    """The --coherent-cpp state (fleetdll.coherent_cpp_mode): the mode this pass runs under,
+    where the served fleet_coherent answer came from ("cpp" or "py"), and the COH-CPP check's
+    phase and last period (fleetdll.coherent_check_due)."""
+    return {"mode": 0, "src": None, "phase": None, "slot": None}
+
+
 class ChainContext(object):
     """Reference holder for one chain's cycle. See the module docstring for the two halves."""
 
@@ -142,6 +149,8 @@ class ChainContext(object):
         "fleet_hop_hist",
         # the warm search's rotation (searchhint._warm_hints)
         "warm",
+        # --coherent-cpp's mode, source and check schedule (_coh_cpp_state)
+        "coh_cpp",
         # --comb-discovery: the process's combs.CombMap (which channels each instance holds, from
         # its stages' GET /comb); None without the flag
         "combs",
@@ -204,6 +213,7 @@ class ChainContext(object):
         "fleet_hop_hist": dict,
         "unpredicted": set,
         "warm": _warm_state,
+        "coh_cpp": _coh_cpp_state,
         "fdma_t": float,
     }
 

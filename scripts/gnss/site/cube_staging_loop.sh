@@ -1,136 +1,144 @@
 #!/bin/bash
-# Beam-cube staging: the archiver writes its raw files to STAGE (cf06's local disk, whose
-# NFS writes over one 1 GbE link fell behind the fleet's inflow, 2026-10-30; or a directory
-# on cs00 from the gnss VM) and this loop folds them into L0 and compresses them. Each pass,
-# with one process writing the manifest (l0/manifest.jsonl):
-#   1. fold every closed STAGE file into L0 on cs00 (READERS read ahead, a manifest save
-#      every BATCH files; memory grows with both), while
-#   2. a second process ships each STAGE file the manifest already records to
-#      <ROOT>/raw_zst/<name>.zst (zstd -1, ~4.4x; tested before the raw copy is deleted).
-#      The two touch disjoint files, and in sequence they take about as long as a file takes
-#      to arrive. The newest file by mtime (still being written) and the highest-numbered one
-#      stay: continue_numbering resumes past the highest number in STAGE, and an emptied
-#      STAGE would restart at 0000000 under names the manifest already holds;
-#   3. fold up to BACKLOG files of the cs00 raw backlog (0 = none);
+# Beam-cube staging: the archiver writes its raw files to STAGE and this loop folds them into L0
+# and sets them aside. STAGE is <SPOOL>/raw on the archiver host's own disk (cube_spool.py, which
+# also holds that disk's limits), or a directory on cs00 when no SPOOL is given. Each pass, with
+# one process writing the manifest (l0/manifest.jsonl):
+#   1. fold the oldest PASS_FILES closed files of STAGE into L0 on cs00 (READERS read ahead, a
+#      manifest save every BATCH files; memory grows with both). A fold ends at a file it cannot
+#      add (an L0 day file that does not open, a sender whose windows changed length); the next
+#      one then starts at the newest, so that the newer files do not wait for a person;
+#   2. set aside what the manifest records (cube_spool.py set-aside): folded files to
+#      <SPOOL>/done, whose oldest are deleted to keep it in its budget, or without SPOOL to
+#      <ROOT>/raw_done, from which cron deletes a few days after the rename (find -cmin: the mtime
+#      stays the archiver's, and the epoch gate of a --redo reads it); refused ones to
+#      <ROOT>/raw_refused. The newest file by mtime (still being written) and the
+#      highest-numbered one stay: continue_numbering resumes past the highest number in STAGE,
+#      and an emptied STAGE would restart at 0000000 under names the manifest already holds;
+#   3. with fewer than PASS_FILES left in STAGE, fold up to BACKLOG files (0 = none) of
+#      BACKLOG_DIR on cs00, newest first, and set them aside in raw_done and raw_refused. Its
+#      last files go too while an archiver writes to STAGE and nobody has written there for
+#      10 min. When nobody writes to either, its newest may be a silent archiver's open file;
 #   4. once a UTC day from 00:20, and when the loop starts, cut the closed days' rungs in the
 #      background (cube_rungs.sh, reads held to RUNG_MBPS; 0 = no rung step): a day of L0
 #      takes hours to read at a modest cap, and the fold must not wait on it. A cut still
 #      running at the next 00:20 delays the next one rather than overlapping it.
+# The loop pauses for PAUSE_S only when neither directory has more to fold.
 # The archiver's file stem must be one no other raw directory has used
 # (gen_chord_gnss_config.py --cube-archive-file-name): the manifest keys by basename.
-# Stop = `systemctl --user stop`: TERM is taken between steps, after the running fold.
+# Stop = `systemctl --user stop`: TERM is taken between steps, after the running fold. A fold of
+# PASS_FILES takes about 21 min (337 s whatever the number of files, 4.6 s for each) and 32 at the
+# worst rates seen, inside the unit's TimeoutStopSec, after which systemd would kill it halfway.
 #   cube_staging_loop.sh PY TOOL STAGE ROOT [BACKLOG] [PAUSE_S] [READERS] [BATCH] [MAX_READ_MBPS]
-#                        [SHIP_MBPS] [RUNG_MBPS]
-# MAX_READ_MBPS holds each fold's raw reads to that average and SHIP_MBPS (whole MB/s) the ship
-# step's; 0, the default, is unpaced. The ship step re-reads from the network what the host's
-# page cache no longer holds, so on a shared link both need a cap.
+#                        [RUNG_MBPS] [BACKLOG_DIR] [SPOOL]
+# MAX_READ_MBPS holds each fold's raw reads from cs00 to that average; 0, the default, is unpaced.
+# Reads from SPOOL are never paced: they are the host's own NVMe, and the fold's 50 MB/s is
+# little to it.
+# The phase stage (gnss_cube_phase.py: 12-window sums steered to each satellite, <ROOT>/phase12)
+# is on when the environment names an element model: PHASE_MODEL, PHASE_POSITIONS (by-dish
+# element positions), PHASE_EL_MIN (deg, 0); GEOM_PIN, read by gnss_geom_archive.py, is the
+# cache of finished days' satellite tables. With a path it cannot read the stage is off for
+# the pass and the fold runs as without it.
 set -u
 PY=$1; TOOL=$2; STAGE=$3; ROOT=$4; BACKLOG=${5:-100}; PAUSE=${6:-30}; READERS=${7:-4}
-BATCH=${8:-12}; MBPS=${9:-0}; SHIP_MBPS=${10:-0}; RUNG_MBPS=${11:-0}
-SELFDIR=$(cd "$(dirname "$0")" && pwd)   # cube_rungs.sh is this script's sibling
-ZST=$ROOT/raw_zst
-LOW_GB=300
+BATCH=${8:-12}; MBPS=${9:-0}; RUNG_MBPS=${10:-0}; BACKLOG_DIR=${11:-$ROOT/raw}; SPOOL=${12:-}
+PASS_FILES=${PASS_FILES:-200}
+SELFDIR=$(cd "$(dirname "$0")" && pwd)   # cube_rungs.sh and cube_spool.py are this script's siblings
+PHASE=()
+if [ -n "${PHASE_MODEL:-}" ]; then
+    PHASE=(--phase-model "$PHASE_MODEL" --phase-positions "${PHASE_POSITIONS:-}"
+           --phase-el-min "${PHASE_EL_MIN:-0}")
+fi
+STAGE_MBPS=$MBPS
+[ -z "$SPOOL" ] || STAGE_MBPS=0
 stopping=0
-shipper=
 runger=
 rung_day=
-trap 'stopping=1; for p in $shipper $runger; do kill -TERM "$p" 2>/dev/null; done' TERM
-mkdir -p "$ZST"
+# Is this child still running? Asked of the shell's own job table: the host reuses process ids
+# within the hour, so an ended child's id may by now be another program's.
+running() { [ -n "$1" ] && jobs -rp | grep -qx "$1"; }
+trap 'stopping=1; running "$runger" && kill -TERM "$runger"' TERM
+mkdir -p "$ROOT/raw_done" "$ROOT/raw_refused"
+if [ -n "$SPOOL" ]; then
+    mkdir -p "$SPOOL/done"
+    exec 9>"$SPOOL/lock"
+fi
 log() { echo "== $(date -u +%FT%TZ) $*"; }
 # A glob of the stage overflows the argument list once a backlog holds ~30k files, and ls then
 # counts 0, so the count goes through find.
-nraw() { find "$STAGE" -maxdepth 1 -name '*.raw' | wc -l; }
+nraw() { find "$1" -maxdepth 1 -name '*.raw' | wc -l; }
+written() { [ -n "$(find "$1" -maxdepth 1 -name '*.raw' -mmin -10 -print -quit)" ]; }
 
-# The STAGE files the manifest records, less the newest by mtime and the highest-numbered.
-shippable() {
-    "$PY" - "$STAGE" "$ROOT/l0" <<'EOF'
-import glob, json, os, sys
-stage, l0 = sys.argv[1], sys.argv[2]
-files = sorted(glob.glob(os.path.join(stage, "*.raw")))
-if len(files) < 2:
-    sys.exit(0)
-keep = {max(files, key=os.path.getmtime), files[-1]}
-# gnss_cube_compact.py load_manifest's rules: the text after the last newline may be torn.
-log, old = os.path.join(l0, "manifest.jsonl"), os.path.join(l0, "manifest.json")
-if os.path.exists(log):
-    done = {json.loads(line)["file"] for line in open(log).read().split("\n")[:-1]}
-else:
-    done = json.load(open(old)) if os.path.exists(old) else {}
-for f in files:
-    if f not in keep and os.path.basename(f) in done:
-        print(f)
-EOF
+# The spool's lock, held from the start of a fold to the end of its set-aside: the guard's
+# overflow moves files out of SPOOL/raw only while it has it. The fold inherits it, so it lasts
+# as long as the fold even if this loop is killed. The sleep gives a waiting overflow its turn.
+lock() {
+    [ -n "$SPOOL" ] || return 0
+    until flock -w 5 9; do [ "$stopping" = 0 ] || return 1; done
+}
+unlock() { [ -z "$SPOOL" ] || { flock -u 9; sleep 1; }; }
+
+fold() {   # DIR MBPS [more options of compact]
+    local dir=$1 mbps=$2
+    shift 2
+    "$PY" -u "$TOOL" compact --raw "$dir" --out "$ROOT" --batch "$BATCH" --max-read-mbps "$mbps" \
+        "$@" ${PHASE[@]+"${PHASE[@]}"} 2>&1
 }
 
-# Sleep out the rest of a file's SHIP_MBPS budget: pace_ship BYTES START_NS.
-pace_ship() {
-    [ "$SHIP_MBPS" -gt 0 ] || return 0
-    local left_ms=$(( $1 / (SHIP_MBPS * 1000) - ($(date +%s%N) - $2) / 1000000 ))
-    [ "$left_ms" -gt 0 ] && sleep "$((left_ms / 1000)).$(printf %03d $((left_ms % 1000)))"
-    return 0
-}
-
-ship() {
-    local n=0 f b out t0 size
-    for f in $(shippable); do
-        b=$(basename "$f")
-        out=$ZST/$b.zst
-        if [ -e "$out" ]; then
-            log "SHIP REFUSED $b: $out exists (a renumbered archiver?) -- local copy kept"
-            continue
-        fi
-        t0=$(date +%s%N)
-        size=$(stat -c %s "$f")
-        if zstd -1 -q -T2 -o "$out.part" "$f" && zstd -t -q "$out.part" && mv "$out.part" "$out"; then
-            rm -f "$f"
-            n=$((n + 1))
-        else
-            log "SHIP FAILED $b -- local copy kept"
-            rm -f "$out.part"
-        fi
-        pace_ship "$size" "$t0"
-        [ "$stopping" = 0 ] || break
-    done
-    log "shipped $n file(s); $(nraw) in $STAGE, $(df -BG --output=avail "$STAGE" | tail -1 | tr -d ' G') GB free"
+# Step 2 for DIR; true when it moved files and N or more are left to fold.
+set_aside() {   # DIR N [--all]
+    "$PY" "$SELFDIR/cube_spool.py" set-aside "$1" --root "$ROOT" ${SPOOL:+--spool "$SPOOL"} \
+        --again-at "$2" ${3:+"$3"} 2>&1
+    [ $? = 3 ]
 }
 
 # Step 4: start the day's rung cut unless one is still running.
 rungs() {
     [ "$RUNG_MBPS" -gt 0 ] || return 0
     [ "$(date -u +%H%M)" -ge 20 ] && [ "$rung_day" != "$(date -u +%Y%m%d)" ] || return 0
-    if [ -n "$runger" ] && kill -0 "$runger" 2>/dev/null; then
+    if running "$runger"; then
         return 0
     fi
     rung_day=$(date -u +%Y%m%d)
-    "$SELFDIR/cube_rungs.sh" "$PY" "$TOOL" "$ROOT" "$RUNG_MBPS" &
+    "$SELFDIR/cube_rungs.sh" "$PY" "$TOOL" "$ROOT" "$RUNG_MBPS" 9>&- &
     runger=$!
 }
 
+order=   # --newest-first from a fold of STAGE that failed until one that did not
 while [ "$stopping" = 0 ]; do
     rungs
-    (trap 'stopping=1' TERM; ship) &
-    shipper=$!
-    if [ "$(nraw)" -ge 2 ]; then
+    again=0
+    lock || break
+    if [ "$(nraw "$STAGE")" -ge 2 ]; then
         log "compact $STAGE"
-        "$PY" -u "$TOOL" compact --raw "$STAGE" --out "$ROOT" --newest-first \
-            --readers "$READERS" --batch "$BATCH" --max-read-mbps "$MBPS" 2>&1
-    fi
-    # A TERM interrupts the first wait; the second lets the shipper finish its file.
-    wait "$shipper"
-    wait "$shipper" 2>/dev/null
-    shipper=
-    [ "$stopping" = 0 ] || break
-    free_gb=$(df -BG --output=avail "$STAGE" | tail -1 | tr -d ' G')
-    if [ "$free_gb" -lt "$LOW_GB" ]; then
-        log "LOW DISK: $free_gb GB free in $STAGE (unfolded files are not shipped)"
+        if fold "$STAGE" "$STAGE_MBPS" --max-files "$PASS_FILES" --readers "$READERS" $order; then
+            order=
+        elif [ -z "$order" ]; then
+            log "FOLD FAILED: the next one starts at the newest file"
+            order=--newest-first
+            again=1
+        fi
     fi
     [ "$stopping" = 0 ] || break
-    if [ "$BACKLOG" -gt 0 ]; then
-        log "compact backlog $ROOT/raw (up to $BACKLOG)"
-        "$PY" -u "$TOOL" compact --raw "$ROOT/raw" --out "$ROOT" --newest-first \
-            --max-files "$BACKLOG" --readers 2 --batch "$BATCH" --max-read-mbps "$MBPS" 2>&1
+    set_aside "$STAGE" "$PASS_FILES" && again=1
+    unlock
+    log "$(nraw "$STAGE") raw file(s) in $STAGE," \
+        "$(df -BG --output=avail "$STAGE" | tail -1 | tr -d ' G') GB free"
+    [ "$stopping" = 0 ] || break
+    [ "$again" = 0 ] || continue
+    if [ "$BACKLOG" -gt 0 ] && [ "$(nraw "$BACKLOG_DIR")" -gt 0 ]; then
+        lock || break
+        gone=   # 1: the archiver writes to STAGE, and nobody here
+        if written "$STAGE" && ! written "$BACKLOG_DIR"; then gone=1; fi
+        log "compact backlog $BACKLOG_DIR (up to $BACKLOG)"
+        fold "$BACKLOG_DIR" "$MBPS" --newest-first --max-files "$BACKLOG" --readers 2 \
+            ${gone:+--include-open}
+        [ "$stopping" = 0 ] || break
+        set_aside "$BACKLOG_DIR" 1 ${gone:+--all} && again=1
+        unlock
     fi
     [ "$stopping" = 0 ] || break
+    [ "$again" = 0 ] || continue
+    log "pause $PAUSE s"
     sleep "$PAUSE" & wait $! || true
 done
 log "staging loop stopped on SIGTERM after a complete step"

@@ -1,13 +1,13 @@
 [Unit]
-Description=CHORD GNSS beam-cube archiver on cx40 (bufferRecv :11070 -> rawFileWrite on cs00)
-Documentation=file:///home/kvand/gnss/kotekan/scripts/gnss/site/cubearch_up.sh
+Description=CHORD GNSS beam-cube archiver on cx40 (bufferRecv :11070 -> raw files on the local disk)
+Documentation=file:///home/kvand/gnss/gnss-broker/scripts/gnss/site/cubearch_up.sh
 # This host only (see gnss-cubevm.target). The archiver of gnss-cubearch.service under its own
 # name, so that cf06's leg can drain while this one runs.
 ConditionHost=|cx40
 ConditionHost=|cx40.*
-# The binary and config are on the NFS home; the archive is on cs00, mounted here at
-# /mnt/cs00/data.
-RequiresMountsFor=/home/kvand /mnt/cs00/data
+# The binary and config are on the NFS home. The raw files go to this host's own disk, so cs00
+# may be away.
+RequiresMountsFor=/home/kvand
 Wants=network-online.target
 After=network-online.target remote-fs.target
 PartOf=gnss-cubevm.target
@@ -22,20 +22,26 @@ CPUAffinity=16-19 24-27 48-51 56-59
 # (E1:00.0, node 1), not device 0, the site standalone's A40.
 Environment=CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1
 # Generated with gen_chord_gnss_config.py --cube-archive-cores 16-19,24-27,48-51,56-59 (cx40's
-# ordinary node-1 cpus; the gather and the aggregator have the isolated ones), --rest-port 12148
-# and --cube-archive-dir straight onto cs00. It binds REST on 12148 (stack_components.sh):
-# kotekan's default 12048 is the site kotekan's on cx40.
-Environment=GNSS_CUBEARCH_CFG=/home/kvand/gnss/kotekan/config/generated/chord_gnss_cubearch_vm.yaml
-# Without the mount the archive directory is a path on the host's root disk, which the archive
-# (~780 GB/day) fills in hours, under the broker.
-ExecStartPre=/usr/bin/mountpoint -q /mnt/cs00/data
-ExecStartPre=/home/kvand/gnss/kotekan/scripts/gnss/site/cubearch_up.sh --check /home/kvand/gnss/kotekan/config/generated/chord_gnss_cubearch_vm.yaml
-ExecStart=/home/kvand/gnss/kotekan/scripts/gnss/site/run_component.sh cubearch
+# ordinary node-1 cpus; the gather and the aggregator have the isolated ones), --rest-port
+# 12148, --cube-archive-dir /var/tmp/kvand-cube/raw and --cube-archive-file-name gnss_cube_v2
+# (docs/CHORD_CUBE_ARCHIVE.md has the whole command). It binds REST on 12148
+# (stack_components.sh): kotekan's default 12048 is the site kotekan's on cx40.
+Environment=GNSS_CUBEARCH_CFG=/home/kvand/gnss/gnss-broker/config/generated/chord_gnss_cubearch_vm.yaml
+# The raw files (2.2 TB a day) are on the root disk, under the broker: cube_spool.py holds the
+# limits, its guard (cron) stops this unit when the disk runs low, and this refuses to start
+# with less than 800 GB free. After a stop by the guard (/var/tmp/kvand-cube/ARCHIVER_STOPPED)
+# start it again by hand.
+ExecStartPre=/usr/bin/python3 /home/kvand/gnss/gnss-broker/scripts/gnss/site/cube_spool.py room
+ExecStartPre=/home/kvand/gnss/gnss-broker/scripts/gnss/site/cubearch_up.sh --check /home/kvand/gnss/gnss-broker/config/generated/chord_gnss_cubearch_vm.yaml
+ExecStart=/home/kvand/gnss/gnss-broker/scripts/gnss/site/run_component.sh cubearch
 # The broker shares this host and must win. Judge the caps by
 # kotekan_buffer_recv_dropped_frame_total: the senders drop rather than block.
 Nice=5
 CPUQuota=200%
-MemoryMax=2G
+# MemoryMax also counts the page cache of the files written, and the receive buffer alone
+# (cube_buf) is ~4.9 GB. The unit sits at the limit; what it then drops is written-back pages of
+# older files, and the ~1 GB not yet written back (30 s of it) is far from it.
+MemoryMax=16G
 Restart=on-failure
 RestartSec=30
 StandardOutput=append:/var/tmp/gnss-logs/cubevm_arch.log

@@ -290,6 +290,11 @@ CUBE_MAX_BINS = 8
 # compactor's manifest holds one entry per file.
 CUBE_ARCHIVE_DIR = "/mnt/cs00/data/kvand/gnss_cube/raw"
 CUBE_ARCHIVE_FRAMES_PER_FILE = 3600
+# The archiver's receive buffer. The whole fleet sends ~410 frames/s (one per chain instance
+# per ~1 s window), and the writer lands them straight on NFS, where a commit can stall it for
+# seconds; bufferRecv drops whatever arrives while the buffer is full. 12288 frames ride
+# through ~30 s of stall at that rate (~4.9 GB at today's 396,120-B frame).
+CUBE_ARCHIVE_BUFFER_FRAMES = 12288
 
 # The aggregator's acquisition search. Threads for the aggregate half (parallel over Doppler
 # bins x coarse lags; the affinity set is widened to match, up to the pool). Fine-lag
@@ -4377,6 +4382,19 @@ def build_aggregator_instance(cfg, nodes, args, port, spds=8192):
             out[key]["channel_ids_max"] = n_union
     for spec in getattr(args, "aggregator_band_search", None) or []:
         _aggregator_band_search(cfg, nodes, args, out, cores, spec, nth, pool)
+    # Back to back, the L5 search ran 10 passes a second and CentiSpace's 24 (12-21), for a broker
+    # that reads the detections every 2 s. A miss holds the last detection for hold_snapshots
+    # passes, which at 5 was half a second and here would be 5 s.
+    interval = getattr(args, "aggregator_pass_interval_s", 0.0)
+    if interval > 0:
+        for stage in out.values():
+            if (
+                isinstance(stage, dict)
+                and stage.get("kotekan_stage") == "GnssChannelizedSearch"
+                and "pass_interval_s" not in stage  # SEARCH_BAND_STAGE's own
+            ):
+                stage["pass_interval_s"] = interval
+                stage["hold_snapshots"] = 1
     unknown = set(args.aggregator_nh_sync) - {
         s.partition(":")[0]
         for s in (args.aggregator_extra_search or [])
@@ -4553,9 +4571,7 @@ def build_cube_archive_instance(cfg, args, port):
         "cube_buf": {
             "kotekan_buffer": "standard",
             "metadata_pool": "gnss_pool",
-            # ~90 senders x ~1 frame/s: 512 frames (52 MB) absorb ~5 s of a writer stalled
-            # behind an NFS commit without pushing back on a sender.
-            "num_frames": 512,
+            "num_frames": args.cube_archive_buffer_frames,
             "frame_size": frame_bytes,
         },
         "cube_recv": {
@@ -6484,6 +6500,14 @@ def main():
         "other directory has used: continue_numbering starts it at 0000000",
     )
     ap.add_argument(
+        "--cube-archive-buffer-frames",
+        type=int,
+        default=CUBE_ARCHIVE_BUFFER_FRAMES,
+        help="frames in the archiver's receive buffer (--cube-archive-instance): how long the "
+        "writer may stall on the archive directory before bufferRecv drops frames "
+        "(default %(default)s, ~30 s of the fleet's ~410 frames/s)",
+    )
+    ap.add_argument(
         "--cube-archive-cores",
         help="logical CPUs the archiver instance may use, comma-separated "
         "(--cube-archive-instance). Default: runtime.cpu_affinity from "
@@ -6510,6 +6534,14 @@ def main():
         "kotekan's Stage reads cpu_affinity with a required get, so a core the host "
         "lacks fails the pin with EINVAL on each stage. A single-socket host wants all "
         "of its cpus listed.",
+    )
+    ap.add_argument(
+        "--aggregator-pass-interval-s",
+        type=float,
+        default=0.0,
+        help="data time between the starts of two passes of every aggregator search "
+        "(--aggregator-instance) that has no interval of its own (SEARCH_BAND_STAGE); above 0 "
+        "a missed detection is held for one pass more. Default 0: back to back.",
     )
     ap.add_argument(
         "--aggregator-pool-cores",

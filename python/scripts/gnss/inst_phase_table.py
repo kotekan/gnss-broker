@@ -17,9 +17,25 @@ a straight line through its solved channels inside the projected range). A lane 
 is carried by phi(f) - phi(f_src).
 
 The calibration is valid under the F-engine start it was made under (made_frame0). For data
-under another start every input's phase turns by 2 pi f n Ts, n its whole-sample steps since
-(fengine_steps.steps_between with pol_step: the table combines both pol halves); turned()
-refuses while a start in between is unmeasured, and the relay then sends no table.
+under another start every input's phase turns by 2 pi f n Ts, n its whole-sample steps since.
+Two ways to them:
+  turned()       the sum of the step table's rows (fengine_steps.steps_between with pol_step: the
+                 table combines both pol halves); refused while a start in between is unmeasured.
+  update_live()  fitted straight from the table to the trackers' element models under the present
+                 start, whatever happened in between. An element model is the table's phase
+                 negated plus one constant per band and pol half (each half's phase is pinned to
+                 the fleet reference, gnssSharedPin.hpp), so the steps that turn the table onto
+                 the models of many bands are the ones the inputs took. The watch
+                 (elem_shared_ref.py) runs it at every pass and keeps DIR/live.json, which
+                 the relay prefers.
+The models cannot tell the step of inputs 64-127 as a whole against 0-63 (pol_step): the pin
+hides it. It comes from the step table where its rows reach, and is taken as 0 for a start they
+do not ("pol_known_frame0" in the live table says since when). A carried lane loses little by a
+wrong one, 0.11 deg per MHz and sample between the halves. The directions of the protected and
+modelled sources take the table's phase itself, so there it is the whole 2 pi f n Ts: 135 deg
+per sample at 1202 MHz. A protected source's halves are separate vectors on the node; a
+modelled lane is one vector over both, wrong between them until the node has measured it in the
+channel, which takes the halves separately (scripts/gnss/site/model_sources.py).
 
   build CAL.npz OUT.json [--frame0 FILE] [--lo MHZ] [--hi MHZ]
   models TABLE.json OUT.json BAND:LO-HI [--models DIR] [--passes N] [--frame0 FILE]
@@ -29,9 +45,15 @@ refuses while a start in between is unmeasured, and the relay then sends no tabl
         band inside its range (8-14 deg rms on l3oc, b2b, l2c, l2of, b3i, 2026-11-27). Refused
         when those bands disagree with the table by more than MODEL_RMS_MAX_DEG, or when the
         table was made under another F-engine start than the models.
+  follow TABLE.json LIVE.json [--models DIR] [--steps STEPS.json] [--frame0 FILE] [--at UNIX]
+        One update_live() from the passes in DIR (the watch's elem_ref directory): LIVE.json is
+        written if the fit is good enough, and its quality is printed.
   show TABLE.json [--steps STEPS.json] [--data-frame0 N]
 """
 import argparse
+import bisect
+import collections
+import hashlib
 import json
 import math
 import os
@@ -61,6 +83,46 @@ MODEL_CHECK_MHZ = {
     "b3i": 1268.52,
 }
 MODEL_RMS_MAX_DEG = 25.0
+
+# update_live: a band is compared with the table where a knot lies this near on either side.
+NEAR_MHZ = 5.0
+FOLLOW_MAX_STEP = 24  # samples either way: the sum over the starts since the calibration
+# A table is good enough when, in each pol half, it holds for at least fengine_steps.MIN_FIT of
+# the inputs that its source holds and the models read (each at MIN_SCORE), the bands kept lie on
+# at least MIN_CARRIERS carriers, their median rms is at most FOLLOW_RMS_MAX_DEG, and at least
+# MIN_TOGETHER of the inputs moved as the input before them did. Over the 397 passes of
+# 2026-12-21/22 the rms is 8-16 deg for the calibration of 12-16 and up to 21 for that of 11-27.
+#
+# The rms does not show that a calibration belongs to these inputs: with steps of up to
+# FOLLOW_MAX_STEP either way, one whose inputs are in random order reads 13-20 deg too, for an
+# overlap^2 of 0.8 with the right table. Its steps do show it. A start moves a board, or part of
+# one, together: over each of the 14 starts measured 2026-11-25 to 12-20 at least 0.65 of the
+# inputs moved as the input before them. Of the steps that fit inputs in random order at most
+# 0.17 are those of the input before, or 0.43 in the worse half with whole boards exchanged.
+#
+# Every start splits the boards further, so the share over the sum of many starts falls for the
+# right table as well: below 0.5 in 1 % of the sums of two of those starts, 3 % of three and
+# about half of ten. It is therefore counted from steps already known (update_live): those of
+# the last live table, or the zeros of a calibration not used before, carried on by the step
+# table where its rows reach.
+MIN_CARRIERS = 4
+FOLLOW_RMS_MAX_DEG = 20.0
+MIN_TOGETHER = 0.5
+# An input's step is the one that most of the last VOTES passes (an hour) were sure of. It is
+# settled when at least MIN_VOTES of them were, SETTLED of those of the same step: an input with
+# noise between two steps changes by itself, and seldom two of them in one pass.
+VOTES = 12
+MIN_VOTES = 3
+SETTLED = 0.9
+MIN_MOVED = 2
+# Nothing in the fit can tell models that still hold the phase from before a start: they follow
+# the steps of the start before as well as the right ones follow theirs. What keeps them out is
+# time (elem_shared_ref.fresh_models), and this: until MIN_MOVED settled inputs are seen to have
+# moved, a start is not believed for STILL_S.
+STILL_S = 2400.0
+# What the live table's "follow" holds, all of it read by update_live or the relay.
+FOLLOW = ("sha1", "steps", "passes", "pol_known_frame0", "moved", "checked", "quality", "poor")
+QUALITY = ("score", "median_rms_deg", "astray", "unread")
 
 
 LAT = math.radians(
@@ -128,9 +190,17 @@ def turned(table, steps_table, data_frame0):
     """The table's knots turned to data under `data_frame0` by the steps since its start: a copy
     with made_frame0 replaced by data_frame0. An input a row in between did not read becomes
     None. Raises ValueError when the steps (or a pol_step) between are not measured."""
-    steps = fengine_steps.steps_between(
-        steps_table, table["made_frame0"], data_frame0, pol_step=True
+    return turned_by(
+        table,
+        fengine_steps.steps_between(
+            steps_table, table["made_frame0"], data_frame0, pol_step=True
+        ),
+        data_frame0,
     )
+
+
+def turned_by(table, steps, data_frame0):
+    """turned() by the steps given, one per input (None = not known)."""
     ts = table["adc_sample_ns"] * 1e-9
     out = dict(table, made_frame0=data_frame0, turned_from=table["made_frame0"])
     out["phase_deg"] = []
@@ -149,7 +219,8 @@ def turned(table, steps_table, data_frame0):
 
 def phase_at(table, fid):
     """Per input, the table's phase (radians) at fid, linear between the knots on either side
-    that hold the input (the nearer knot's value outside them); NaN for an input no knot holds."""
+    that hold the input (the nearer knot's value outside them); NaN for an input no knot holds.
+    A row per channel for a list of them."""
     fids = np.asarray(table["fids"], dtype=float)
     P = np.array(
         [
@@ -157,13 +228,13 @@ def phase_at(table, fid):
             for row in table["phase_deg"]
         ]
     )
-    out = np.full(P.shape[1], np.nan)
+    out = np.full(np.shape(fid) + (P.shape[1],), np.nan)
     for i in range(P.shape[1]):
         ok = np.isfinite(P[:, i])
         if not ok.any():
             continue
         x, y = fids[ok], np.unwrap(P[ok, i])
-        out[i] = np.interp(fid, x, y)
+        out[..., i] = np.interp(fid, x, y)
     return out
 
 
@@ -214,6 +285,360 @@ def from_models(table, passes, band, lo_fid, hi_fid):
     return out, rms
 
 
+def _gained(table, models, freqs):
+    """What each input's phase gained since the table, by the models ({band: complex vector, NaN
+    where an input is not read}): (bands, their carriers in Hz, phases[b][i] in radians), over
+    the bands with a knot within NEAR_MHZ on either side. Each band and pol half carries a
+    constant of its own."""
+    fids, bands = table["fids"], []
+    for band in sorted(set(models) & set(freqs)):
+        fid = freqs[band] / CH_HZ
+        j = bisect.bisect_left(fids, fid)
+        if 0 < j < len(fids) and (fids[j] - fids[j - 1]) * CH_HZ <= 2e6 * NEAR_MHZ:
+            bands.append(band)
+    if len(bands) < fengine_steps.MIN_BANDS:
+        raise ValueError("%d bands to compare the table with" % len(bands))
+    carriers = np.array([freqs[b] for b in bands])
+    phases = -np.angle([models[b] for b in bands]) - phase_at(table, carriers / CH_HZ)
+    return bands, carriers, phases
+
+
+def _halves(n):
+    return slice(0, n // 2), slice(n // 2, n)
+
+
+def _held(table):
+    """The inputs some knot of the table holds, as a mask."""
+    return np.isfinite(phase_at(table, table["fids"][0]))
+
+
+def _at_rest(steps, sure, was):
+    """One pol half's steps less the step that most of the sure inputs share against `was`: the
+    zero of a row of the step table, the largest group of inputs that did not move."""
+    moved = (steps - was)[sure & np.isfinite(was)]
+    if not len(moved):
+        moved = steps[sure]
+    return steps - collections.Counter(moved.tolist()).most_common(1)[0][0]
+
+
+def _floats(steps, n):
+    if steps is None:
+        return np.full(n, np.nan)
+    return np.array([np.nan if s is None else s for s in steps], dtype=float)
+
+
+def _ints(steps):
+    return [int(s) if np.isfinite(s) else None for s in steps]
+
+
+def _votes(passes, n):
+    """Per input, the steps its last passes were sure of, oldest first. A pass is [its time,
+    the time of the first pass it counts together with, the step of every input it was sure of
+    (None = not)]; these are the last VOTES of those that count together with the last one."""
+    last = [p for p in passes if p[1] == passes[-1][1]][-VOTES:]
+    return [[p[2][i] for p in last if p[2][i] is not None] for i in range(n)]
+
+
+def _vote(votes):
+    """The step most of an input's votes are for, the newest of equals; None without votes."""
+    return max(reversed(votes), key=votes.count) if votes else None
+
+
+def _moved(steps, sure, votes):
+    """The sure inputs that left the step their votes were settled on (SETTLED), but for a step
+    that most of the pol half took."""
+    settled = [
+        v if len(v) >= MIN_VOTES and v.count(_vote(v)) >= SETTLED * len(v) else []
+        for v in votes
+    ]
+    was, out = _floats([_vote(v) for v in settled], len(votes)), []
+    for half in _halves(len(votes)):
+        now = _at_rest(steps[half], sure[half], was[half])
+        moved = sure[half] & np.isfinite(was[half]) & (now != was[half])
+        out += (half.start + np.flatnonzero(moved)).tolist()
+    return out
+
+
+def fit_steps(table, models, freqs, was=None):
+    """The whole-sample steps of every input from the table to the models: (steps, sure,
+    {band: [rms of each pol half with the band left out, deg]}). Each half's zero is its
+    largest group of inputs at rest against `was` (steps from the table to an earlier start, or
+    the step table's), so the step between the halves is that of `was`. An input whose step is
+    not sure, or that the models do not read, keeps the one in `was`, whether that fits or not
+    (judge tells which); without one it has its best step, NaN where none fits. Raises
+    ValueError when no step can be told."""
+    bands, carriers, phases = _gained(table, models, freqs)
+    was = _floats(was, table["n_inputs"])
+    steps, sure = np.full(len(was), np.nan), np.zeros(len(was), dtype=bool)
+    left_out = {b: [] for b in bands}
+    for half in _halves(len(was)):
+        n, scores, ok, _good, rms = fengine_steps.fit_left_out(
+            phases[:, half], carriers, table["adc_sample_ns"], FOLLOW_MAX_STEP
+        )
+        if not ok.any():
+            raise ValueError("%d bands tell no input's step" % len(bands))
+        n = _at_rest(n.astype(float), ok, was[half])
+        n[~(scores >= fengine_steps.MIN_SCORE)] = np.nan
+        steps[half] = np.where(ok | np.isnan(was[half]), n, was[half])
+        sure[half] = ok
+        for band, r in zip(bands, rms):
+            left_out[band].append(None if np.isnan(r) else round(float(r), 1))
+    return steps, sure, left_out
+
+
+def judge(table, steps, base, held, models, freqs):
+    """How well the models follow the table, which is its source turned by `steps`, per pol half:
+    the inputs read (by the models, of those the source holds: `held`) and those within the
+    table (fengine_steps.MIN_SCORE; one without a step is not), the mean score, each band's rms
+    (deg) over the inputs the table holds, the bands left aside because they are well off the
+    others, the median rms and the number of carriers of the rest, and the share of inputs that
+    moved from the steps `base` as the one before them did ("together"; one without a step in
+    both is passed over). "astray" lists the inputs read that are not within it,
+    "unread" those the source holds that are not read."""
+    bands, carriers, phases = _gained(table, models, freqs)
+    seen = np.isfinite([models[b] for b in bands])
+    q = {k: [] for k in ("read", "within", "score", "bands_out", "carriers")}
+    q.update(rms_deg={b: [] for b in bands}, median_rms_deg=[], together=[])
+    q.update(astray=[], unread=[])
+    change = _floats(steps, len(held)) - _floats(base, len(held))
+    for half in _halves(len(held)):
+        scores, good, rms = fengine_steps.check_steps(
+            phases[:, half], carriers, table["adc_sample_ns"], [0] * (len(held) // 2)
+        )
+        by = good if good.any() else ~good  # no band is good if the table holds no input
+        read = held[half] & (seen[by][:, half].sum(axis=0) >= fengine_steps.MIN_BANDS)
+        within = read & (np.nan_to_num(scores) >= fengine_steps.MIN_SCORE)
+        q["read"].append(int(read.sum()))
+        q["within"].append(int(within.sum()))
+        q["astray"] += (half.start + np.flatnonzero(read & ~within)).tolist()
+        q["unread"] += (half.start + np.flatnonzero(held[half] & ~read)).tolist()
+        scores = scores[np.isfinite(scores)]
+        q["score"].append(round(float(scores.mean()), 3) if len(scores) else None)
+        q["bands_out"].append([b for b, g in zip(bands, good) if not g])
+        kept = np.sort(carriers[good])
+        q["carriers"].append(
+            int((np.diff(kept, prepend=-1e30) > fengine_steps.CARRIER_HZ).sum())
+        )
+        for band, r in zip(bands, rms):
+            q["rms_deg"][band].append(None if np.isnan(r) else round(float(r), 1))
+        kept = rms[good]
+        q["median_rms_deg"].append(round(float(np.median(kept)), 1) if len(kept) else None)
+        n = change[half][np.isfinite(change[half])]
+        q["together"].append(
+            round(float(np.mean(n[1:] == n[:-1])), 2) if len(n) > 1 else 0.0
+        )
+    return q
+
+
+def poor(q):
+    """Why a judge()d table is not good enough, "" if it is."""
+    why = []
+    for i, half in enumerate(("0-63", "64-127")):
+        if q["within"][i] < max(1, fengine_steps.MIN_FIT * q["read"][i]):
+            why.append(
+                "%d of the %d inputs read in %s follow it"
+                % (q["within"][i], q["read"][i], half)
+            )
+        if q["carriers"][i] < MIN_CARRIERS:
+            why.append("%d carriers read %s" % (q["carriers"][i], half))
+        rms = q["median_rms_deg"][i]
+        if rms is None or rms > FOLLOW_RMS_MAX_DEG:
+            why.append("the bands are %s deg off it in %s" % (rms, half))
+        if q["together"][i] < MIN_TOGETHER:
+            why.append(
+                "only %.2f of the inputs in %s moved as the input before did, so it is not "
+                "of these inputs" % (q["together"][i], half)
+            )
+    return "; ".join(why)
+
+
+def load_live(path, start=None):
+    """The live table (update_live), or None: no file that update_live wrote, or with `start`
+    one for another start."""
+    try:
+        with open(path) as f:
+            live = json.load(f)
+        follow, n = live["follow"], live["n_inputs"]
+        whole = (
+            all(k in follow for k in FOLLOW)
+            and all(k in follow["quality"] for k in QUALITY)
+            and isinstance(follow["moved"], dict)
+            and len(follow["steps"]) == n
+            and len(follow["passes"]) > 0
+            and all(len(steps) == n for _t, _since, steps in follow["passes"])
+            and len(live["phase_deg"]) == len(live["fids"]) > 0
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return live if whole and start in (None, live["made_frame0"]) else None
+
+
+def live_path(source):
+    """The live table's file, beside the calibration's table it is made from."""
+    return os.path.join(os.path.dirname(source), "live.json")
+
+
+def update_live(source_path, path, models, freqs, steps_table, start, now):
+    """Keep the live table at `path`: the table at source_path turned to the F-engine start
+    `start` by the models read under it (elem_shared_ref.fresh_models). Returns (lines, notes):
+    lines need a person, notes say what was done.
+
+    The live table is fitted (fit_steps) at every pass, judged and written, through a rename,
+    only when it is good enough (poor). An input's step is the one that most of the last passes
+    were sure of ("passes"): with few bands to go by, a step 5 or 8 away can fit as well. An
+    input that does not follow the models with it ("astray") is sent without a phase. The passes
+    count anew under a new start, and when the models no longer follow the table; an input that
+    is not read then has no phase until it is, unless the step table has its step. When settled
+    inputs change their step together under one start, a line says so, and "moved" keeps when
+    each last did: the F-engine may have started again without the frame0 file saying so. The
+    steps of a source made under `start` are 0, whatever is fitted. A new source replaces the
+    old one's table as soon as it is good enough. A table that is not good enough is not
+    written; the one there stays (the steps do not change under one start, so it is the models
+    that are the likelier wrong), with "poor" in it saying why the models do not follow it.
+    Raises ValueError, the file untouched, when too few bands are read to judge it.
+
+    The live table is a table made under `start`, so a copy of it can take the source's place."""
+    with open(source_path, "rb") as f:
+        text = f.read()
+    source, sha1 = json.loads(text), hashlib.sha1(text).hexdigest()
+    held = _held(source)
+    last = load_live(path)
+    ours = last is not None and last["follow"]["sha1"] == sha1
+    live = last if last is not None and last["made_frame0"] == start else None
+    moved_at = dict(live["follow"]["moved"]) if live is not None else {}
+    lines, notes = [], []
+    utc = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+
+    # The passes a move is seen against: for a new start those before it. The frame0 file comes
+    # minutes after a start, and the passes in between were taken under the old one's name.
+    passes = last["follow"]["passes"] if ours else []
+    seen = passes if live is not None else [p for p in passes if p[0] < start]
+    votes = _votes(seen, len(held))
+
+    # The steps the fit rests on (was): the step table's where its rows reach, else the last
+    # start's. Those that MIN_TOGETHER counts from (base): the last start's, or the source's
+    # zeros, and the step table's rows since (with no pol_step: it moves a half as one).
+    was, known = None, source["made_frame0"]
+    base, base_start = np.zeros(len(held)), source["made_frame0"]
+    still = live is None and now < start + STILL_S
+    if ours:
+        was, known = last["follow"]["steps"], last["follow"]["pol_known_frame0"]
+        base, base_start = _floats(was, len(held)), last["made_frame0"]
+        if live is None and passes[-1][1] >= start:  # fitted anew since the start
+            was = [_vote(v) for v in votes]
+            if any(votes):
+                base = _floats(was, len(held))
+    try:
+        rows = fengine_steps.steps_between(steps_table, base_start, start)
+        base = base + _floats(rows, len(held))
+    except ValueError:
+        pass
+    try:
+        was = fengine_steps.steps_between(
+            steps_table, source["made_frame0"], start, pol_step=True
+        )
+        known, still = start, False
+    except ValueError:
+        pass
+
+    broken = ""  # why the table in use is not good enough
+    if live is not None:
+        used = live["follow"]["steps"]  # judged against themselves: they were accepted
+        q = judge(live, used, used, held if ours else _held(live), models, freqs)
+        broken = poor(q)
+    since = now
+    if live is not None and ours and not broken:
+        if known == last["follow"]["pol_known_frame0"]:  # else the zero of a half has moved
+            since = passes[-1][1]
+    out, why = None, ""
+    try:
+        steps, sure, left_out = fit_steps(source, models, freqs, was)
+        moved = _moved(steps, sure, votes)
+        if still and len(moved) < MIN_MOVED:
+            raise ValueError("no input is seen to have moved since the start before")
+        if live is not None and len(moved) >= MIN_MOVED:
+            lines.append(
+                "inputs %s changed their step under one start (%d): the F-engine may have "
+                "started again" % (", ".join(map(str, moved)), start)
+            )
+            moved_at.update({str(i): now for i in moved})
+        passes = passes + [[now, since, _ints(np.where(sure, steps, np.nan))]]
+        for i, v in enumerate(_votes(passes, len(held))):
+            if v:
+                steps[i] = _vote(v)
+        if source["made_frame0"] == start:
+            steps = np.zeros(len(held))
+        steps[~held] = np.nan  # a row of the step table may hold more inputs
+        out = turned_by(source, _ints(steps), start)
+        new = judge(out, _ints(steps), base, held, models, freqs)
+        steps[new["astray"]] = np.nan
+        if since == now and known != start:  # theirs is a step from before
+            steps[new["unread"]] = np.nan
+        out = turned_by(source, _ints(steps), start)
+        new = judge(out, _ints(steps), base, held, models, freqs)
+        why = poor(new)
+    except ValueError as e:
+        why = str(e)
+
+    def write(table, **follow):
+        table = dict(table, follow=dict(table.get("follow", {}), **follow))
+        with open(path + ".tmp", "w") as f:
+            json.dump(table, f)
+        os.replace(path + ".tmp", path)
+
+    if not why:
+        write(
+            out,
+            source=source_path,
+            sha1=sha1,
+            steps=_ints(steps),
+            passes=passes[-2 * VOTES :],
+            pol_known_frame0=known,
+            moved=moved_at,
+            checked=now,
+            checked_utc=utc,
+            quality=dict(new, left_out_deg=left_out),
+            poor="",
+        )
+        what = "the instrumental phase table for the start %d, from %s (Tau A %s)" % (
+            start,
+            source_path,
+            source.get("t_tr_utc"),
+        )
+        if live is not None and ours and broken:
+            lines.append(what + ": fitted again, the models had left it: " + broken)
+        elif live is None or not ours:
+            notes.append(what + ": %s deg rms" % new["median_rms_deg"])
+        elif _ints(steps) != last["follow"]["steps"]:
+            pairs = enumerate(zip(last["follow"]["steps"], _ints(steps)))
+            notes.append(
+                "the instrumental phase table, by most passes: "
+                + ", ".join("input %d %s -> %s" % (i, a, b) for i, (a, b) in pairs if a != b)
+            )
+        if known != start:
+            lines.append(
+                "the instrumental phase table takes the step of inputs 64-127 against 0-63 as "
+                "0 since the start %d: the step table does not hold it (pol_step)" % known
+            )
+    elif live is None:
+        lines.append(
+            "no instrumental phase table for the F-engine start %d: %s" % (start, why)
+        )
+    elif broken:
+        write(live, moved=moved_at, poor=broken)
+        lines.append(
+            "the models do not follow the instrumental phase table (%s), and it is not "
+            "fitted again: %s" % (broken, why)
+        )
+    else:
+        write(live, moved=moved_at, checked=now, checked_utc=utc, quality=q, poor="")
+        if not ours:
+            lines.append(
+                "the instrumental phase table %s is not used: %s" % (source_path, why)
+            )
+    return lines, notes
+
+
 def main():
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -232,6 +657,13 @@ def main():
     m.add_argument("--models", default=MODELS)
     m.add_argument("--passes", type=int, default=12)
     m.add_argument("--frame0", default=FRAME0)
+    w = sub.add_parser("follow")
+    w.add_argument("table")
+    w.add_argument("live")
+    w.add_argument("--models", default=os.path.dirname(MODELS))
+    w.add_argument("--steps", default=fengine_steps.TABLE)
+    w.add_argument("--frame0", default=FRAME0)
+    w.add_argument("--at", type=float, help="as at this unix time (default now)")
     s = sub.add_parser("show")
     s.add_argument("table")
     s.add_argument("--steps", default=fengine_steps.TABLE)
@@ -253,6 +685,27 @@ def main():
                 tab["t_tr_utc"],
             )
         )
+        return
+    if a.cmd == "follow":
+        # Imported here: elem_shared_ref imports this module.
+        import elem_shared_ref
+
+        now = a.at or time.time()
+        start = start_of(a.frame0, now)
+        models = elem_shared_ref.fresh_models(a.models, start, now)
+        lines, notes = update_live(
+            a.table,
+            a.live,
+            models,
+            elem_shared_ref.band_freqs(),
+            fengine_steps.load(a.steps),
+            start,
+            now,
+        )
+        print("\n".join(lines + notes))
+        live = load_live(a.live, start)
+        if live is not None:
+            print(json.dumps(live["follow"]))
         return
     with open(a.table) as f:
         tab = json.load(f)

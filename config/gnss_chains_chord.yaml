@@ -40,6 +40,19 @@ common:
     # the chains whose code is longer than gps_l5's 1 ms window (gw_1202, gps_l2c, gal_e1c, ...)
     # bootstrap their clock at once and do not wait for the fit to re-measure it.
     clock-mod-store: /var/tmp/gnss-logs/clock_mod_epoch.json
+    # Not a chain flag: each node's address on the 25 GbE data network, where the broker's REST
+    # calls, the gather's set_trim posts and the nav-symbol and lane relays connect
+    # (gnss_broker/transport.py). The host names resolve to the 1 GbE site network, which other
+    # hosts' traffic saturates; URLs, logs and stores keep the names.
+    node-addrs:
+        cx19: 10.225.1.19
+        cx27: 10.225.1.27
+        cx42: 10.225.1.42
+        cx43: 10.225.1.43
+        cx44: 10.225.1.44
+        cx47: 10.225.1.47
+        cx51: 10.225.1.51
+        cx52: 10.225.1.52
   # -- the receiver: one telescope, one site, one F-engine --
     # A gnss node: the first choice for bare stage names and time0-endpoint, not a dependency
     # (#200): the anchor falls back to any tracker host and `combiner` to dll-combiners.
@@ -191,6 +204,11 @@ common:
   # accumulated since each GET. Falls back to /get_records when the gather has no windows for
   # the chain.
     telem-coherent: true
+    # fleet_coherent's answer from the gather's C++ (get_coherent). The mode file, read every pass,
+    # overrides the flag without a restart: "off", "shadow" or "arm", then chain=mode exceptions.
+    # Without the file the flag holds: 0 = computed here.
+    coherent-cpp: 0
+    coherent-cpp-mode-file: /var/tmp/gnss-logs/coherent_cpp_mode
   # Take the comb DLL's per-PRN taps and the prompt C/N0's per-record series from the gather's
   # C++ reduction (<fleet-trim-url>/get_taps, /get_rec_taps) instead of walking the gathered
   # frames in Python. 0 = off, 2 = on; only chains that set fleet-trim-url use it.
@@ -757,6 +775,10 @@ chains:
         rrate-feed-applied: 0
         rrate-coarse-deweight: 1.0
         rrate-command: true
+    # Every element poll (20 s) goes to the archive, not one in three: the per-element maps
+    # need about 0.3 deg cells, and rows 60 s apart are ~8 deg apart along a pass. No more
+    # GETs; the day file grows from ~1.5 to ~4.5 GB.
+        element-archive-every-s: 0
         trackers: fleet
         combiner: fleet
         spectrum-endpoints: fleet

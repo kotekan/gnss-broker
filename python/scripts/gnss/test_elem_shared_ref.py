@@ -20,7 +20,9 @@ kept before it and the bands whose models have settled after it (retrying every 
 a reference entry made under an earlier start by them, unless the models then fit the entry
 worse. A pass with a frozen instance (a boresight transit) is not used for a band. Until the row
 is measured, re-posts of entries made under an earlier start, and re-takes, are held. An entry it
-replaces is kept in DIR/replaced.
+replaces is kept in DIR/replaced. A start that a newer one supersedes before it was measured leaves
+the chain, and the newer one is measured from the models kept before both. The instrumental phase
+table is kept for the newest start from the same models.
 """
 import argparse
 import contextlib
@@ -40,6 +42,7 @@ import yaml
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import elem_shared_ref as esr  # noqa: E402
 import fengine_steps  # noqa: E402
+import inst_phase_table  # noqa: E402
 
 N_HALF = 16  # elements per pol
 NODES = ("cx19", "cx27", "cx42", "cx43", "cx44", "cx51")
@@ -549,6 +552,7 @@ class TestWatchSteps(unittest.TestCase):
         self.frame0 = os.path.join(self.d, "frame0.json")
         self.steps = os.path.join(self.d, "sample_steps.json")
         self.out = os.path.join(self.d, "elem_ref")
+        self.inst_phase = ""  # no phase table to keep
         with open(self.frame0, "w") as fh:
             json.dump(
                 [
@@ -627,6 +631,7 @@ class TestWatchSteps(unittest.TestCase):
             hold="",
             frame0=self.frame0,
             steps=self.steps,
+            inst_phase=self.inst_phase,
         )
         with contextlib.redirect_stdout(io.StringIO()):
             esr.watch(a)
@@ -720,12 +725,207 @@ class TestWatchSteps(unittest.TestCase):
         for k in frozen:
             res[k]["shared_frozen"] = True
         esr.save_models(self.out, self.start, utc(self.start), res)
-        ((t, bands),) = esr.kept_passes(self.out, self.start, self.start + 1)
+        ((t, bands, frozen),) = esr.kept_passes(self.out, self.start, self.start + 1)
         self.assertEqual(sorted(bands), sorted(set(self.BANDS.values()) - {"l5"}))
         with open(os.path.join(self.out, "models", "%d.json" % t)) as fh:
             kept = json.load(fh)
         self.assertIn("l5", kept["bands"])  # the consensus of the others is kept
         self.assertEqual(kept["frozen"]["l5"], 2)
+
+    def test_two_starts_twenty_minutes_apart(self):
+        """The first is never measured. The second is, from the models kept before the first, and
+        entries made before both are turned."""
+        first = self.start - 1200
+        self.set_table("no row")
+        table = fengine_steps.load(self.steps)
+        fengine_steps.add_start(table, first, utc(first))
+        fengine_steps.save(table, self.steps)
+        self.set_ref(self.shape, first - 3600)
+        self.keep(first - 60, self.shape)
+        with open(self.frame0, "w") as fh:
+            json.dump(
+                [
+                    {"frame0_int": t, "start_utc": utc(t)}
+                    for t in (self.prev, first, self.start)
+                ],
+                fh,
+            )
+        after = self.stepped(self.moved)
+        # what the models held between the two starts belongs to neither side
+        self.keep(first + 600, self.stepped([2 * n for n in self.moved]))
+        self.keep(self.start + esr.AFTER_START_S + 10, after)
+        self.keep(self.start + esr.AFTER_START_S + 40, after)
+        self.set_fleet(after)
+        self.watch()
+        table = fengine_steps.load(self.steps)
+        row = table["rows"][-1]
+        self.assertEqual(
+            (row["frame0_int"], row["prev_frame0_int"], row["steps"]),
+            (self.start, self.prev, self.read),
+        )
+        self.assertEqual([r["frame0_int"] for r in table["removed_rows"]], [first])
+        auto = self.auto()
+        self.assertEqual(sorted(auto["auto"]), sorted(self.BANDS.values()))
+        # an entry taken between the two is known to be of the first
+        self.assertEqual(esr.made_under(table, {}, utc(first + 300)), first)
+
+    def unmeasured(self, first, kept):
+        """A step table whose last row, the start `first`, was not measured, and passes kept at
+        the times `kept`; then the newest start, measured if it can be. Returns the table."""
+        shutil.rmtree(self.out, ignore_errors=True)
+        self.set_table("no row")
+        table = fengine_steps.load(self.steps)
+        fengine_steps.add_start(table, first, utc(first))
+        fengine_steps.save(table, self.steps)
+        self.set_ref(self.shape, first + 3600)
+        for t in kept:
+            self.keep(t, self.shape)
+        after = self.stepped(self.moved)
+        self.keep(self.start + esr.AFTER_START_S + 10, after)
+        self.keep(self.start + esr.AFTER_START_S + 40, after)
+        self.set_fleet(after)
+        self.watch()
+        return fengine_steps.load(self.steps)
+
+    def test_a_start_that_can_never_be_measured_stays(self):
+        """2026-12-14 19:07:05Z: no models under it until the next start, and by then none were
+        kept from before it. It stays in the chain, so the starts after it can be measured, and
+        entries made under it are turned. The same when the passes before it are about to be
+        dropped (MODELS_KEEP_S)."""
+        for first, kept in (
+            (self.start - 50000, ()),
+            (self.start - 19000, (self.start - 19060,)),
+        ):
+            with self.subTest(first=first - self.start):
+                table = self.unmeasured(first, kept + (self.start - 60,))
+                self.assertEqual(
+                    [(r["frame0_int"], r["steps"]) for r in table["rows"][1:]],
+                    [(first, None), (self.start, self.read)],
+                )
+                self.assertNotIn("removed_rows", table)
+                self.assertEqual(
+                    sorted(self.auto()["auto"]), sorted(self.BANDS.values())
+                )
+
+    def test_a_pass_too_soon_after_a_start_measures_nothing(self):
+        """The models may still hold the phase from before that start."""
+        first = self.start - 1200
+        table = self.unmeasured(first, (first + 600,))
+        self.assertEqual([r["steps"] for r in table["rows"]], [None] * 3)
+
+    def test_fresh_models(self):
+        """A pass counts from AFTER_START_S on, for a frozen band from its last frozen pass
+        on; the last SETTLE_PASSES are averaged."""
+        after = self.stepped(self.moved)
+        self.keep(self.start - 60, self.shape)
+        self.keep(self.start + 600, self.shape)
+        res = self.fleet(after)
+        for (_node, stage), d in res.items():
+            d["shared_frozen"] = "b3i" in stage
+        self.assertTrue(any("b3i" in stage for _node, stage in res))
+        t = self.start + int(esr.AFTER_START_S)
+        esr.save_models(self.out, t - 100, utc(t - 100), res)
+        self.assertEqual(esr.fresh_models(self.out, self.start, t - 50), {})
+        self.keep(t, after)
+        got = esr.fresh_models(self.out, self.start, t)
+        self.assertEqual(sorted(got), ["l1ca", "l2c", "l2oc", "l5"])
+        self.assertTrue(np.isnan(got["l5"][self.DARK]))
+        for half in (slice(0, N_HALF), slice(N_HALF, None)):
+            g, want = np.nan_to_num(got["l5"][half]), after["l5"][half]
+            self.assertGreater(
+                abs(np.vdot(want, g)) / np.linalg.norm(want) / np.linalg.norm(g), 0.99
+            )
+        t += 800  # AFTER_START_S past b3i's frozen pass
+        self.keep(t, after)
+        self.assertIn("b3i", esr.fresh_models(self.out, self.start, t))
+        # and none is older than MODELS_FRESH_S
+        t += esr.MODELS_FRESH_S + 1
+        self.assertEqual(esr.fresh_models(self.out, self.start, t), {})
+
+    def test_models_that_do_not_learn_are_not_fresh(self):
+        """A band whose trackers hold no satellite is not marked frozen, but its models are those
+        of the pass before. Its time starts when they move again."""
+        old, after = self.fleet(self.shape), self.stepped(self.moved)
+        esr.save_models(self.out, self.start - 60, utc(self.start - 60), old)
+        t = self.start + int(esr.AFTER_START_S)
+        for at in (self.start + 200, t):
+            new = self.fleet(after)
+            new.update({k: v for k, v in old.items() if "b3i" in k[1]})
+            esr.save_models(self.out, at, utc(at), new)
+        others = sorted(set(self.BANDS.values()) - {"b3i"})
+        self.assertEqual(sorted(esr.fresh_models(self.out, self.start, t)), others)
+        self.keep(t + 300, after)
+        self.assertEqual(sorted(esr.fresh_models(self.out, self.start, t + 300)), others)
+        self.keep(t + 900, after)
+        self.assertIn("b3i", esr.fresh_models(self.out, self.start, t + 900))
+        # nor is a band known to learn from the first pass that is still kept
+        os.remove(os.path.join(self.out, "models", "%d.json" % (self.start - 60)))
+        os.remove(os.path.join(self.out, "models", "%d.json" % (self.start + 200)))
+        self.assertEqual(esr.fresh_models(self.out, self.start, t), {})
+
+    def phase_table(self):
+        """A calibration made under the start before, in self.inst_phase: the phases of the
+        shapes, less a constant per band."""
+        self.inst_phase = os.path.join(self.d, "inst_phase", "current.json")
+        os.makedirs(os.path.dirname(self.inst_phase))
+        rows = {}
+        for band, v in self.shape.items():
+            fid = self.freqs[band] / inst_phase_table.CH_HZ
+            deg = (-np.degrees(np.angle(v)) + 40.0).tolist()
+            rows[int(fid) - 2] = rows[int(fid) + 3] = deg
+        tab = {
+            "made_frame0": self.prev,
+            "adc_sample_ns": self.TS_NS,
+            "n_inputs": 2 * N_HALF,
+            "fids": sorted(rows),
+            "phase_deg": [rows[k] for k in sorted(rows)],
+            "t_tr_utc": utc(self.prev),
+        }
+        with open(self.inst_phase, "w") as fh:
+            json.dump(tab, fh)
+
+    def test_the_phase_table_is_kept_for_the_new_start(self):
+        """One pass AFTER_START_S after the start is enough, though the steps' row waits for
+        three: the table of the start before shows which inputs moved."""
+        self.phase_table()
+        self.set_table("no row")
+        live = inst_phase_table.live_path(self.inst_phase)
+        a = argparse.Namespace(dir=self.out, inst_phase=self.inst_phase)
+        self.keep(self.start - 1700, self.shape)
+        for t in (self.start - 700, self.start - 400, self.start - 100):
+            self.keep(t, self.shape)
+            esr.follow_phase_table(a, fengine_steps.load(self.steps), t, [], [])
+        self.assertIsNotNone(inst_phase_table.load_live(live, self.prev))
+        after = self.stepped(self.moved)
+        self.set_fleet(after)
+        cur = self.watch()
+        self.assertIsNone(fengine_steps.load(self.steps)["rows"][-1]["steps"])
+        out = inst_phase_table.load_live(live, self.start)
+        # the input no band reads may have moved too: it has no step until one does
+        self.assertEqual(out["follow"]["quality"]["unread"], [self.DARK])
+        want = [None if i == self.DARK else n for i, n in enumerate(self.moved)]
+        self.assertEqual(out["follow"]["steps"], want)
+        self.assertTrue(any("instrumental phase table" in n for n in cur["acted"]))
+        self.assertTrue(any("pol_step" in n for n in cur["alerts"]))
+
+    def test_no_phase_table_from_models_too_soon_after_the_start(self):
+        self.phase_table()
+        self.set_table("no row")
+        self.start += 600
+        with open(self.frame0, "w") as fh:
+            json.dump([{"frame0_int": self.start, "start_utc": utc(self.start)}], fh)
+        self.set_fleet(self.shape)
+        cur = self.watch()
+        self.assertTrue(any("no instrumental phase table" in n for n in cur["alerts"]))
+        self.assertFalse(os.path.exists(inst_phase_table.live_path(self.inst_phase)))
+
+    def test_a_phase_table_that_cannot_be_kept_stops_nothing(self):
+        self.inst_phase = os.path.join(self.d, "none", "current.json")
+        self.set_table([0] * (2 * N_HALF))
+        self.set_fleet(self.shape)
+        cur = self.watch()
+        self.assertIn("is not kept", cur["alerts"][0])
+        self.assertEqual(sorted(cur["bands"]), sorted(self.BANDS.values()))
 
     def test_retakes_are_held_until_the_steps_are_measured(self):
         self.set_table("no row")

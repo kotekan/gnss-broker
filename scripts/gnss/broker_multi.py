@@ -86,6 +86,8 @@ def load(path, cfg=None):
     common.pop("iface", None)
     # The Receiver's file for the clock-mod-epoch record (main), not a chain flag.
     common.pop("clock-mod-store", None)
+    # The process's connect addresses (node_addrs), not a chain flag.
+    common.pop("node-addrs", None)
     chains = cfg.get("chains") or {}
     if not chains:
         sys.exit("%s defines no chains" % path)
@@ -95,6 +97,15 @@ def load(path, cfg=None):
         merged.update(spec or {})
         out.append((name, flags(merged)))
     return out
+
+
+def node_addrs(cfg):
+    """common's node-addrs, {host: IP address}: every connection to that host goes to the
+    address (transport.install_dns_cache). Exits on a value that is not an IP address."""
+    try:
+        return transport.node_addrs(cfg)
+    except ValueError as e:
+        sys.exit(str(e))
 
 
 def run_chain(name, argv, rx, alive, pub=None):
@@ -183,7 +194,12 @@ def main():
                 break
     # Before any chain starts polling: an uncached DNS lookup can stall a chain thread for
     # the resolver's 5 s timeout (see transport.install_dns_cache).
-    transport.install_dns_cache()
+    addrs = node_addrs(cfg)
+    transport.install_dns_cache(addrs)
+    if addrs:
+        transport._log(
+            "node-addrs: %s" % ", ".join("%s at %s" % (h, a) for h, a in sorted(addrs.items()))
+        )
     pub = publish.FleetPublisher(port, transport._log) if port else None
     if pub:
         transport._log("fleet publisher shared by every chain on :%d" % port)

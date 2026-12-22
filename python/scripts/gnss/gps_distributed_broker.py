@@ -98,6 +98,7 @@ from gnss_broker.cli import (
     build_parser,
     _FROZEN,
     SIGNAL_IMPLIED,
+    check_coherent_cpp,
     parse_joint_consume,
     telem_gather_endpoint,
 )  # noqa: E402
@@ -245,6 +246,7 @@ def main(argv=None, rx=None, publisher=None):
                 "signal %s: FDMA, %d satellite carrier offsets from broadcast ephemeris"
                 % (args.signal, len(args.fdma_df))
             )
+    check_coherent_cpp(args)
     if args.transcript_write and args.transcript_read:
         ap.error("--transcript-write and --transcript-read are mutually exclusive")
     if args.transcript_write:
