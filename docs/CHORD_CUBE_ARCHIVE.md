@@ -148,7 +148,8 @@ written. A failure in the stage is counted and reported and never stops the fold
 no manifest, so `--redo` needs the day's phase12 files deleted with its L0. `provisional` = 1
 marks rows steered before the day's final broadcast file was archived (a fold hours behind real
 time). In the staging loop the stage is switched on by the environment: `PHASE_MODEL`,
-`PHASE_POSITIONS`, `PHASE_GEOM`, `PHASE_EL_MIN` (`cube_staging_loop.sh`). Cost, measured on a
+`PHASE_POSITIONS`, `PHASE_EL_MIN` (`cube_staging_loop.sh`); directions come from
+`gnss_geom_archive.py` (env `GEOM_PIN`: its cache of finished days). Cost, measured on a
 replay of real L0: about 0.26 ms of the fold's main thread per (sender, window) frame.
 
 ## 7. Changing the cube frame (archiver FIRST, then nodes)

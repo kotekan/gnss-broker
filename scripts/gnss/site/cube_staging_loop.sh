@@ -26,8 +26,9 @@
 # page cache no longer holds, so on a shared link both need a cap.
 # The phase stage (gnss_cube_phase.py: 12-window sums steered to each satellite, <ROOT>/phase12)
 # is on when the environment names an element model: PHASE_MODEL, PHASE_POSITIONS (by-dish
-# element positions), PHASE_GEOM (the directory of geom_archive.py), PHASE_EL_MIN (deg, 0).
-# With a path it cannot read the stage is off for the pass and the fold runs as without it.
+# element positions), PHASE_EL_MIN (deg, 0); GEOM_PIN, read by gnss_geom_archive.py, is the
+# cache of finished days' satellite tables. With a path it cannot read the stage is off for
+# the pass and the fold runs as without it.
 set -u
 PY=$1; TOOL=$2; STAGE=$3; ROOT=$4; BACKLOG=${5:-100}; PAUSE=${6:-30}; READERS=${7:-4}
 BATCH=${8:-12}; MBPS=${9:-0}; SHIP_MBPS=${10:-0}; RUNG_MBPS=${11:-0}
@@ -35,7 +36,7 @@ SELFDIR=$(cd "$(dirname "$0")" && pwd)   # cube_rungs.sh is this script's siblin
 PHASE=()
 if [ -n "${PHASE_MODEL:-}" ]; then
     PHASE=(--phase-model "$PHASE_MODEL" --phase-positions "${PHASE_POSITIONS:-}"
-           --phase-geom "${PHASE_GEOM:-}" --phase-el-min "${PHASE_EL_MIN:-0}")
+           --phase-el-min "${PHASE_EL_MIN:-0}")
 fi
 ZST=$ROOT/raw_zst
 LOW_GB=300

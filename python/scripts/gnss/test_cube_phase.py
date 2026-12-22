@@ -267,7 +267,7 @@ class TestInTheFold(unittest.TestCase):
         cc.raw.iter_frames = lambda path, want_arrays=True, expand=True: list(
             self.frames[os.path.basename(path)]
         )
-        gp.archive_geometry = lambda module_dir=None: geometry
+        gp.archive_geometry = lambda: geometry
         self.model = os.path.join(self.d, "model.json")
         self.positions = os.path.join(self.d, "positions.json")
         with open(self.model, "w") as fh:
@@ -314,7 +314,6 @@ class TestInTheFold(unittest.TestCase):
             "staged",
             phase_model=self.model,
             phase_positions=self.positions,
-            phase_geom=None,
             phase_el_min=0.0,
         )
         self.assertEqual(
@@ -353,7 +352,6 @@ class TestBadInputs(TestInTheFold):
             "nomodel",
             phase_model=os.path.join(self.d, "absent.json"),
             phase_positions=self.positions,
-            phase_geom=None,
             phase_el_min=0.0,
         )
         self.assertEqual(

@@ -529,7 +529,7 @@ def phase_stage(args, h5py):
             args.out,
             pos,
             bands,
-            gp.archive_geometry(module_dir=args.phase_geom),
+            gp.archive_geometry(),
             el_min_deg=args.phase_el_min,
             log=lambda m: print(m, file=sys.stderr, flush=True),
         )
@@ -1230,17 +1230,13 @@ def main():
         "--phase-model",
         default=None,
         help="an element model JSON (elem_ref's): also write the phase stage's 12-window "
-        "steered sums to <out>/phase12 (gnss_cube_phase.py). Off without it",
+        "steered sums to <out>/phase12 (gnss_cube_phase.py; directions from "
+        "gnss_geom_archive.py, env GEOM_PIN). Off without it",
     )
     p.add_argument(
         "--phase-positions",
         default=None,
         help="the by-dish element positions JSON the phase stage steers with",
-    )
-    p.add_argument(
-        "--phase-geom",
-        default=None,
-        help="the directory holding geom_archive.py, the phase stage's satellite directions",
     )
     p.add_argument(
         "--phase-el-min",

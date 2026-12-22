@@ -14,7 +14,7 @@ Rows of a file (one per (F-engine epoch, block, satellite) and flush):
   blk, prn, fe_utc0   the key: block id, satellite, and the F-engine epoch the window idx counts from
   utc0_ms             UTC ms of the first window added to this row
   nwin, nodir         windows added / not added (no direction, or the satellite below el_min)
-  orbit_src           the geometry's mark (geom_archive: 1 broadcast, 2 marked unhealthy, 3 predicted)
+  orbit_src           the geometry's mark (1 broadcast, 2 marked unhealthy, 3 predicted)
   provisional         1: steered with a table made before the day's final broadcast file was archived
   ref_id              which ref/<ref_id>/ (element phasors, positions) formed the array sum
   csum [bin, element] SUM over windows of the steered element against the X-pol array sum of its bin
@@ -74,16 +74,12 @@ def _unit(z):
     return z / np.maximum(np.abs(z), 1e-30)
 
 
-def archive_geometry(bore=(180.0, 62.70), module_dir=None):
-    """The default direction source: geom_archive.py (orbit archive only).
+def archive_geometry(bore=(180.0, 62.70)):
+    """The default direction source: gnss_geom_archive.py (the orbit archive only).
     -> f(day, system letter, prn[R], t_unix[R]) -> (unit vectors ENU [R, 3], NaN without an
     orbit; orbit_src [R]; True when the day's table was provisional, i.e. made before the
     day's final broadcast file was archived)."""
-    import sys
-
-    if module_dir and module_dir not in sys.path:
-        sys.path.insert(0, module_dir)
-    import geom_archive as ga
+    import gnss_geom_archive as ga
 
     def f(day, sys_, prn, t):
         g = ga.rows_geometry(day, sys_, prn, t, bore, guowang=False)
@@ -99,7 +95,7 @@ def archive_geometry(bore=(180.0, 62.70), module_dir=None):
 class DirectionCache:
     """Each satellite's direction through a day on a GRID_S grid, made by one call of the
     geometry and read by linear interpolation, so a frame costs one table lookup in place of
-    a geometry call. geom_archive is itself linear between minute midpoints, which are grid
+    a geometry call. gnss_geom_archive is itself linear between minute midpoints, which are grid
     points here, so nothing is lost. A grid point without an orbit is NaN."""
 
     GRID_S = 10.0
