@@ -723,7 +723,7 @@ class TelemClient(object):
         with self._lock:
             return dict(self._store.get(chain, {}).get(win, {}))
 
-    def coherent_source(self, chain, prns=None, n_win=8, lag=1):
+    def coherent_source(self, chain, prns=None, n_win=8, lag=1, wins=None):
         """The `got` structure fleet_coherent builds from /get_records, from telemetry instead.
 
         Returns (got, fleet_now_hop) with got = {inst: {prn: {hop: (A, energy)}}} where
@@ -733,11 +733,15 @@ class TelemClient(object):
 
         Records with zero energy are dropped exactly as /get_records drops them (a PRN that did
         not run is silence, not a row of zeros).
+
+        `wins`, when given, is the window indices to read, ascending, in place of the newest
+        `n_win` past `lag`: for a caller that must know which windows the answer is over (the
+        COH-CPP check asks the gather for the same ones).
         """
-        wins = self.windows(chain, lag=lag)
+        if wins is None:
+            wins = self.windows(chain, lag=lag)[-int(n_win) :]
         if not wins:
             return {}, 0
-        wins = wins[-int(n_win) :]
         want = None if prns is None else set(int(p) for p in prns)
         got = {}
         fleet_now = 0
