@@ -1,5 +1,5 @@
 {
- "digest": "fnv1a64:7feff8ccdbf265cb",
- "kotekan_commit": "b61e9611a150fcdeebdf48ce8cafe2f6e8a7b7d0",
+ "digest": "fnv1a64:3643093f550b3f7f",
+ "kotekan_commit": "8f76be0958fba1494f2914d520e6a1ec194eaa82",
  "source": "lib/stages/gnss/gnss_interface.json"
 }

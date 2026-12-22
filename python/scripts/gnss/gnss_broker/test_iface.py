@@ -56,6 +56,22 @@ CPP_DOUBLES = (
 # `kotekan --interfaces-json` from a build at the pinned commit. A sync adds the new golden's
 # entry here; an unrecorded golden fails test_digests_are_the_ones_kotekan_served.
 KOTEKAN_SERVED = {
+    # kotekan kv/pol-freeze-modes 8f76be095 (CUDA build on cf05): REST family elem_pol_freeze 1
+    # (GnssGpuRecordAssemble's set_elem_pol_freeze, four keys in get_elem_cal); nothing else moves.
+    "fnv1a64:3643093f550b3f7f": {
+        "cube": "fnv1a64:9d8189ee49526cd3",
+        "enums": "fnv1a64:ce7f87e79a2838f6",
+        "gpu_chain": "fnv1a64:1f5f16e80dbb5c93",
+        "metadata": "fnv1a64:ff0b089558622884",
+        "record.chan": "fnv1a64:df5e8f24a8e017fe",
+        "record.cmb": "fnv1a64:e049ac69f9ee836a",
+        "record.dir": "fnv1a64:631ae2d430c712e9",
+        "record.elem": "fnv1a64:b61468c5a83782d3",
+        "record.row": "fnv1a64:4239fbac4c03e51d",
+        "rest": "fnv1a64:e2466612a446d572",
+        "signals": "fnv1a64:7999ac5211c48612",
+        "telem": "fnv1a64:4fc6ec77e47425b8",
+    },
     # kotekan kv/seed-at-hop b61e9611a (CUDA build on cf06): REST family tracker 6 (/set_seeds
     # at_hop and doppler_rate2_hz_s2, get_prns seeds_staged and seeds_late); nothing else moves.
     "fnv1a64:7feff8ccdbf265cb": {
