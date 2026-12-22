@@ -733,9 +733,7 @@ COH_SATS = {
     3: CohSat(0.8),  # one sender's first records carry no energy (INVERTED)
     4: CohSat(1.0),  # strong, its common phase white in time
     5: CohSat(0.0),  # noise
-    7: CohSat(
-        0.9
-    ),  # the sender reaching its newest hop shares no window with the others
+    7: CohSat(0.9),  # the sender with its newest hop shares no window with the others
     9: CohSat(2.0, ramp=40.2, sky=0.05),  # a carrier rate off the bins' centres
     11: CohSat(1.0),  # two senders, fewer than min_inst
     12: CohSat(0.8, ramp=12.3, sky=0.3),  # records off one lattice: no rate
@@ -890,11 +888,8 @@ class _MainStream(CohStream):
     TWO_SENDERS = (11, ("cx19.0", "cx27.1"))
     DARK = (18, "cx19.1")
     BLANK = (18, 7, 1)  # (PRN, ago, slot) of a record that is zero on every sender
-    SPLIT = (
-        20,
-        "cx19.0",
-        "cx42.0",
-    )  # the older half of the windows, and the newer half
+    # (PRN, the sender with it in the older half of the windows, the one in the newer half)
+    SPLIT = (20, "cx19.0", "cx42.0")
     SHORT = (21, "cx42.0", 5)  # (PRN, sender, windows)
     EXACT = 24
     DARK_REF = (25, "cx19.0")
@@ -941,11 +936,8 @@ class _MainStream(CohStream):
         if prn == 12 and r % 2 == (0 if ago < 16 else 1):
             return 0.0, 0.0, 0.0
         if (prn, inst) == self.SPLIT[:2] and ago in (16, 17) and r == 3:
-            return (
-                0.0,
-                0.0,
-                0.0,
-            )  # as many hops as the newer half, whose newest two windows lack slot 3
+            # As many hops as the newer half has, whose newest two windows lack slot 3.
+            return 0.0, 0.0, 0.0
         if (prn, inst) in (self.DARK, self.DARK_REF) or (prn, ago, r) == self.BLANK:
             return 0.0, 0.0, en
         if prn == self.EXACT:
@@ -1142,9 +1134,8 @@ def coh_client(frames, depth=None, exclude=()):
     client = telem.TelemClient(host="127.0.0.1", port=0, depth=depth)
     transport.set_iface_fence((n + ":0", None) for n in exclude)
     try:
-        with contextlib.redirect_stderr(
-            io.StringIO()
-        ):  # the rejected frame, the re-base
+        # Its log lines for the rejected frame and the re-base are the fixture's doing.
+        with contextlib.redirect_stderr(io.StringIO()):
             for f in frames:
                 client._parse_and_store(f.buf, 0.0)
     finally:
@@ -1797,10 +1788,8 @@ def coh_fixture_problems(arm):
         bad = compare_coherent(ref, shaken, rel=1e-6)
         need(not bad, "%s: 1e-11 on the prompts moves %s" % (name, bad[:2]))
         key = json.dumps([stream, ref["coherent"]], sort_keys=True)
-        if name not in (
-            "a prefix fenced",
-            "win-hi, later ring",
-        ):  # these two are to match
+        # These two are to give the first case's answer.
+        if name not in ("a prefix fenced", "win-hi, later ring"):
             need(key not in seen, "%s and %s have one answer" % (name, seen.get(key)))
             seen[key] = name
     need(
