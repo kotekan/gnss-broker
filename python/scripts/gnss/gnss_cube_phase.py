@@ -1,0 +1,364 @@
+#!/usr/bin/env python3
+"""gnss_cube_phase.py (12-22, dtv): the phase stage of the cube fold (builds/pipeline_plan/PLAN.md).
+
+The fold (gnss_cube_compact.py cmd_compact) sees every (sender, 1-s window) frame once, with each
+live satellite's per-element sums coh[bin, element] in memory. PhaseStage.add(), called beside
+L0File.add(), steers each satellite's window to its direction, puts every element on the phase of the
+steered X-pol array sum of its own channel, and adds the result into the 12-window blocks rung 12
+uses (blk = window idx // 12). PhaseStage.flush(), called where the L0 files flush, appends the
+blocks to <out>/phase12/<pointing>/<sender>/<day>.h5 and forgets them, so the stage holds one
+flush interval of block sums (about 1/12 of what the L0 writer holds) and no second read of the
+1-s rows is ever needed for per-element phase.
+
+Rows of a file (one per (F-engine epoch, block, satellite) and flush):
+  blk, prn, fe_utc0   the key: block id, satellite, and the F-engine epoch the window idx counts from
+  utc0_ms             UTC ms of the first window added to this row
+  nwin, nodir         windows added / not added (no direction, or the satellite below el_min)
+  orbit_src           the geometry's mark (geom_archive: 1 broadcast, 2 marked unhealthy, 3 predicted)
+  csum [bin, element] SUM over windows of the steered element against the X-pol array sum of its bin
+  aband [bin, pol]    SUM of the array sum of each bin against the X-pol sum over this sender's bins
+  wsum [bin]          SUM of |X-pol array sum|
+A block that straddles a flush or a day is written as two rows with the same key: every column but
+utc0_ms and orbit_src is a plain sum, so a reader adds rows with equal (fe_utc0, blk, prn).
+
+The array sum is formed with one fixed phasor per element (an element model's, stored as
+ref_phasor): without it the instrument phases add at random and the reference is no better than
+one element. Chains whose system has no orbit here (GuoWang, CHORD's own combs) are skipped: a LEO
+moves too far within a 1-s unsteered window, its per-element phase comes from node-steered rows.
+
+A failure inside the stage never reaches the fold: add() and flush() catch, count and report it.
+The stage has no manifest of its own: a raw file folded twice (compact --redo) is added twice, so
+delete a day's phase12 files together with its L0 before folding it again.
+"""
+import calendar
+import json
+import os
+import time
+
+import numpy as np
+
+C_M_S = 299792458.0
+BLOCK_WINDOWS = 12
+VERSION = 1
+SYSTEMS = {"gps": "G", "gal": "E", "bds": "C", "glo": "R", "qzss": "J"}
+ROWS = (
+    ("blk", np.int64, ()),
+    ("prn", np.int16, ()),
+    ("fe_utc0", np.float64, ()),
+    ("utc0_ms", np.int64, ()),
+    ("nwin", np.int16, ()),
+    ("nodir", np.int16, ()),
+    ("orbit_src", np.int8, ()),
+    ("csum", np.complex64, ("b", "e")),
+    ("aband", np.complex64, ("b", 2)),
+    ("wsum", np.float32, ("b",)),
+)
+
+
+def chain_signal(chain):
+    """'cx19//gnss0_bds_b2b_n2assemble' -> 'bds_b2b' (the fold's chain label -> the signal)."""
+    stage = chain.partition("/")[2].strip("/")
+    name = stage[: -len("_n2assemble")] if stage.endswith("_n2assemble") else stage
+    return name.split("_", 1)[1] if "_" in name else name
+
+
+def _unit(z):
+    return z / np.maximum(np.abs(z), 1e-30)
+
+
+def archive_geometry(bore=(180.0, 62.70), module_dir=None):
+    """The default direction source: builds/beamdata_1220/geom_archive.py (orbit archive only).
+    -> f(day, system letter, prn[R], t_unix[R]) -> (unit vectors ENU [R, 3], NaN without an orbit;
+    orbit_src [R])."""
+    import sys
+
+    if module_dir and module_dir not in sys.path:
+        sys.path.insert(0, module_dir)
+    import geom_archive as ga
+
+    def f(day, sys_, prn, t):
+        g = ga.rows_geometry(day, sys_, prn, t, bore, guowang=False)
+        el, az = np.radians(g["el_deg"]), np.radians(g["az_deg"])
+        u = np.column_stack(
+            [np.cos(el) * np.sin(az), np.cos(el) * np.cos(az), np.sin(el)]
+        )
+        return u, np.asarray(g["orbit_src"], np.int8)
+
+    return f
+
+
+class DirectionCache:
+    """One satellite's direction through a day on a GRID_S grid, made by one call of the
+    geometry and read by linear interpolation, so a frame costs a table lookup per satellite
+    in place of a geometry call. geom_archive is itself linear between minute midpoints, which
+    are grid points here, so nothing is lost. A grid point without an orbit is NaN."""
+
+    GRID_S = 10.0
+    KEEP_DAYS = 3
+
+    def __init__(self, geometry):
+        self.geometry = geometry
+        self.days = {}  # day -> {(system, prn): (unit vectors [n, 3], orbit_src [n])}
+        self.t0 = {}  # day -> unix time of grid point 0
+
+    def _track(self, day, sy, prn):
+        d = self.days.get(day)
+        if d is None:
+            while len(self.days) >= self.KEEP_DAYS:  # the fold walks the days in order
+                self.days.pop(next(iter(self.days)))
+            d = self.days[day] = {}
+            self.t0[day] = calendar.timegm(time.strptime(day, "%Y%m%d")) - 60.0
+        v = d.get((sy, prn))
+        if v is None:
+            tg = self.t0[day] + self.GRID_S * np.arange(int(86520.0 / self.GRID_S) + 2)
+            v = d[(sy, prn)] = self.geometry(day, sy, np.full(len(tg), prn), tg)
+        return v
+
+    def at(self, day, sy, prns, t):
+        """-> (unit vectors [len(prns), 3], orbit_src) at unix time t."""
+        u = np.full((len(prns), 3), np.nan)
+        src = np.zeros(len(prns), np.int8)
+        for i, p in enumerate(prns):
+            tr, sr = self._track(day, sy, int(p))
+            x = (t - self.t0[day]) / self.GRID_S
+            j = int(x)
+            if 0 <= j < len(tr) - 1:
+                v = tr[j] * (1.0 - (x - j)) + tr[j + 1] * (x - j)
+                u[i] = v / np.sqrt(v @ v)
+                src[i] = max(sr[j], sr[j + 1]) if np.isfinite(u[i, 0]) else 0
+        return u, src
+
+
+class PhaseStage:
+    """See the module docstring. positions: [n_dish, 3] ENU metres, elements i and i + n_dish
+    share dish i. model: {signal band: [n_elem, 2] (re, im)} element phasors. geometry: a
+    callable as archive_geometry() returns."""
+
+    def __init__(
+        self, h5py, out, positions, model, geometry, el_min_deg=0.0, log=print
+    ):
+        self.h5py, self.out, self.log = h5py, out, log
+        self.dirs = DirectionCache(geometry)
+        self.pos = np.asarray(positions, float)
+        self.model = {k: np.asarray(v, float) for k, v in model.items()}
+        self.sin_min = float(np.sin(np.radians(el_min_deg)))
+        self.el_min_deg = float(el_min_deg)
+        self.acc = {}  # (pointing, sender, day) -> {(fe_utc0, blk, prn): row lists}
+        self.meta = {}  # (pointing, sender, day) -> attributes of a new file
+        self.senders = {}  # chain -> (system, band, fhz, phasor) or None (skipped)
+        self.stats = dict(frames=0, windows=0, nodir=0, rows=0, errors=0, skipped=0)
+
+    # -- one sender's constants ------------------------------------------------------------
+    def _sender(self, h, a):
+        chain = h["chain"]
+        if chain in self.senders:
+            return self.senders[chain]
+        sig = chain_signal(chain)
+        sy = SYSTEMS.get(sig.split("_")[0])
+        band = sig if sig in self.model else sig.split("_", 1)[-1]
+        info = None
+        if sy is None or band not in self.model:
+            self.log(
+                "phase stage: %s skipped (no orbit system or element model)" % chain
+            )
+        elif h["n_elem"] != 2 * len(self.pos) or len(self.model[band]) != h["n_elem"]:
+            self.log("phase stage: %s skipped (%d elements)" % (chain, h["n_elem"]))
+        else:
+            g = self.model[band]
+            lo = np.asarray(a["freq_id_lo"], float)
+            hi = np.asarray(a["freq_id_hi"], float)
+            # freq id k is at k * 3200/16384 MHz
+            fhz = 0.5 * (lo + hi) * 3200.0e6 / 16384.0
+            gc = np.conj(_unit(g[:, 0] + 1j * g[:, 1])).astype(np.complex64)
+            info = (sy, band, fhz, gc)
+        self.senders[chain] = info
+        return info
+
+    # -- one (sender, window) frame --------------------------------------------------------
+    def add(self, h, a, utc, pointing, sender, day):
+        try:
+            self._add(h, a, utc, pointing, sender, day)
+        except (
+            Exception
+        ) as e:  # noqa: BLE001  the fold must not die of its side product
+            self.stats["errors"] += 1
+            if self.stats["errors"] <= 5:
+                self.log("phase stage: add failed for %s (%r)" % (h.get("chain"), e))
+
+    def _add(self, h, a, utc, pointing, sender, day):
+        info = self._sender(h, a)
+        if info is None:
+            self.stats["skipped"] += 1
+            return
+        sy, band, fhz, gc = info
+        live = np.nonzero(a["n_rec"] > 0)[0]
+        if not len(live):
+            return
+        self.stats["frames"] += 1
+        nd = len(self.pos)
+        prn = np.asarray(a["prn"])[live].astype(np.int64)
+        tc = utc + 0.5 * h["win_samples"] / h["sample_rate"]
+        u, src = self.dirs.at(day, sy, prn, tc)
+        ok = np.isfinite(u[:, 0]) & (u[:, 2] >= self.sin_min)
+        fk = (pointing, sender, day)
+        rows = self.acc.setdefault(fk, {})
+        if fk not in self.meta:
+            self.meta[fk] = dict(
+                chain=h["chain"],
+                signal=chain_signal(h["chain"]),
+                system=sy,
+                band=band,
+                n_bin=int(h["n_bin"]),
+                n_elem=int(h["n_elem"]),
+                freq_hz=fhz,
+                ref_phasor=gc,
+                win_samples=h["win_samples"],
+                sample_rate=h["sample_rate"],
+            )
+        blk = int(h["idx"]) // BLOCK_WINDOWS
+        fe = float(h.get("utc0") or 0.0)
+        c = None
+        if ok.any():
+            g = live[ok]
+            c = a["coh_re"][g].astype(np.float32) + 1j * a["coh_im"][g].astype(
+                np.float32
+            )
+            delay = (
+                u[ok] @ np.vstack([self.pos, self.pos]).T / C_M_S
+            )  # [slot, element] s
+            c *= np.exp(2j * np.pi * fhz[None, :, None] * delay[:, None, :]).astype(
+                np.complex64
+            )
+            rx = (c[:, :, :nd] * gc[:nd]).sum(2)
+            ry = (c[:, :, nd:] * gc[nd:]).sum(2)
+            ab = np.stack([rx, ry], 2) * np.conj(_unit(rx.sum(1)))[:, None, None]
+            c *= np.conj(_unit(rx))[:, :, None]
+            wa = np.abs(rx).astype(np.float32)
+        j = 0
+        for i in range(len(live)):
+            r = rows.get((fe, blk, int(prn[i])))
+            if r is None:
+                r = rows[(fe, blk, int(prn[i]))] = [utc, 0, 0, 0, None, None, None]
+            r[0] = min(r[0], utc)
+            r[3] = max(r[3], int(src[i]))
+            if not ok[i]:
+                r[2] += 1
+                self.stats["nodir"] += 1
+                continue
+            if r[4] is None:
+                r[4], r[5], r[6] = c[j].copy(), ab[j].astype(np.complex64), wa[j].copy()
+            else:
+                r[4] += c[j]
+                r[5] += ab[j]
+                r[6] += wa[j]
+            r[1] += 1
+            j += 1
+            self.stats["windows"] += 1
+
+    # -- write what has been added and forget it -------------------------------------------
+    def flush(self):
+        try:
+            return self._flush()
+        except Exception as e:  # noqa: BLE001
+            self.stats["errors"] += 1
+            self.log(
+                "phase stage: flush failed (%r); %d files' rows dropped"
+                % (e, len(self.acc))
+            )
+            self.acc = {}
+            return 0
+
+    def _flush(self):
+        n = 0
+        for fk in sorted(self.acc):
+            rows = {k: r for k, r in self.acc[fk].items() if r[1] > 0}
+            if not rows:
+                continue
+            m = self.meta[fk]
+            keys = sorted(rows)
+            dims = {"b": m["n_bin"], "e": m["n_elem"]}
+            path = os.path.join(self.out, "phase12", fk[0], fk[1], fk[2] + ".h5")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            new = not os.path.exists(path)
+            with self.h5py.File(path, "a") as f:
+                if new:
+                    f.attrs.update(
+                        format="gnss_cube_phase",
+                        tool_version=VERSION,
+                        chain=m["chain"],
+                        sender=fk[1],
+                        pointing=fk[0],
+                        day=fk[2],
+                        signal=m["signal"],
+                        system=m["system"],
+                        band=m["band"],
+                        block_windows=BLOCK_WINDOWS,
+                        win_samples=m["win_samples"],
+                        sample_rate=m["sample_rate"],
+                        el_min_deg=self.el_min_deg,
+                        created=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        units="csum, aband, wsum: linear sums over a block's windows, float32 "
+                        "as shipped; rows with equal (fe_utc0, blk, prn) add",
+                    )
+                    f.create_dataset("freq_hz", data=m["freq_hz"])
+                    f.create_dataset("ref_phasor", data=m["ref_phasor"])
+                    f.create_dataset(
+                        "positions_enu_m", data=self.pos.astype(np.float32)
+                    )
+                    g = f.create_group("rows")
+                    for name, dt, inner in ROWS:
+                        sh = tuple(dims.get(x, x) for x in inner)
+                        per = max(1, int(np.prod(sh)) * np.dtype(dt).itemsize)
+                        g.create_dataset(
+                            name,
+                            shape=(0,) + sh,
+                            maxshape=(None,) + sh,
+                            dtype=dt,
+                            chunks=(max(1, min(4096, (1 << 20) // per)),) + sh,
+                        )
+                cols = dict(
+                    blk=[k[1] for k in keys],
+                    prn=[k[2] for k in keys],
+                    fe_utc0=[k[0] for k in keys],
+                    utc0_ms=[int(round(rows[k][0] * 1000.0)) for k in keys],
+                    nwin=[rows[k][1] for k in keys],
+                    nodir=[rows[k][2] for k in keys],
+                    orbit_src=[rows[k][3] for k in keys],
+                    csum=[rows[k][4] for k in keys],
+                    aband=[rows[k][5] for k in keys],
+                    wsum=[rows[k][6] for k in keys],
+                )
+                for name, dt, _ in ROWS:
+                    ds = f["rows"][name]
+                    n0 = ds.shape[0]
+                    ds.resize(n0 + len(keys), axis=0)
+                    ds[n0:] = np.asarray(cols[name], dtype=dt)
+                f.attrs["updated"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            n += len(keys)
+        self.acc = {}
+        self.stats["rows"] += n
+        return n
+
+    def summary(self):
+        s = self.stats
+        return (
+            "phase stage: %d frames, %d windows added, %d without a direction or below "
+            "%.0f deg, %d rows written, %d frames of skipped chains, %d errors"
+            % (
+                s["frames"],
+                s["windows"],
+                s["nodir"],
+                self.el_min_deg,
+                s["rows"],
+                s["skipped"],
+                s["errors"],
+            )
+        )
+
+
+def load_inputs(positions_json, model_json):
+    """-> (positions [n_dish, 3], {band: [n_elem, 2]}) from the broker's by-dish position file
+    and an element model snapshot (elem_ref's model JSON)."""
+    p = json.load(open(positions_json))["positions_by_dish"]
+    pos = np.array([p[str(i)] for i in range(len(p))], float)
+    return pos, json.load(open(model_json))["bands"]

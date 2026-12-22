@@ -515,6 +515,29 @@ def save_manifest(root, entries):
             fh.write(manifest_lines(entries))
 
 
+def phase_stage(args, h5py):
+    """The phase stage (gnss_cube_phase.py) when --phase-model names its inputs, else None."""
+    model = getattr(args, "phase_model", None)
+    if not model:
+        return None
+    try:
+        import gnss_cube_phase as gp
+
+        pos, bands = gp.load_inputs(args.phase_positions, model)
+        return gp.PhaseStage(
+            h5py,
+            args.out,
+            pos,
+            bands,
+            gp.archive_geometry(module_dir=args.phase_geom),
+            el_min_deg=args.phase_el_min,
+            log=lambda m: print(m, file=sys.stderr, flush=True),
+        )
+    except Exception as e:  # noqa: BLE001  the fold runs without its side product
+        print(f"phase stage OFF for this pass: {e!r}", file=sys.stderr, flush=True)
+        return None
+
+
 def cmd_compact(args):
     h5py = h5py_mod()
     epochs = load_pointings(args.pointings)
@@ -587,6 +610,7 @@ def cmd_compact(args):
         + (f"; {deferred} left for later passes (--max-files)" if deferred else "")
     )
 
+    stage = phase_stage(args, h5py)
     open_files = {}  # (pointing, sender, day, n_bin, n_elem) -> L0File
     claimed = {}  # plain L0 path -> (n_bin, n_elem) it holds
     stats = dict(frames=0, rows=0, files=0, refused=0)
@@ -598,6 +622,8 @@ def cmd_compact(args):
         for lf in open_files.values():
             n += lf.flush(batch_sources)
         batch_sources.clear()
+        if stage:
+            stage.flush()
         return n
 
     file_days = set()  # the days the last folded file wrote
@@ -702,6 +728,8 @@ def cmd_compact(args):
                 lf = L0File(h5py, path, h, utc0, src, pid, day)
                 open_files[k] = lf
             lf.add(h, a, utc)
+            if stage:
+                stage.add(h, a, utc, pid, snd, day)
             stats["frames"] += 1
         batch_sources.append(key)
         record(
@@ -755,6 +783,8 @@ def cmd_compact(args):
             else ""
         )
     )
+    if stage:
+        print(stage.summary())
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1196,6 +1226,28 @@ def main():
         "cover",
     )
     p.add_argument("--pointings", default=DEFAULT_POINTINGS)
+    p.add_argument(
+        "--phase-model",
+        default=None,
+        help="an element model JSON (elem_ref's): also write the phase stage's 12-window "
+        "steered sums to <out>/phase12 (gnss_cube_phase.py). Off without it",
+    )
+    p.add_argument(
+        "--phase-positions",
+        default=None,
+        help="the by-dish element positions JSON the phase stage steers with",
+    )
+    p.add_argument(
+        "--phase-geom",
+        default=None,
+        help="the directory holding geom_archive.py, the phase stage's satellite directions",
+    )
+    p.add_argument(
+        "--phase-el-min",
+        type=float,
+        default=0.0,
+        help="the phase stage leaves out windows of satellites below this elevation, deg",
+    )
     p.set_defaults(fn=cmd_compact)
     p = sub.add_parser("ls", help="completeness of L0 files")
     p.add_argument("paths", nargs="+")
