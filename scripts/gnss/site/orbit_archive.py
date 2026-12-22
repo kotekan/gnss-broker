@@ -14,6 +14,9 @@ dated by the file's own mtime (UTC), and appends a line to that day's index.json
 when it was saved, sha256 and size of the original bytes, path. A file is saved only when its
 sha256 differs from the last one saved for it, and at most once per its source's cadence. Files
 already compressed (.gz, .zip) are stored as they are; everything else through zstd -19.
+The nav relay's hourly capture is too big to keep whole: nav_signs.py's file of each signal is
+saved instead, under the signal's own source (NAV_SIGNS; name, sha256 and size are that file's).
+One capture per run, after the other sources, and only once it has been still for STILL_S.
 Nothing in the archive is ever rewritten or removed by this script. The first run takes every
 file the globs match, so it also backfills what the caches still hold.
 
@@ -37,6 +40,8 @@ import os
 import subprocess
 import sys
 import time
+
+import nav_signs
 
 ROOT = os.environ.get("ORBIT_ARCHIVE_ROOT", "/mnt/cs00/data/kvand/orbit_archive")
 LOG = os.environ.get("ORBIT_ARCHIVE_LOG", "/var/tmp/gnss-logs/orbit_archive.log")
@@ -171,6 +176,22 @@ SOURCES = {
     ),
 }
 STORED_AS_IS = (".gz", ".zip", ".zst")
+STILL_S = 600.0
+NAV_SIGNS = {}  # source: the relay's signal code
+try:
+    for _sig, _name in nav_signs.signals().items():
+        NAV_SIGNS[nav_signs.source_of(_name)] = _sig
+        SOURCES[nav_signs.source_of(_name)] = (
+            "/home/kvand/gnss/fixtures/obs/nav_symbols",
+            ["nav_symbols_*.bin"],
+            0,
+            "%s: the data symbols in the nav relay's hourly capture (nav_signs.py)"
+            % _name,
+        )
+except Exception as _e:  # the relay's module does not load: the other sources go on
+    NAV_SIGNS_ERROR = "%s: %s" % (type(_e).__name__, _e)
+else:
+    NAV_SIGNS_ERROR = None
 
 
 def log(msg):
@@ -253,6 +274,49 @@ def read_whole(path):
     return data, s1.st_mtime
 
 
+def collect_nav_signs(sources, now):
+    """Save, in one pass, every signal of `sources` (all in NAV_SIGNS) that the oldest still
+    capture with one not yet saved holds. (files saved, bytes stored)"""
+    st = {source: load_state(source) for source in sources}
+    n, stored = 0, 0
+    for p in files_of(sources[0])[1]:
+        name = os.path.splitext(os.path.basename(p))[0] + ".jsonl"
+        try:
+            s0 = os.stat(p)
+            if now - s0.st_mtime < STILL_S:
+                continue
+            mtime = round(s0.st_mtime, 3)
+            todo = {
+                NAV_SIGNS[source]: source
+                for source in sources
+                if st[source].get(name, {}).get("mtime") != mtime
+            }
+            if not todo:
+                continue
+            for sig, data in nav_signs.extract(p, set(todo)):
+                s1 = os.stat(p)
+                if (s0.st_mtime, s0.st_size) != (s1.st_mtime, s1.st_size):
+                    break
+                source = todo[sig]
+                e = store(source, name, data, s0.st_mtime)
+                if e:
+                    n += 1
+                    stored += os.path.getsize(os.path.join(ROOT, e["path"]))
+                sha = hashlib.sha256(data).hexdigest()
+                st[source][name] = {
+                    "sha256": sha,
+                    "saved": round(now, 3),
+                    "mtime": mtime,
+                }
+                save_state(source, st[source])
+            break
+        except FileNotFoundError:  # the relay deleted it
+            continue
+        except Exception as e:  # one bad file must not end the run
+            log("%s: %s: %s" % (os.path.basename(p), type(e).__name__, e))
+    return n, stored
+
+
 def store(source, name, data, mtime):
     stamp = utc(mtime).strftime("%Y%m%dT%H%M%SZ")
     stem, ext = os.path.splitext(name)
@@ -286,12 +350,15 @@ def store(source, name, data, mtime):
 
 def collect(sources):
     now = time.time()
-    saved, stored_bytes, busy, missing = 0, 0, 0, []
+    saved, stored_bytes, busy, missing, signs = 0, 0, 0, [], []
     for source in sources:
         cadence = SOURCES[source][2]
         base, paths = files_of(source)
         if not paths:
             missing.append(source)
+            continue
+        if source in NAV_SIGNS:
+            signs.append(source)
             continue
         st = load_state(source)
         for p in paths:
@@ -316,6 +383,11 @@ def collect(sources):
                 saved += 1
                 stored_bytes += os.path.getsize(os.path.join(ROOT, e["path"]))
         save_state(source, st)
+    if signs:
+        n, b = collect_nav_signs(signs, now)
+        saved, stored_bytes = saved + n, stored_bytes + b
+    if NAV_SIGNS_ERROR:
+        log("nav signs not collected: %s" % NAV_SIGNS_ERROR)
     log(
         "collect: %d saved (%.1f MB stored), %d being written (next run), sources with no files: %s"
         % (saved, stored_bytes / 1e6, busy, ", ".join(missing) or "none")

@@ -204,6 +204,11 @@ common:
   # accumulated since each GET. Falls back to /get_records when the gather has no windows for
   # the chain.
     telem-coherent: true
+    # fleet_coherent's answer from the gather's C++ (get_coherent). The mode file, read every pass,
+    # overrides the flag without a restart: "off", "shadow" or "arm", then chain=mode exceptions.
+    # Without the file the flag holds: 0 = computed here.
+    coherent-cpp: 0
+    coherent-cpp-mode-file: /var/tmp/gnss-logs/coherent_cpp_mode
   # Take the comb DLL's per-PRN taps and the prompt C/N0's per-record series from the gather's
   # C++ reduction (<fleet-trim-url>/get_taps, /get_rec_taps) instead of walking the gathered
   # frames in Python. 0 = off, 2 = on; only chains that set fleet-trim-url use it.

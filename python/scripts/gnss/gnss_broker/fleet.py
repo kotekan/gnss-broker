@@ -5,7 +5,8 @@ fleet_dll sums every instance's raw Early/Prompt/Late powers into one code discr
 fleet_coherent removes the common per-record phase across instances for the deep statistics and
 the record-stream carrier rate. fleet_spectrum_aligned and fit_spectrum_delay fit a code delay
 from the per-channel prompts, and poll_rf_stats collects receiver-wide stream health, which
-dark_instances compares with each instance's despread.
+dark_instances compares with each instance's despread. coherent_from_rest is fleet_coherent's
+answer computed in the telemetry gather instead, and coherent_diff compares the two.
 
 The combines are per chain (each signal has its own combiners). No function here keeps state
 between calls: fleet_dll's hop_hist, the one thing carried across cycles, is owned by the caller.
@@ -16,8 +17,9 @@ import math
 import numpy as _np
 import random
 import re
+import urllib.parse
 
-from . import node_api
+from . import node_api, transport
 from .transport import NodeDown, _get, _log_rl, _now
 
 
@@ -1330,6 +1332,252 @@ def fleet_coherent(
         v["floor"] = floor
         v["present"] = v["deep_snr"] >= floor_margin * floor
     return out
+
+
+# --- fleet_coherent from the telemetry gather (--coherent-cpp) ----------------------------
+
+#: fleet_coherent's per-PRN keys, by what coherent_from_rest requires each value to be.
+_COH_FLOATS = (
+    "deep_snr",
+    "deep_amplitude",
+    "coh_frac",
+    "align",
+    "best_inst_snr",
+    "floor",
+)
+_COH_COUNTS = ("n_src", "n_rec")
+_COH_RATES = ("rate_hz", "rate_sigma_hz")
+
+
+def fenced_nodes(chain):
+    """The nodes whose telemetry the interface fence drops for `chain`, sorted: the ones
+    transport.iface_fenced_sender names, as host names."""
+    return sorted(
+        {n.rsplit(":", 1)[0] for n, c in transport._iface_fence if c in (None, chain)}
+    )
+
+
+def _coh_finite(v, what):
+    """v as a finite float; ValueError naming `what` otherwise. A bool is not a number, nor is
+    null, which is how nlohmann writes a non-finite double."""
+    if type(v) not in (int, float) or not math.isfinite(v):
+        raise ValueError("%s is %.40r, not a finite number" % (what, v))
+    return float(v)
+
+
+def _coh_count(v, what):
+    if type(v) is not int or v < 0:
+        raise ValueError("%s is %.40r, not a count" % (what, v))
+    return v
+
+
+def _coh_inst(v, what):
+    """v as an instance tag: it reaches the log and get_status, so printable ASCII only."""
+    if type(v) is not str or not v or not (v.isascii() and v.isprintable()):
+        raise ValueError("%s: %.40r is not an instance tag" % (what, v))
+    return v
+
+
+def _coh_get(d, key, kind, what):
+    """d[key], a `kind`; ValueError when it is missing or anything else."""
+    if key not in d:
+        raise ValueError("%s has no %s" % (what, key))
+    if type(d[key]) is not kind:
+        raise ValueError(
+            "%s: %s is %.40r, not a %s" % (what, key, d[key], kind.__name__)
+        )
+    return d[key]
+
+
+def _coh_row(v, what):
+    """One PRN's reply row -> fleet_coherent's row, with its keys and types and nothing else."""
+    if type(v) is not dict:
+        raise ValueError("%s is %.40r, not an object" % (what, v))
+    for k in _COH_FLOATS + _COH_COUNTS + _COH_RATES:
+        if k not in v:
+            raise ValueError("%s has no %s" % (what, k))
+    fl = {k: _coh_finite(v[k], "%s %s" % (what, k)) for k in _COH_FLOATS}
+    n = {k: _coh_count(v[k], "%s %s" % (what, k)) for k in _COH_COUNTS}
+    rate = {
+        k: None if v[k] is None else _coh_finite(v[k], "%s %s" % (what, k))
+        for k in _COH_RATES
+    }
+    pi = _coh_get(v, "per_inst", dict, what)
+    per_inst = {
+        _coh_inst(u, "%s per_inst" % what): _coh_finite(
+            pi[u], "%s per_inst %s" % (what, u)
+        )
+        for u in sorted(pi)
+    }
+    if len(per_inst) != n["n_src"]:
+        raise ValueError(
+            "%s n_src %d with %d per_inst" % (what, n["n_src"], len(per_inst))
+        )
+    dropped = []
+    for x in _coh_get(v, "dropped", list, what):
+        if type(x) is not list or len(x) != 2:
+            raise ValueError("%s dropped: %.40r is not [instance, hops]" % (what, x))
+        dropped.append(
+            (
+                _coh_inst(x[0], "%s dropped" % what),
+                _coh_count(x[1], "%s dropped hops" % what),
+            )
+        )
+    return {
+        "deep_snr": fl["deep_snr"],
+        "deep_amplitude": fl["deep_amplitude"],
+        "coh_frac": fl["coh_frac"],
+        "n_src": n["n_src"],
+        "n_rec": n["n_rec"],
+        "align": fl["align"],
+        "per_inst": per_inst,
+        "best_inst_snr": fl["best_inst_snr"],
+        "rate_hz": rate["rate_hz"],
+        "rate_sigma_hz": rate["rate_sigma_hz"],
+        "dropped": dropped,
+        "floor": fl["floor"],
+        "present": _coh_get(v, "present", bool, what),
+    }
+
+
+def coherent_from_rest(
+    get,
+    url,
+    chain,
+    min_instances,
+    min_records,
+    prns=None,
+    floor_margin=3.0,
+    seed=0,
+    hop_rate_hz=None,
+    n_win=8,
+    lag=1,
+    exclude=(),
+    win_hi=None,
+    timeout=2.0,
+):
+    """fleet_coherent's answer over the gather's own frames (<url>/get_coherent, the C++ stage
+    GnssFleetTrim) -> (its dict, (first window used, last window used)).
+
+    The same estimator, not an approximation of it: scripts/gnss/fleetdll_gate.py hands both
+    the same bytes and requires the sums to agree to 1e-9 and everything discrete exactly.
+    The arguments are fleet_coherent's, plus the windows: the newest `n_win` past the `lag`
+    newest, or with `win_hi` the last `n_win` up to and including it. `exclude` names the nodes
+    whose frames are left out as if they had never arrived (fenced_nodes).
+
+    Raises on a failed GET and on any reply that is not exactly this answer: another chain or
+    depth, no windows, a key missing, a value of another type, a non-finite number (null on the
+    wire), a PRN nobody asked for. The caller then computes it here. This is the only check
+    between the wire and the chain's cycle, which has no catch of its own: every consumer
+    downstream formats, sorts and does arithmetic on these values, and one that raised would
+    stop the chain until the next broker restart. Extra keys are ignored: a newer gather may
+    serve more.
+
+    `get` is the caller's HTTP getter (transport._get), as for combdll.taps_from_rest.
+    `timeout` is short because the caller is a control cycle that has a fallback.
+    """
+    q = {
+        "chain": chain,
+        "n_win": int(n_win),
+        "lag": int(lag),
+        "min_inst": int(min_instances),
+        "min_rec": int(min_records),
+        # repr reads back as the same double
+        "floor_margin": repr(float(floor_margin)),
+        "seed": int(seed),
+    }
+    if hop_rate_hz:
+        q["hop_rate_hz"] = repr(float(hop_rate_hz))
+    if prns is not None:
+        q["prns"] = ",".join(str(p) for p in sorted(prns))
+    if exclude:
+        q["exclude"] = ",".join(exclude)
+    if win_hi is not None:
+        q["win_hi"] = int(win_hi)
+    d = get(
+        "%s/get_coherent?%s" % (url.rstrip("/"), urllib.parse.urlencode(q, safe=",")),
+        timeout=timeout,
+    )
+    if type(d) is not dict:
+        raise ValueError("the reply is %.40r, not an object" % (d,))
+    if d.get("chain") != chain:
+        raise ValueError("the reply is for chain %.40r" % (d.get("chain"),))
+    if type(d.get("n_win")) is not int or d["n_win"] != int(n_win):
+        raise ValueError(
+            "coherent depth %.40r != telem-windows %d" % (d.get("n_win"), int(n_win))
+        )
+    rows = _coh_get(d, "prns", dict, "the reply")
+    # A chain the gather holds nothing of has no windows, and no answer: distinct from windows
+    # in which no PRN qualified, which is one ({}).
+    if d.get("win_hi") is None and not rows:
+        raise ValueError("the gather has no windows for this chain")
+    lo = _coh_get(d, "win_lo", int, "the reply")
+    hi = _coh_get(d, "win_hi", int, "the reply")
+    if lo > hi or (win_hi is not None and hi > int(win_hi)):
+        raise ValueError("windows %d..%d are not the ones asked for" % (lo, hi))
+    _coh_get(d, "lag", int, "the reply")
+    _coh_get(d, "fleet_now", int, "the reply")
+    for u in _coh_get(d, "insts", list, "the reply"):
+        _coh_inst(u, "insts")
+    if "compute_ms" not in d:
+        raise ValueError("the reply has no compute_ms")
+    _coh_finite(d["compute_ms"], "compute_ms")
+    want = None if prns is None else set(int(p) for p in prns)
+    out = {}
+    for k, v in rows.items():
+        if not (k.isascii() and k.isdigit()) or k[0] == "0":
+            raise ValueError("%.40r is not a PRN" % (k,))
+        p = int(k)
+        if want is not None and p not in want:
+            raise ValueError("PRN %d was not asked for" % p)
+        out[p] = _coh_row(v, "PRN %d" % p)
+    # JSON objects come back in string order; fleet_coherent's dict is by ascending PRN.
+    return {p: out[p] for p in sorted(out)}, (lo, hi)
+
+
+def coherent_diff(cpp, py):
+    """The COH-CPP line's text for two fleet_coherent answers over one set of windows.
+
+    The rate is compared twice: against its sigma, and in Hz, because a changed sigma hides in
+    the ratio. The floor is one number per answer, common to its PRNs."""
+
+    def _plist(ps):
+        return ",".join(str(p) for p in sorted(ps)) or "-"
+
+    def _max(xs):
+        return "%.3g" % max(xs) if xs else "-"
+
+    both = sorted(set(cpp) & set(py))
+    pairs = [(cpp[p], py[p]) for p in both]
+    rates = [
+        (abs(a["rate_hz"] - b["rate_hz"]), b["rate_sigma_hz"])
+        for a, b in pairs
+        if a["rate_hz"] is not None and b["rate_hz"] is not None
+    ]
+    one_rate = sum((a["rate_hz"] is None) != (b["rate_hz"] is None) for a, b in pairs)
+    floors = [a["floor"] / b["floor"] for a, b in pairs if b["floor"] > 0.0]
+    return (
+        "%d PRNs both | only-cpp %s only-py %s | n_src diff %d | max |d snr|/snr %s | "
+        "present flips %d | max |d rate|/sigma %s, max |d rate| %s Hz%s | floor ratio %s"
+        % (
+            len(both),
+            _plist(set(cpp) - set(py)),
+            _plist(set(py) - set(cpp)),
+            sum(a["n_src"] != b["n_src"] for a, b in pairs),
+            _max(
+                [
+                    abs(a["deep_snr"] - b["deep_snr"]) / abs(b["deep_snr"])
+                    for a, b in pairs
+                    if b["deep_snr"]
+                ]
+            ),
+            sum(a["present"] != b["present"] for a, b in pairs),
+            _max([d / sig for d, sig in rates if sig]),
+            _max([d for d, _ in rates]),
+            " (%d with a rate on one side only)" % one_rate if one_rate else "",
+            "%.6f" % floors[0] if floors else "-",
+        )
+    )
 
 
 # --- fleet phase-slope delay fit (docs/CHORD_JOINT_TRACKING.md section 2) ------------------
