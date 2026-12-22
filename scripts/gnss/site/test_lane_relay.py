@@ -7,11 +7,13 @@ A lane's owner is the assembler's kotekan unique_name, which starts with '/', pl
 "/lane/<prn>" (GnssGpuRecordAssemble).
 """
 import concurrent.futures
+import math
 import os
 import sys
 import tempfile
 import types
 
+import numpy as np
 import yaml
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -603,6 +605,281 @@ def test_comb_worst_case_asks_the_projectors():
     check(
         lane_relay.Gpu("cx19", 0, stage, 4, None).live == list(range(6004, 6064, 16)),
         "without the flag the table's comb, as before",
+    )
+
+
+T_TR = 1796201390.0  # 2026-12-02 08:49:50Z, Tau A's transit
+L2C_LANE = {
+    "owner": "/gnss0_gps_l2c_n2assemble/lane/11",
+    "freq_id": 6285,
+    "t_utc": 0.0,
+    "los": [0.0, 0.0, 1.0],
+    "los_rate": [0.0, 0.0, 0.0],
+    "coh": 0.9,
+    "power": 1.0,
+    "q": [[1.0, 0.0]],
+}
+
+
+def _gpu(node, g, comb, plan):
+    """A projecting GPU as the generated configs have it, with or without lane_plan_buf."""
+    stage = {
+        "source": "lanes",
+        "fleet_lanes": True,
+        "lane_protect": True,
+        "lane_model": True,
+        "live_freq_ids": list(range(6100, 6400)),
+    }
+    if plan:
+        stage["lane_plan_buf"] = "gnss%d_lane_plan_buf" % g
+    return lane_relay.Gpu(node, g, stage, comb, None)
+
+
+def _relay(units, lanes=(), msrc=None, to_planned=False):
+    """A relay over `units` whose first unit's get_lanes answers `lanes`; its posts are kept,
+    not sent. Returns (relay, the GPUs asked get_lanes, the posts)."""
+    r = lane_relay.Relay.__new__(lane_relay.Relay)
+    r.a = types.SimpleNamespace(
+        inst_period=1e9, inst_phase="", protect_cut_jy=6.7, timeout=1.0
+    )
+    r.rl = lambda key, msg, every: None
+    r.units = units
+    r.pool = concurrent.futures.ThreadPoolExecutor(2)
+    r.inst_t, r.inst, r.inst_n = lane_relay.time.monotonic(), None, 0
+    r.phase, r.phase_why, r.phase_sent = None, "", {}
+    r.psrc = lane_relay.protect_sources.SOURCES
+    r.protect, r.protect_why, r.protect_names = None, [], None
+    r.msrc, r.model, r.model_names = msrc, None, None
+    r.model_stats, r.model_last, r.model_reset = {}, {}, {}
+    r.table, r.bright, r.sys = {"gps_l2c": [[6181, 6390]]}, {}, {"gps_l2c": "G"}
+    r.lanes_to_planned = to_planned
+    gets, posts = [], []
+
+    def get(u):
+        gets.append(u.name)
+        return u, {"ready": True, "n": 1, "lanes": list(lanes) if u is units[0] else []}
+
+    def post(u, body):
+        posts.append((u.name, body))
+        return u, {"ready": True}
+
+    r.get, r.post = get, post
+    return r, gets, posts
+
+
+def test_planned_gpus_get_no_lanes():
+    """A GPU with lane_plan_buf gets "lanes": [] beside its protected sources; a GPU without
+    the plan gets its lanes as before, so get_lanes is still read; --lanes-to-planned posts
+    the lanes to both."""
+    plan, other = _gpu("cx43", 0, 0, True), _gpu("cx44", 0, 8, False)
+    r, gets, posts = _relay([plan, other], [L2C_LANE])
+    try:
+        status = r.cycle(post=True, t=T_TR)
+    finally:
+        r.pool.shutdown()
+    body = dict(posts)
+    check(
+        sorted(gets) == ["cx43/0", "cx44/0"] and status["lanes_read"],
+        "a GPU without the plan: get_lanes is read",
+    )
+    check(
+        body["cx43/0"]["lanes"] == []
+        and status["receivers"]["cx43/0"] == {"sent": 0, "ready": True, "plan": True},
+        "the GPU on the plan gets no lanes (%s)" % status["receivers"]["cx43/0"],
+    )
+    best = {("gps_l2c", 11): (L2C_LANE, plan)}
+    want = r.body_for(other, best, None, set(), keep=r.nearest(best))["lanes"]
+    check(
+        body["cx44/0"]["lanes"] == want
+        and [L["id"] for L in want] == ["cx43/" + L2C_LANE["owner"]]
+        and "plan" not in status["receivers"]["cx44/0"],
+        "the GPU without the plan gets the lane, as before",
+    )
+    check(
+        all([p["name"] for p in b["protect"]] == ["Tau A"] for b in body.values()),
+        "both get the protected sources",
+    )
+    r, gets, posts = _relay([plan, other], [L2C_LANE], to_planned=True)
+    try:
+        status = r.cycle(post=True, t=T_TR)
+    finally:
+        r.pool.shutdown()
+    body = dict(posts)
+    check(
+        [L["fids"] for L in body["cx43/0"]["lanes"]] == [[[6181, 6390]]]
+        and "plan" not in status["receivers"]["cx43/0"],
+        "--lanes-to-planned: the GPU on the plan gets the lane too",
+    )
+
+
+def test_all_planned_reads_no_lanes():
+    """Every receiver on the plan and no gated model group: get_lanes is not read, and every
+    receiver still gets the protected sources and the modelled emitters. A gated group needs
+    the GPUs' measurements, so then get_lanes is read."""
+    units = [_gpu("cx43", 0, 0, True), _gpu("cx43", 1, 8, True)]
+    item = {"name": "SVN49", "los": [0.0, 0.0, 1.0], "los_rate": [0.0, 0.0, 0.0]}
+    saved = lane_relay.model_sources.listing
+    lane_relay.model_sources.listing = lambda t, src: [
+        dict(item, t_utc=t, fids=[[6112, 6197]])
+    ]
+    r, gets, posts = _relay(units, [L2C_LANE], msrc=[{"name": "SVN49"}])
+    try:
+        status = r.cycle(post=True, t=T_TR)
+        check(
+            gets == [] and not status["lanes_read"] and status["sources"] == {},
+            "get_lanes is not read",
+        )
+        check(
+            sorted(n for n, _ in posts) == ["cx43/0", "cx43/1"]
+            and all(
+                b["lanes"] == []
+                and [p["name"] for p in b["protect"]] == ["Tau A"]
+                and [m["name"] for m in b["model"]] == ["SVN49"]
+                for _, b in posts
+            ),
+            "each receiver gets no lanes, the protected sources and the modelled emitters",
+        )
+        grp = lane_relay.model_sources.Group({"gate": {}}, sats=[], name="gw")
+        r.msrc.append({"name": "gw", "fids": [[6112, 6197]], "resp": {}, "grp": grp})
+        status = r.cycle(post=True, t=T_TR + 1.0)
+        check(
+            sorted(gets) == ["cx43/0", "cx43/1"] and status["lanes_read"],
+            "a gated group: get_lanes is read for its measurements",
+        )
+    finally:
+        lane_relay.model_sources.listing = saved
+        r.pool.shutdown()
+
+
+def test_lists_follow_the_sky_without_lanes():
+    """With every receiver on the plan, each cycle still posts every receiver the protected
+    sources and the modelled emitters placed at that cycle's time, the same fields as with
+    --lanes-to-planned. A satellite below the horizon at the start is listed once it rises;
+    one that sets, or whose code locks, leaves the list; the protected sources follow the
+    Sun and Tau A."""
+    MS = lane_relay.model_sources
+    sky = {  # name: (prn, azimuth, elevation at T_TR, deg/s)
+        "RISER": (1, 120.0, -8.0, 0.02),  # near the cut after ~200 s, up from 400 s
+        "SETTER": (2, 250.0, 10.0, -0.02),  # down at 500 s
+        "LOCKER": (3, 200.0, 20.0, 0.0),  # its code locked from 600 to 900 s
+        "HIGH": (4, 300.0, 40.0, 0.0),  # above el_max
+    }
+
+    def enu(sat, ts):
+        _, az, el0, rate = sky[sat]
+        a = math.radians(az)
+        out = []
+        for t in ts:
+            e = math.radians(el0 + rate * (t - T_TR))
+            out.append(
+                [math.cos(e) * math.sin(a), math.cos(e) * math.cos(a), math.sin(e)]
+            )
+        return np.array(out)
+
+    def run(to_planned):
+        g = MS.Group({"el_max_deg": 30.0}, sats=[(n, v[0], n) for n, v in sky.items()])
+        msrc = [{"name": "gw", "fids": [[6112, 6197]], "resp": {}, "grp": g}]
+        units = [_gpu("cx43", 0, 0, True), _gpu("cx43", 1, 8, True)]
+        r, gets, posts = _relay(units, [L2C_LANE], msrc, to_planned)
+        times = [T_TR + k for k in range(0, 1200, 2)]
+        times += [T_TR + 6 * 3600.0, T_TR + 11 * 3600.0]
+        seen = []
+        try:
+            for t in times:
+                g.set_locked({3} if 600 <= t - T_TR < 900 else set(), t)
+                del posts[:]
+                r.cycle(post=True, t=t)
+                seen.append((t, dict(posts)))
+        finally:
+            r.pool.shutdown()
+        return seen, gets
+
+    saved = MS.enu
+    MS.enu = enu
+    try:
+        seen, gets = run(False)
+        old, old_gets = run(True)
+    finally:
+        MS.enu = saved
+    check(
+        gets == [] and len(old_gets) == 2 * len(old),
+        "get_lanes never read on the plan (%d reads with --lanes-to-planned)"
+        % len(old_gets),
+    )
+    check(
+        all(sorted(b) == ["cx43/0", "cx43/1"] for _, b in seen)
+        and all(x["lanes"] == [] for _, b in seen for x in b.values()),
+        "every cycle posts every receiver, without lanes",
+    )
+    check(
+        all(
+            it["t_utc"] == t
+            for t, b in seen
+            for x in b.values()
+            for it in x["model"] + x["protect"]
+        ),
+        "each cycle's lists are made at its own time",
+    )
+    check(
+        all(
+            {k: (b[k]["protect"], b[k]["model"]) for k in b}
+            == {k: (ob[k]["protect"], ob[k]["model"]) for k in ob}
+            for (_, b), (_, ob) in zip(seen, old)
+        ),
+        "the protect and model fields are those of --lanes-to-planned at every cycle",
+    )
+    names = {
+        round(t - T_TR): sorted(m["name"] for m in b["cx43/0"]["model"])
+        for t, b in seen
+    }
+    check(names[0] == ["LOCKER", "SETTER"], "at the start: %s" % names[0])
+    check(
+        names[450] == ["LOCKER", "RISER", "SETTER"],
+        "a satellite below the horizon at the start is listed once up (%s)" % names[450],
+    )
+    first = min((k for k, n in names.items() if "RISER" in n), default=None)
+    check(
+        first is not None and 400 < first <= 420,
+        "within a cycle of clearing the horizon (%s s)" % first,
+    )
+    check(names[550] == ["LOCKER", "RISER"], "one that set leaves (%s)" % names[550])
+    check(
+        names[700] == ["RISER"] and names[1000] == ["LOCKER", "RISER"],
+        "a satellite leaves while its code is locked and returns after",
+    )
+    check(all("HIGH" not in n for n in names.values()), "above el_max: never listed")
+    prot = {
+        round(t - T_TR): sorted(p["name"] for p in b["cx43/0"]["protect"])
+        for t, b in seen
+    }
+    check(
+        prot[0] == ["Tau A"] and prot[6 * 3600] == [] and prot[11 * 3600] == ["Sun"],
+        "the protected sources: Tau A at its transit, none 6 h later, the Sun at noon "
+        "(%s, %s, %s)" % (prot[0], prot[6 * 3600], prot[11 * 3600]),
+    )
+
+
+def test_phase_key_once_per_table():
+    """phase_due compares the table as a string made once per table read, not per receiver."""
+    r = lane_relay.Relay.__new__(lane_relay.Relay)
+    r.phase, r.phase_sent = {"made_frame0": 1, "fids": [6000], "phase_deg": [[0.0]]}, {}
+    calls = []
+    real = lane_relay.json.dumps
+
+    def dumps(*x, **k):
+        calls.append(1)
+        return real(*x, **k)
+
+    lane_relay.json.dumps = dumps
+    try:
+        due = [r.phase_due(types.SimpleNamespace(name="g%d" % i)) for i in range(16)]
+        r.phase = dict(r.phase)
+        r.phase_due(types.SimpleNamespace(name="g0"))
+    finally:
+        lane_relay.json.dumps = real
+    check(
+        all(d is not None for d in due) and len(calls) == 2,
+        "16 receivers, one string; a new table, one more (%d)" % len(calls),
     )
 
 

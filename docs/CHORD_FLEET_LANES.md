@@ -45,6 +45,12 @@ Three pieces:
    configuration and the generated node configs and nothing else; it never touches the
    control path. If it dies, fleet lanes age out of every node in `fleet_lane_max_age_s` and
    projection continues with the local lanes: today's state.
+   A GPU whose config has `lane_plan_buf` takes its lanes from the gather's lane plan
+   (kotekan docs/CHORD_FLEET_LANE_PLAN.md) and does not use posted ones, so its `set_lanes`
+   carries `"lanes": []` beside the protected sources, the modelled emitters, the delays and
+   the phase table. While every receiver takes the plan and no model group is gated, the
+   relay reads no `get_lanes`. `--lanes-to-planned` (`GNSS_LANE_TO_PLANNED=1` on the unit)
+   posts those GPUs the lanes too.
 
 3. **Node, receiving side.** `GnssN2Project` keeps the posted set (`gnssFleetLane.hpp`). Every
    `fleet_lane_rebuild_s` it evaluates each lane's direction on each target channel it writes,
