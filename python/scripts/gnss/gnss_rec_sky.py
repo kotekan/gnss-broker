@@ -78,6 +78,7 @@ ROW = np.dtype(
 CELL = np.dtype(
     [("scale", "<f8"), ("energy", "<f8"), ("chan", "<i4"), ("shift", "<i4")]
 )
+COUNTERS = HEADER.names[-8:]
 MAGIC = 0x31535247  # "GRS1"
 RUN, RUN_SIGNS = 1, 2
 assert [t.itemsize for t in (HEADER, CHAIN, ROW, CELL)] == [224, 56, 136, 24]
@@ -189,6 +190,9 @@ class Sat:
              its strength
     wiped    f(number of the record in the sky) -> whether the node removed the symbols
     track    f(seconds) -> (east, north, up), or None: nobody knows where it is
+    chans    the channels it covers, as indices into the chain's; None: all
+    fault    f(number of the record) -> None, or what is wrong with it: "idle" (the slot did not
+             run), "no phase" (ang0 is not a number), "no energy" (none on its first channel)
     """
 
     def __init__(
@@ -205,6 +209,8 @@ class Sat:
         seen=lambda k: True,
         track=None,
         slot=None,
+        chans=None,
+        fault=lambda k: None,
     ):
         self.chain, self.prn, self.catnum, self.snr, self.amp = (
             chain,
@@ -220,6 +226,7 @@ class Sat:
             wiped,
         )
         self.seen, self.track, self.slot = seen, track, slot
+        self.chans, self.fault = chans, fault
 
 
 def overhead(t_top=30.0, rate=0.012, azimuth=0.6, elevation_deg=80.0):
@@ -436,7 +443,9 @@ class Sky:
         e0 = HOPS * rng.uniform(0.5, 1.5)
         scale = 7.0 / (3.0 * np.sqrt(e0 / HOPS))
         cells = []
-        for c in range(len(ids)):
+        fault = s.fault(k)
+        covered = range(len(ids)) if s.chans is None else s.chans
+        for c in covered:
             turn = replica - self.signal_phase(s, k, c)
             a = sign * s.amp * self.gain[s.chain] * np.exp(2j * np.pi * float(turn))
             if steer is not None:
@@ -450,18 +459,20 @@ class Sky:
             energy = e0 * rng.uniform(0.9, 1.1)
             v = np.stack([a.real, a.imag], -1) * scale * energy
             shift = max(0, int(np.ceil(np.log2(np.abs(v).max() / 32767.0 + 1e-9))))
+            if fault == "no energy" and c == covered[0]:
+                energy = 0.0
             cells.append(
                 (c, scale, energy, shift, np.rint(v / (1 << shift)).astype("<i2"))
             )
         ctl = dict(
-            run=RUN | (RUN_SIGNS if wiped else 0),
+            run=0 if fault == "idle" else RUN | (RUN_SIGNS if wiped else 0),
             reanchored=1 if fresh else 3 if s.steps else 0,
             prn=s.prn,
             fcar_report=fcar - round(fcar, -5),
             cp_seed=rng.uniform(0, 1e4),
-            chan_mask=(1 << len(ids)) - 1,
+            chan_mask=sum(1 << c for c in covered),
             ctrim_hz=ctrim,
-            ang0=ang0,
+            ang0=np.nan if fault == "no phase" else ang0,
             fcar=fcar,
         )
         return ctl, cells
@@ -533,7 +544,7 @@ class Sums:
 
     rows     finished rows: dicts with the fields of the file's SumRow (gnss_rec_read.SUM), the
              arrays of the row (z as complex numbers, not scaled), and `source`, a dict
-    half_rows   dicts: source, start, n_received, flags, frame_first, frame_last
+    half_rows   dicts: source, start, n_received, flags, frame_first, frame_last, counters
     counts   records and frames that were not used, by reason
     """
 
@@ -626,6 +637,7 @@ class Sums:
                 windows={},
             )
             s["source"] = dict(node=key[0], half=key[1], start_utc=who[0], utc0=who[1])
+            s["source"].update(first_sample=seq0, flags=2 if back else 0)
             self.halves[key] = s
         s.update(seq0=seq0, frame_no=frame_no, clock=clock)
         self._close(s, seq0)
@@ -648,6 +660,7 @@ class Sums:
             w["n_received"] += 1
             w["flags"] |= int(doubtful)
             w["frame_last"] = frame_no
+            w["counters"] = [int(h[n]) for n in COUNTERS]
         for row in rows:
             if int(row["chain"]) in on and row["run"] & RUN:
                 c0, n = int(row["first_cell"]), int(row["n_cell"])
@@ -724,6 +737,7 @@ class Sums:
             t = dict(
                 source=dict(s["source"], chain=name, freq_id=freq_ids, n_win=n_win)
             )
+            t["source"]["flags"] |= int(cfg.get("needs_signs", False))
             t.update(
                 start=start,
                 prn=key[0],
@@ -763,9 +777,9 @@ class Sums:
         off_middle = abs(2 * k + 1 - WINDOW * n_win)
         if t["best"] is None or off_middle < t["best"]:
             t["best"] = off_middle
-            t["dir_rec"] = k
             if where:
                 t.update(u=where["u"], u_rate=where["rate"], dir_src=where["src"])
+                t["dir_rec"] = k
         for cell, v in zip(cells, values):
             if not cell["energy"] > 0:
                 continue
@@ -836,6 +850,18 @@ def example(seconds=5.0, seed=1):
             track=overhead(8, 0.011, 2.0, 60.0),
         ),
         Sat("gw_1202", 5000),
+        # It covers two of the three channels, and now and then something is wrong with a record.
+        Sat(
+            "gw_1202",
+            311,
+            60005,
+            snr=5.0,
+            amp=20.0,
+            wiped=all_wiped,
+            chans=(1, 2),
+            fault=lambda k: {5: "idle", 50: "no phase", 95: "no energy"}.get(k % 130),
+            track=overhead(5, 0.012, 1.0, 40.0),
+        ),
         Sat(
             "cs_1176",
             4,
@@ -845,6 +871,14 @@ def example(seconds=5.0, seed=1):
             steps=False,
             symbols="record",
             track=overhead(-20, 0.012, 4.0, 70.0),
+        ),
+        # Another one with its code, which is the higher of the two from 2.5 s on.
+        Sat(
+            "cs_1176",
+            4,
+            60004,
+            seen=lambda k: False,
+            track=overhead(25, 0.012, 5.0, 70.0),
         ),
     ]
     n = int(np.ceil(seconds * FS / FRAME))

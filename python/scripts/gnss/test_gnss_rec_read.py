@@ -599,6 +599,34 @@ class Known(Base):
         self.assertEqual(len({r["ref_id"] for r in s.rows}), 3)
         self.assertEqual({r["table_id"] for r in s.rows}, {int(sky.t0 * 1e3)})
 
+    def test_channels_and_broken_records(self):
+        """A satellite on some of the channels, a record that did not run, one without a phase,
+        and a channel without replica energy."""
+        faults = {5: "idle", 6: "no phase", 7: "no energy"}
+        sat = rs.Sat(
+            "gw_1202",
+            7,
+            1,
+            wiped=all_wiped,
+            track=rs.overhead(1),
+            chans=(1, 4),
+            fault=faults.get,
+        )
+        sky = rs.Sky(gw(), [sat], n_frame=frames_for(1))
+        s = self.sums(sky)
+        self.assertEqual(s.counts, {"skipped": 1})
+        (x,) = self.series(s)
+        r = x.rows[0]
+        self.assertEqual(r["n"].tolist(), [0, 93, 0, 0, 94, 0])
+        self.assertEqual(np.flatnonzero(r["rec"] == 0).tolist(), [5, 6])
+        for c, n in ((1, 93), (4, 94)):
+            d, q, p = sky.answer(sat, np.ones(n))
+            self.assertLess(np.abs(r["d"][c] - d).max(), 1e-3 * np.abs(d).max())
+            self.assertLess(np.abs(r["power"][c] - p).max(), 1e-3 * p.max())
+        self.assertEqual(np.abs(r["d"][[0, 2, 3, 5]]).max(), 0.0)
+        gone = np.isnan(x.phase(0))
+        self.assertEqual(gone.sum(0).tolist(), [96, 3, 96, 96, 2, 96])
+
     def test_two_satellites_on_one_code(self):
         """The higher one is taken; when they change places, the window has two rows."""
         a = rs.Sat("gw_1202", 7, 1, wiped=all_wiped, track=rs.overhead(0.0, 0.3))
@@ -818,7 +846,7 @@ class Adding(Base):
         self.assertEqual([y.name for y in x], ["cx19/0 gw_1202", "cx19/1 gw_1202"])
         got = rr.join(x)
         self.assertEqual(len(rr.utc0_of(x)), 1)
-        self.assertEqual({k[2] for k in got}, {779, 1403})
+        self.assertEqual({k[2] for k in got}, {311, 779, 1403})
         for (e, start, prn, cat), rows in got.items():
             self.assertEqual([i for i, _ in rows], [0, 1])
             for i, j in rows:
@@ -947,29 +975,28 @@ class Program(Base):
         for k, rows in want.items():
             for r, (s, i) in zip(rows, got[k]):
                 self._same_row(r, s, i)
-        halves = {}
-        for (node, half, start, utc0), rows in rr.half_rows(files).items():
-            for w in rows:
-                halves[
-                    node, half, start, utc0, int(w["start"]), int(w["flags"]) & 1
-                ] = (
-                    int(w["n_received"]),
-                    int(w["frame_first"]),
-                    int(w["frame_last"]),
-                    int(w["n_expected"]),
-                )
-        self.assertEqual(
-            halves,
-            {
-                (
-                    *(w["source"][x] for x in ("node", "half", "start_utc", "utc0")),
-                    w["start"],
-                    w["flags"],
-                ): (w["n_received"], w["frame_first"], w["frame_last"], 96)
-                for w in mine.half_rows
-            },
-        )
+        self._same_halves(files, mine)
         return files, mine
+
+    def _same_halves(self, files, mine):
+        who = ("node", "half", "start_utc", "utc0")
+        got, want = {}, {}
+        for key, rows in rr.half_rows(files).items():
+            for w in rows:
+                got[*key, int(w["start"]), int(w["flags"])] = [
+                    int(w[k])
+                    for k in ("n_received", "frame_first", "frame_last", *rr.COUNTERS)
+                ]
+                self.assertEqual(w["n_expected"], 96)
+                self.assertEqual(w["lag_s"], 0.0)
+        for w in mine.half_rows:
+            want[*(w["source"][k] for k in who), w["start"], w["flags"]] = [
+                w["n_received"],
+                w["frame_first"],
+                w["frame_last"],
+                *w["counters"],
+            ]
+        self.assertEqual(got, want)
 
     @staticmethod
     def _key(source, r):
@@ -984,6 +1011,8 @@ class Program(Base):
     def _same_row(self, r, s, i):
         g = s.rows[i]
         self.assertEqual(s.freq_id.tolist(), list(r["source"]["freq_id"]))
+        for k in ("first_sample", "flags", "n_win"):
+            self.assertEqual(int(s.source[k]), r["source"][k], k)
         self.assertEqual(s.parts, (1 if "d" in r else 0) | (2 if "z" in r else 0))
         for k in self.INTEGERS:
             self.assertEqual(int(g[k]), int(r.get(k, 0)), k)
@@ -1004,7 +1033,8 @@ class Program(Base):
             scale = (
                 np.abs(np.stack([r["z"].real, r["z"].imag])).max(axis=(0, 1)) / 32767.0
             )
-            self.assertLess(np.abs(g["z_scale"] / scale - 1.0).max(), 1e-5)
+            self.assertLessEqual(np.abs(g["z_scale"] - scale).max(), 1e-5 * scale.max())
+            scale[scale == 0.0] = 1.0  # a channel without a value
             z = np.stack([r["z"].real, r["z"].imag], -1) / scale[None, :, None]
             self.assertLessEqual(np.abs(g["z"] - z).max(), 2.0)
             model, want = s.refs[int(g["ref_id"])][1], s.source["chain"]
