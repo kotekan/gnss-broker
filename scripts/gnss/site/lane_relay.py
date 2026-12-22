@@ -15,11 +15,17 @@
        GPU including its own.
        Every inst-period the instrumental delays (get_lane_inst) of one transferring
        assembler per GPU (inst_stage) are pooled and sent along. With --inst-phase, the
-       instrumental phase table (inst_phase_table.py) turned to the current F-engine start by
-       the step table goes along too, when it changes and every PHASE_REPOST_S; while the
-       steps since the table's start are not measured an empty one clears it on the nodes,
-       which fall back to the pooled delays. --to limits the receivers (a canary), --from the
-       sources. With --protect, every set_lanes to a GPU whose config has lane_protect also
+       instrumental phase table (inst_phase_table.py) for the current F-engine start goes along
+       too, when it changes and every PHASE_REPOST_S: live.json beside the file given, which
+       the watch (elem_shared_ref.py) keeps, else the file itself turned by the step table.
+       With neither (the first quarter hour after a start) an empty one clears it on the nodes,
+       which carry the lanes by the pooled delays. Those are no absolute phase, and the
+       directions of "protect" and "model" below are made from one, so both lists then go out
+       empty: a direction that is wrong on every input leaves its source in and takes
+       something else out. DIR/current.json's "inst_phase" says which table went out and how
+       good it is, or why none did ("withheld": the lists sent empty). --to limits the receivers
+       (a canary), --from the sources. With --protect, every set_lanes to a GPU whose config has
+       lane_protect also
        carries "protect": the bright sources protect_sources.py lists now (Sun, Moon, Tau A,
        IC 443, 3C 409 while their apparent flux reaches --protect-cut-jy), each a line of sight
        and its rate, so GnssN2Project's in-channel update leaves them as the carried lanes did.
@@ -355,6 +361,7 @@ class Relay:
             None  # the turned table's set_lanes field; {} clears; None = not read
         )
         self.phase_why = ""
+        self.phase_info = {}  # the status's words on it (read_phase)
         self.phase_sent = {}  # receiver name -> (table key, monotonic time of the post)
         # --protect: the sources (protect_sources.py), this cycle's set_lanes "protect" field
         # (None = not made: the field is left out) and why each source is in or out
@@ -524,23 +531,53 @@ class Relay:
         return best, status, powers
 
     def read_phase(self):
-        """The inst_phase field for set_lanes: the table turned to the newest F-engine start,
-        or {} (clear) with the reason in phase_why."""
+        """The inst_phase field for set_lanes, for the newest F-engine start: the live table
+        (inst_phase_table.update_live), else --inst-phase turned by the step table, else {}
+        (clear) with the reason in phase_why. phase_info tells the status which it is."""
+        self.phase_info = {"start": None, "from": None}
         try:
-            with open(self.a.inst_phase) as fh:
-                tab = json.load(fh)
             with open(self.a.frame0) as fh:
                 start = json.load(fh)[-1]["frame0_int"]
-            tab = inst_phase_table.turned(tab, fengine_steps.load(self.a.steps), start)
+            self.phase_info["start"] = start
+            live = inst_phase_table.live_path(self.a.inst_phase)
+            tab, source = inst_phase_table.load_live(live, start), "live"
+            if tab is not None:
+                follow = tab["follow"]
+                for k in ("sha1", "checked", "poor", "pol_known_frame0"):
+                    self.phase_info[k] = follow[k]
+                for k in ("score", "median_rms_deg"):
+                    self.phase_info[k] = follow["quality"][k]
+            else:
+                source = "steps"
+                with open(self.a.inst_phase) as fh:
+                    tab = json.load(fh)
+                tab = inst_phase_table.turned(
+                    tab, fengine_steps.load(self.a.steps), start
+                )
         except (OSError, ValueError, KeyError, IndexError, TypeError) as e:
             self.phase_why = repr(e)[:160]
             return {}
-        self.phase_why = ""
+        self.phase_why, self.phase_info["from"] = "", source
         return {
             "made_frame0": tab["made_frame0"],
             "fids": tab["fids"],
             "phase_deg": tab["phase_deg"],
         }
+
+    def withhold(self):
+        """Empty this cycle's protect and model lists while there is no phase table to turn
+        their directions by; [] clears them on the nodes at once. Returns the names of the
+        lists emptied, for the status."""
+        if not self.a.inst_phase or self.phase:
+            return []
+        out = []
+        if getattr(self, "psrc", None) is not None:
+            self.protect = []
+            out.append("protect")
+        if getattr(self, "msrc", None) is not None:
+            self.model = []
+            out.append("model")
+        return out
 
     def phase_due(self, u):
         """The phase field to send u this cycle, or None."""
@@ -746,12 +783,14 @@ class Relay:
                 if self.phase_why:
                     self.rl(
                         "phase",
-                        "no instrumental phase table: %s" % self.phase_why,
+                        "no instrumental phase table: %s; protect and model go out empty"
+                        % self.phase_why,
                         ERR_EVERY_S,
                     )
         self.protect = self.make_protect()
         self.gate_update()
         self.model = self.make_model()
+        withheld = self.withhold()
         rx_status = {}
         if post:
             keep = self.nearest(best)
@@ -815,6 +854,8 @@ class Relay:
                     "made_frame0": self.phase.get("made_frame0"),
                     "knots": len(self.phase.get("fids", [])),
                     "why_none": self.phase_why,
+                    "withheld": withheld,
+                    **self.phase_info,
                 }
             ),
             "protect": (

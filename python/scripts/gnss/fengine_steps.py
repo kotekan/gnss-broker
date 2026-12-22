@@ -24,6 +24,9 @@ beamforming weights, an element reference) can be used on data from another:
                       measured. A product that combines both halves needs it. A row that
                       names it half_step is read as well.
     measured_utc, source   when and from what the steps were measured
+  removed_rows      starts out of the chain ("why" says for what): one that a newer start
+                    superseded before its steps were measured (drop_superseded), so the row
+                    after it follows the one before it
 
 A step of n samples turns an input's phase at sky frequency f by 2 pi f n Ts. Measured on the
 2026-11-25 start: the input's Tau A calibration weight turns by exp(+2 pi i f n Ts) and its
@@ -67,6 +70,9 @@ MIN_MARGIN = 0.05
 MIN_FIT = 0.75
 # fit_steps: times the bands' constants are taken again from the fitted inputs, at most
 MAX_PASSES = 10
+# fit_left_out: bands this close in carrier are left out together, since any one of them tells
+# the others' phases whatever the steps
+CARRIER_HZ = 4e6
 
 
 def load(path=TABLE):
@@ -97,6 +103,25 @@ def add_start(table, frame0_int, start_utc):
             "pol_step": None,
         }
     )
+
+
+def drop_superseded(table, frame0_int):
+    """Take the last start out of the chain if a newer one, `frame0_int`, came before it was
+    measured: its row moves to removed_rows, so the next row follows the start before it and
+    its steps are measured from there. No product made before it or after it is turned through
+    it; one made under it is not turned (steps_between finds no row that follows it)."""
+    row = table["rows"][-1]
+    if row["steps"] is not None or row["prev_frame0_int"] is None:
+        return
+    table["rows"].pop()
+    row["why"] = "the start %d came before its steps were measured" % frame0_int
+    table.setdefault("removed_rows", []).append(row)
+
+
+def starts(table):
+    """The frame0_int of every start the table knows, those out of the chain included."""
+    rows = table["rows"] + table.get("removed_rows", [])
+    return sorted(r["frame0_int"] for r in rows)
 
 
 def steps_between(table, made, data, pol_step=False):
@@ -181,11 +206,15 @@ def _constants(phases, turn, steps):
     return const
 
 
-def _fit_once(phases, turn, const):
-    """The step of each input against the bands' constants: (steps, residuals), as _fit."""
+def nearest_steps(phases, turn, const, max_step=MAX_STEP):
+    """The step of each input that fits best against the bands' constants, however well it does:
+    (steps, scores, margins, residuals). scores is the mean cosine of the input's residuals at
+    its step, margins by how much that beats the next best step; an input read by fewer than
+    MIN_BANDS bands has step 0, a NaN score and a NaN margin. residuals is as in _fit."""
     n_in = phases.shape[1]
-    lags = np.arange(-MAX_STEP, MAX_STEP + 1)
-    steps, resid = [None] * n_in, np.full(phases.shape, np.nan)
+    lags = np.arange(-max_step, max_step + 1)
+    steps, resid = np.zeros(n_in, dtype=int), np.full(phases.shape, np.nan)
+    scores, margins = np.full(n_in, np.nan), np.full(n_in, np.nan)
     for i in range(n_in):
         ok = np.isfinite(phases[:, i]) & np.isfinite(const)
         if ok.sum() < MIN_BANDS:
@@ -193,13 +222,25 @@ def _fit_once(phases, turn, const):
         d = phases[ok, i] - const[ok]
         score = np.cos(d[None, :] - lags[:, None] * turn[None, ok]).mean(axis=1)
         first, second = np.argsort(score)[::-1][:2]
+        steps[i] = lags[first]
+        scores[i], margins[i] = score[first], score[first] - score[second]
         resid[ok, i] = np.angle(np.exp(1j * (d - lags[first] * turn[ok])))
-        if score[first] >= MIN_SCORE and score[first] - score[second] >= MIN_MARGIN:
-            steps[i] = int(lags[first])
-    return steps, resid
+    return steps, scores, margins, resid
 
 
-def _fit(phases, turn, const=None):
+def _fit_once(phases, turn, const, max_step=MAX_STEP):
+    """The step of each input against the bands' constants: (steps, residuals), as _fit."""
+    steps, scores, margins, resid = nearest_steps(phases, turn, const, max_step)
+    return (
+        [
+            int(n) if s >= MIN_SCORE and m >= MIN_MARGIN else None
+            for n, s, m in zip(steps, scores, margins)
+        ],
+        resid,
+    )
+
+
+def _fit(phases, turn, const=None, max_step=MAX_STEP):
     """fit_steps over the bands given: (steps, residuals). steps holds None where too few
     bands read the input or no step fits. residuals[b][i] is input i's phase in band b less
     the band's constant and the input's best step, in radians, NaN where the input was not
@@ -211,12 +252,13 @@ def _fit(phases, turn, const=None):
     if const is None:
         group = _group(phases)
         const = np.array([np.angle(np.nansum(np.exp(1j * p[group]))) for p in phases])
-    steps, resid = _fit_once(phases, turn, const)
+    steps, resid = _fit_once(phases, turn, const, max_step)
     for _ in range(MAX_PASSES):
         if all(s is None for s in steps):
             break
         was = steps
-        steps, resid = _fit_once(phases, turn, _constants(phases, turn, steps))
+        const = _constants(phases, turn, steps)
+        steps, resid = _fit_once(phases, turn, const, max_step)
         if steps == was:
             break
     return steps, resid
@@ -263,6 +305,88 @@ def fit_steps(phases, freqs_hz, sample_ns):
         [None if s is None else s - zero for s in steps],
         float(np.degrees(np.sqrt(np.nanmean(resid[:, ok] ** 2)))),
     )
+
+
+def _spread(resid):
+    """(rms, typical size) in degrees of phases about their own mean, NaN where nothing is read.
+    The typical size is 1.48 x the median: the rms of a Gaussian, whatever a few inputs do."""
+    z = np.exp(1j * resid[np.isfinite(resid)])
+    if not len(z):
+        return np.nan, np.nan
+    off = np.degrees(np.abs(np.angle(z * np.exp(-1j * np.angle(z.sum())))))
+    return float(np.sqrt(np.mean(off ** 2))), float(1.48 * np.median(off))
+
+
+def outlying(size, good):
+    """The bands of `good` whose typical residual (_spread) is well above the others'
+    (MAX_BAND_RMS_DEG, BAND_RMS_FACTOR), as a mask."""
+    if not np.isfinite(size[good]).any():
+        return np.zeros(len(good), dtype=bool)
+    limit = max(MAX_BAND_RMS_DEG, BAND_RMS_FACTOR * np.nanmedian(size[good]))
+    return good & (np.nan_to_num(size) > limit)
+
+
+def fit_left_out(phases, freqs_hz, sample_ns, max_step=MAX_STEP):
+    """fit_steps for inputs that must all get their best step, with each band's phases also
+    predicted from the others: (steps, scores, sure, good, left_out), the arguments as in
+    fit_steps.
+
+    left_out[b] is the rms (deg) of band b about the steps fitted without it and without the
+    bands within CARRIER_HZ of it, over the sure inputs: the error of a phase carried to a
+    frequency nobody measured. The band the others predict worst is taken out of the fit while
+    it is outlying(), so a band with few satellites, or one that still holds another start's
+    phase, moves no input's step. That goes by the typical input, not the rms: a band that alone
+    tells some inputs' steps apart (L1 does, for steps 5 apart) is far off for those inputs when
+    it is left out, and is the last one to lose. good marks the bands kept. scores is
+    nearest_steps's, against the bands kept; sure marks the inputs whose step fits (MIN_SCORE)
+    clear of the next best (MIN_MARGIN)."""
+    phases, freqs = np.asarray(phases, dtype=float), np.asarray(freqs_hz, dtype=float)
+    turn = 2.0 * np.pi * freqs * sample_ns * 1e-9
+    good, const = np.isfinite(phases).any(axis=1), None
+
+    def fit(bands, const):
+        steps, _ = _fit(phases[bands], turn[bands], const, max_step)
+        const = _constants(phases[bands], turn[bands], steps)
+        return (steps, *nearest_steps(phases[bands], turn[bands], const, max_step)[:3])
+
+    while True:
+        fitted, steps, scores, margins = fit(good, const)
+        sure = (scores >= MIN_SCORE) & (margins >= MIN_MARGIN)
+        left_out, size = np.full((2, len(freqs)), np.nan)
+        for f in np.unique(freqs):
+            rest = good & (np.abs(freqs - f) > CARRIER_HZ)
+            if rest.sum() < MIN_BANDS:
+                continue
+            start = _constants(phases[rest], turn[rest], fitted)
+            _, others, read, _ = fit(rest, start)
+            for b in np.flatnonzero(freqs == f):
+                resid = phases[b] - turn[b] * others
+                resid[~sure | np.isnan(read)] = np.nan
+                left_out[b], size[b] = _spread(resid)
+        bad = outlying(size, good)
+        if not bad.any() or good.sum() <= MIN_BANDS:
+            return steps, scores, sure, good, left_out
+        good[np.argmax(np.where(bad, size, -1.0))] = False
+        const = _constants(phases[good], turn[good], fitted)
+
+
+def check_steps(phases, freqs_hz, sample_ns, steps):
+    """How well `steps` (None = not known) explain the phases, arguments as in fit_steps:
+    (scores, good, band_rms), as fit_left_out's but with no step fitted, so band_rms is each
+    band's rms about the steps given."""
+    phases, freqs = np.asarray(phases, dtype=float), np.asarray(freqs_hz, dtype=float)
+    turn = 2.0 * np.pi * freqs * sample_ns * 1e-9
+    n = np.array([np.nan if s is None else s for s in steps], dtype=float)
+    resid = phases - turn[:, None] * n[None, :]
+    resid -= _constants(phases, turn, steps)[:, None]
+    band_rms, size = np.array([_spread(r) for r in resid]).T
+    good = np.isfinite(band_rms)
+    good &= ~outlying(size, good)
+    read = np.isfinite(resid[good])
+    with np.errstate(invalid="ignore", divide="ignore"):
+        scores = np.where(read, np.cos(resid[good]), 0.0).sum(axis=0) / read.sum(axis=0)
+    scores[read.sum(axis=0) < MIN_BANDS] = np.nan
+    return scores, good, band_rms
 
 
 def _run(a, b):

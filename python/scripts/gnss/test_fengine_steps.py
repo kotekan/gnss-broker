@@ -94,6 +94,45 @@ class TestStepsBetween(unittest.TestCase):
             fs.steps_between(table(), 100, 400)
 
 
+class TestSupersededStart(unittest.TestCase):
+    """Two starts 20 min apart: the first is never measured."""
+
+    def setUp(self):
+        self.t = table()
+        fs.add_start(self.t, 400, "utc400")
+
+    def test_it_leaves_the_chain(self):
+        fs.drop_superseded(self.t, 500)
+        fs.add_start(self.t, 500, "utc500")
+        self.assertEqual(self.t["rows"][-1]["prev_frame0_int"], 300)
+        (gone,) = self.t["removed_rows"]
+        self.assertEqual((gone["frame0_int"], gone["steps"]), (400, None))
+        self.assertIn("500", gone["why"])
+        self.assertEqual(fs.starts(self.t), [100, 200, 300, 400, 500])
+
+    def test_products_of_the_other_starts_are_turned_over_it(self):
+        fs.drop_superseded(self.t, 500)
+        fs.add_start(self.t, 500, "utc500")
+        with self.assertRaises(ValueError):  # not measured: no step is made up
+            fs.steps_between(self.t, 200, 500)
+        self.t["rows"][-1].update(steps=[0, 0, 0, 0, 5, 0, 0, 0], pol_step=0)
+        self.assertEqual(
+            fs.steps_between(self.t, 200, 500), [0, 0, 3, 1, 5, -1, 0, 0]
+        )
+        for made, data in ((400, 500), (300, 400)):  # its own products are refused
+            with self.assertRaises(ValueError):
+                fs.steps_between(self.t, made, data)
+
+    def test_a_measured_or_a_first_start_stays(self):
+        self.t["rows"][-1]["steps"] = [0] * 8
+        fs.drop_superseded(self.t, 500)
+        self.assertEqual(len(self.t["rows"]), 4)
+        first = {"adc_sample_ns": TS_NS, "n_inputs": 8, "rows": []}
+        fs.add_start(first, 100, "a")
+        fs.drop_superseded(first, 200)
+        self.assertEqual(len(first["rows"]), 1)
+
+
 class TestTable(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()
@@ -229,6 +268,60 @@ class TestFitSteps(unittest.TestCase):
     def test_the_l1_bands_alone_cannot_tell_the_steps(self):
         with self.assertRaises(ValueError):
             fs.fit_steps(gained(self.rng, self.steps, L1_HZ), L1_HZ, TS_NS)
+
+
+class TestFitLeftOut(unittest.TestCase):
+    def setUp(self):
+        self.rng = np.random.default_rng(1219)
+        self.steps = [0] * 32
+        self.steps[4:8] = [4] * 4
+        self.steps[12:16] = [-19] * 4  # the sum over several starts
+        self.steps[20:22] = [8, -8]
+
+    def test_steps_and_the_error_of_a_band_left_out(self):
+        p = gained(self.rng, self.steps, SETTLED_1209_HZ, noise_deg=8.0)
+        steps, scores, sure, good, left_out = fs.fit_left_out(
+            p, SETTLED_1209_HZ, TS_NS, 24
+        )
+        self.assertEqual(steps.tolist(), self.steps)
+        self.assertTrue(sure.all() and good.all())
+        self.assertGreater(scores.min(), 0.95)
+        self.assertLess(left_out.max(), 15.0)
+        self.assertGreater(left_out.min(), 4.0)
+
+    def test_a_band_the_others_do_not_predict_is_dropped(self):
+        """A band with few satellites."""
+        p = gained(self.rng, self.steps, SETTLED_1209_HZ, noise_deg=8.0)
+        p[8] = self.rng.uniform(-np.pi, np.pi, 32)
+        steps, _, sure, good, left_out = fs.fit_left_out(p, SETTLED_1209_HZ, TS_NS, 24)
+        self.assertEqual(steps.tolist(), self.steps)
+        self.assertTrue(sure.all())
+        self.assertEqual(np.flatnonzero(~good).tolist(), [8])
+        self.assertGreater(left_out[8], 60.0)
+
+    def test_an_input_between_two_steps_is_not_sure(self):
+        """8 samples is one cycle at 400 MHz: in these bands they are at most 62 deg, and an
+        input half way between fits both."""
+        p = gained(self.rng, self.steps, GNSS_HZ, noise_deg=2.0)
+        eight = [fs.phase([8], f, TS_NS)[0] for f in GNSS_HZ]
+        p[:, 9] += 0.5 * np.angle(np.exp(1j * np.array(eight)))
+        _, scores, sure, _, _ = fs.fit_left_out(p, GNSS_HZ, TS_NS, 24)
+        self.assertFalse(sure[9])
+        self.assertGreater(scores[9], 0.9)
+        self.assertTrue(np.delete(sure, 9).all())
+
+    def test_check_steps(self):
+        p = gained(self.rng, self.steps, SETTLED_1209_HZ, noise_deg=8.0)
+        p[:, 3] = np.nan
+        scores, good, rms = fs.check_steps(p, SETTLED_1209_HZ, TS_NS, self.steps)
+        self.assertTrue(np.isnan(scores[3]) and good.all())
+        self.assertGreater(np.nanmin(scores), 0.95)
+        self.assertLess(rms.max(), 13.0)
+        wrong = list(self.steps)
+        wrong[10], wrong[11] = 4, None
+        scores, _, _ = fs.check_steps(p, SETTLED_1209_HZ, TS_NS, wrong)
+        self.assertLess(scores[10], 0.5)
+        self.assertTrue(np.isnan(scores[11]))
 
 
 class TestRanges(unittest.TestCase):

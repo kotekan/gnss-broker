@@ -24,6 +24,11 @@ persistently bad, --persist-flag lists them (the file sessions read at pickup). 
   choco   every cx node started, in normal (choco-managed, since 12-17) or development (nodes in
           --choco-skip excepted), recv1 normal and started. Maintenance pushes nothing.
   recv1   the newest subset acquisition's newest file written within --max-n2-age-s.
+  inst_phase  the instrumental phase table the lane relay sends (its status file, --relay-status):
+          none --max-no-table-s after an F-engine start, or one no pass of the watch
+          (elem_shared_ref.py) has found good for --max-table-age-s, or one the watch's models do
+          not follow. Without a table the relay sends no protected and no modelled source (from
+          12-19 it had none for 3.4 days, unseen).
 
 --nodes defaults to the fleet (config/gnss_fleet.py hosts).
 """
@@ -258,6 +263,35 @@ def check_recv1(root, max_age):
             "bad": age is None or age > max_age}
 
 
+def check_inst_phase(path, max_no_table, max_age):
+    """The instrumental phase table in the lane relay's status (lane_relay.py read_phase). A
+    table turned by the step table ("from": "steps") is one nobody has compared with the models:
+    good enough only while the watch has had no time to make the live one."""
+    try:
+        with open(path) as f:
+            relay = json.load(f)
+    except (OSError, ValueError) as e:
+        return {"bad": True, "issue": "no status of the relay: %s" % repr(e)[:100]}
+    now, p = time.time(), relay.get("inst_phase") or {}
+    start = p.get("start")
+    late = start is None or now - start > max_no_table
+    res = {k: p.get(k) for k in ("from", "start", "knots", "median_rms_deg", "pol_known_frame0")}
+    issue = ""
+    if now - relay["t"] > max_age:
+        issue = "the relay's status is %.0f min old" % ((now - relay["t"]) / 60.0)
+    elif not p.get("knots"):
+        if late:
+            issue = "no table sent: %s" % (p.get("why_none") or "the relay has read none")
+    elif p.get("from") != "live":
+        if late:
+            issue = "no live table: the relay turns the last calibration by the step table"
+    elif p["poor"]:
+        issue = "the models do not follow the live table: %s" % p["poor"]
+    elif now - p["checked"] > max_age:
+        issue = "the live table was last found good %.0f min ago" % ((now - p["checked"]) / 60.0)
+    return dict({"issue": issue} if issue else {}, **res, bad=bool(issue))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--nodes", default=None, help="comma list (default: the fleet)")
@@ -289,6 +323,14 @@ def main():
     ap.add_argument("--max-bias-hz", type=float, default=50.0)
     ap.add_argument("--window-s", type=float, default=300.0)
     ap.add_argument("--max-n2-age-s", type=float, default=300.0)
+    ap.add_argument("--relay-status",
+                    default="/home/kvand/gnss/fixtures/obs/lane_relay/current.json",
+                    help="inst_phase: the lane relay's status file")
+    ap.add_argument("--max-no-table-s", type=float, default=2700.0,
+                    help="inst_phase: how long after an F-engine start there may be no live "
+                         "table (it comes after 15-25 min, or 40 if no input moved)")
+    ap.add_argument("--max-table-age-s", type=float, default=1800.0,
+                    help="inst_phase: the watch checks the live table every 5 min")
     ap.add_argument("--broker-log", default="/var/tmp/gnss-logs/broker.log")
     ap.add_argument("--n2-root", default="/mnt/cs00/data/kotekan_vis_files/subset")
     ap.add_argument("--status", default="/var/tmp/gnss-logs/fleet_health.json")
@@ -320,6 +362,8 @@ def main():
         ("broker_start", lambda: check_broker_start(a.broker_log, prev.get("broker_start"))),
         ("choco", lambda: check_choco(set(a.choco_skip.split(",")))),
         ("recv1", lambda: check_recv1(a.n2_root, a.max_n2_age_s)),
+        ("inst_phase", lambda: check_inst_phase(a.relay_status, a.max_no_table_s,
+                                                a.max_table_age_s)),
     ):
         try:
             st[name] = fn()
@@ -334,7 +378,7 @@ def main():
             r["warm"]))
     for n, r in (st.get("nodes") or {}).items():
         bad_now["node " + n] = (r.get("bad"), "running %s advancing %s" % (r.get("running"), r.get("advancing")))
-    for k in ("clock", "broker_start", "choco", "recv1"):
+    for k in ("clock", "broker_start", "choco", "recv1", "inst_phase"):
         r = st.get(k) or {}
         bad_now[k] = (r.get("bad"), json.dumps({x: y for x, y in r.items() if x != "bad"})[:200])
     was = prev.get("bad") or {}
