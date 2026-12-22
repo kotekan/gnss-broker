@@ -443,6 +443,15 @@ class Layout(Base):
         # Rows of 10:59 may have been finished after 11:00.
         self.assertEqual(got(10.2, 10.99), ["20261222T10", "20261222T11"])
         self.assertEqual(got(23.5, 23.999), ["20261222T23", "20261223T00"])
+        # A file left behind by a crash whose name was taken.
+        for n in (
+            "rec_20261222T100000Z_1.grd",
+            "rec_20261222T100000Z_12.grd",
+            "rec_20261222T100000Z.grd.old",
+        ):
+            open(os.path.join(self.dir, "20261222", n), "w").close()
+        self.assertEqual(got(10.2, 10.5), ["20261222T10"] * 3)
+        self.assertEqual(got(11.2, 11.5), ["20261222T11"])
 
 
 class Known(Base):
@@ -501,6 +510,61 @@ class Known(Base):
                 self.assertLess(abs(mean - 1.0), 4 * err, (snr, name, mean, err))
                 if snr > 0.5:
                     self.assertLess(err, 0.03, (snr, name))
+
+    def an_old_model(self, spread, seed, snr=None, windows=1):
+        """(a sky whose element model is wrong by phases of `spread` rad rms, its row or rows)"""
+        sat = rs.Sat(
+            "cs_1176", 4, 3, snr=snr, wiped=all_wiped, track=rs.overhead(windows / 2)
+        )
+        sky = rs.Sky(cs(), [sat], n_frame=frames_for(windows), seed=seed)
+        off = np.random.default_rng(seed).standard_normal(128)
+        sky.model["cs_1176"] = sky.model["cs_1176"] * np.exp(1j * spread * off)
+        (x,) = self.series(self.sums(sky), flags=0)
+        return sky, x
+
+    def test_one_reference(self):
+        """With an old element model D has a phase error on the X inputs; one_reference() finds
+        G conj(b) from D, Q and the model alone, or says that it cannot."""
+        solved = 0
+        for spread, seed in ((0, 1), (0.3, 2), (1, 3), (1.5, 4), (1.5, 5), (99, 6)):
+            sky, x = self.an_old_model(spread, seed)
+            self.right(sky, x, 0, what="dp")
+            r, b, on = x.rows[0], sky.b("cs_1176"), sky.in_sum()
+            h, power = rr.one_reference(r["d"], r["q"], x.refs[int(r["ref_id"])][1])
+            other = np.setdiff1d(np.arange(128), on)
+            self.assertTrue((h[:, other] == r["d"][:, other]).all())
+            if abs(b) < 5.5:
+                self.assertTrue(np.isnan(h[:, on]).all() and np.isnan(power).all())
+                continue
+            solved += 1
+            want = 96 * sky.gain["cs_1176"] * np.conj(b)
+            self.assertLess(np.abs(h / want - 1).max(), 2e-3, (spread, abs(b)))
+            self.assertLess(np.abs(power / (96 * abs(b) ** 2) - 1).max(), 1e-3)
+            # As it is in the file, the phase of an X input is wrong by thousandths of a cycle.
+            turn = lambda d: np.abs(np.angle(d / want))[:, on].max() / (  # noqa: E731
+                2 * np.pi
+            )
+            self.assertLess(turn(h), 1e-4)
+            if spread >= 1:
+                self.assertGreater(turn(r["d"]), 3e-3)
+        self.assertGreaterEqual(solved, 5)
+
+    def test_one_reference_with_noise(self):
+        """The sums of many rows give the same; and there is no answer where there is no signal."""
+        sky, x = self.an_old_model(1.0, 3, snr=20.0, windows=24)
+        g, on, b = x.refs[int(x.rows["ref_id"][0])][1], sky.in_sum(), sky.b("cs_1176")
+        d, q = x.rows["d"].sum(0, np.complex128), x.rows["q"].sum(0)
+        turn = lambda d: (  # noqa: E731
+            np.angle(d * b / sky.gain["cs_1176"])[:, on] / (2 * np.pi)
+        )
+        h, power = rr.one_reference(d, q, g)
+        before, after = turn(d).std(), turn(h).std()
+        self.assertLess(after, 0.5 * before, (before, after))
+        h, power = rr.one_reference(np.zeros((3, 2, 128)), np.zeros((3, 2)), g)
+        self.assertEqual((h.shape, power.shape), ((3, 2, 128), (3, 2)))
+        self.assertTrue(np.isnan(power).all() and np.isnan(h[..., on]).all())
+        h, power = rr.one_reference(d, -q, g)
+        self.assertTrue(np.isnan(power).all() and np.isnan(h[..., on]).all())
 
     def test_random_signs(self):
         """A sign common to a record changes neither D nor Q; the phase is known to half a cycle."""
@@ -866,6 +930,16 @@ class Adding(Base):
         )
         self.assertEqual([len(z.rows) for z in y], [1])
         self.assertEqual(self.series(s, node="cx20"), [])
+        # A row whose time is doubtful is put together with none.
+        n = 0
+        for r in s.rows:
+            if r["source"]["half"] == 1 and r["prn"] == 779:
+                r["source"]["utc0"], r["flags"] = x[0].source["utc0"], 1
+                n += 1
+        x = self.series(s, chain="gw_1202")
+        rows = [ij for v in rr.join(x).values() for ij in v]
+        self.assertEqual(len(rows), sum(len(y.rows) for y in x) - n)
+        self.assertFalse(any(x[i].rows["flags"][j] & 1 for i, j in rows))
 
     def test_show(self):
         p = os.path.join(self.dir, "a.grd")

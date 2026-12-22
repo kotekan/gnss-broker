@@ -3,7 +3,8 @@
 GnssRecSum) makes of the nodes' prompt correlations.
 
 Files are /var/tmp/gnss-rec/sums/<day>/rec_<day>T<time>Z.grd, one an hour, named by the clock when
-they were opened; an open one ends in .grd.part and can be read as well. A file may end inside a
+they were opened; an open one ends in .grd.part and can be read as well, and one that a crashed
+process left can have a _1 or more behind the Z. A file may end inside a
 block, after a crash or while it is written: everything before that is good, and RecFile.problem
 says what is missing. Rows are in the order in which they were finished, up to two minutes after
 their data, so the rows of a time may be in the next file: find() takes that into account.
@@ -19,11 +20,15 @@ and, in rows with flags == 0 only:
                        the same channel, each with its phase from the element model g (`refs`).
                        For a signal s with response G: b = SUM conj(g_j) G_j over the X inputs of
                        R, and D_e = SUM |s|^2 G_e conj(b). An X input of R has its own part taken
-                       out: D_e = SUM |s|^2 G_e conj(b - conj(g_e) G_e).
+                       out: D_e = SUM |s|^2 G_e conj(b - conj(g_e) G_e). one_reference() puts the
+                       signal of that part back, so that every input is against the same b.
   q[chan]              Q = SUM |s|^2 (|b|^2 - SUM |g_j|^2 |G_j|^2), the power of the array sum
-                       without its noise. D / Q is the response of an input against the array.
+                       without its own noise. For the Y inputs, and for the X inputs after
+                       one_reference(), D / Q is the response of an input against the array, but
+                       for the second term (1/60 with a good model).
   z[record, chan]      with z_scale, the phase that was removed; see phase()
-D and Q have no bias from noise at any signal strength; Q can be negative without signal.
+D and Q have no bias from noise at any signal strength. Q can be negative without signal, and also
+with it, if the model is so wrong that the X inputs cancel each other.
 
 flags: 1 the time is doubtful (F-engine or node start time wrong), 2 no direction known, 4 no
 element model, 8 the data symbols were not removed on a signal whose symbols are shorter than a
@@ -39,13 +44,17 @@ What a user must know:
   - cs_1176: use the first code of a satellite (the pilot) for phase. The second one may carry
     data in bursts, which weakens its D.
   - Rows add only if both ref_id and pos_id are equal: D is against the array sum made with that
-    element model. After an F-engine start the model is old until somebody replaces it: Q falls,
-    D gets noisier but not wrong.
+    element model. After an F-engine start the model is old until somebody replaces it. The Y
+    inputs' D gets noisier then but not wrong. An X input's D also gets a PHASE error, because
+    the part taken out has another phase than the rest: up to 0.01 cycles where the model is off
+    by 1 rad rms, up to 0.05 at 1.5 rad, and any phase where |b| falls below about 5.
+    one_reference() takes it out again as long as |b| is larger than that.
   - A satellite is `prn` and `catnum`: GuoWang and CentiSpace satellites share codes. `slot` is
     where a node had it and means nothing else.
   - Satellites below the horizon (u[2] < 0) are in the files like all others.
   - Between halves join on UTC, never on `start`: sample counts begin again at an F-engine start.
-    join() does it. In rows with flag 1 the UTC is what the node said, and wrong.
+    join() does it. In rows with flag 1 the UTC is what the node said, and wrong; join() leaves
+    them out.
   - After a restart of the process a window can be there twice. add() makes one row of the pieces.
 
     gnss_rec_read.py --show FILE [FILE ...]     what files hold
@@ -286,7 +295,8 @@ def find(t0, t1, base=BASE):
     files = sorted(
         (_opened(p), p)
         for e in ("grd", "grd.part")
-        for p in glob.glob(os.path.join(base, "[0-9]*", "rec_*Z." + e))
+        for z in ("Z.", "Z_[0-9]*.")
+        for p in glob.glob(os.path.join(base, "[0-9]*", "rec_*" + z + e))
     )
     return [p for t, p in files if t0 - FILE_S <= t <= t1 + LATE_S]
 
@@ -360,7 +370,13 @@ class Series:
     def phase(self, i):
         """[record, chan] The carrier phase of the array sum at the middle of each record of row
         i, in cycles from 0 to 1; NaN where there is none. It is the satellite's phase at the
-        origin of the dish positions, plus the array sum's own phase, arg(b) / 2 pi."""
+        origin of the dish positions MINUS the array sum's own phase: phase() + arg(b) / 2 pi is
+        the satellite's phase, with b = SUM conj(g_j) G_j as at the top of this file.
+
+        A channel at f also has (f - carrier) x (the code delay of the replica less that of the
+        signal), in s, in it: a slope over the channels that follows the code loop's error. For
+        the carrier's phase fit a line over the channels, of both halves if there are two, and
+        take it at the carrier."""
         if not self.parts & PHASE:
             raise ValueError("%s: these rows have no phase" % self.name)
         r = self.rows[i]
@@ -509,10 +525,49 @@ def add(s):
     return Series(s.source, s.parts & COMPLEX, out[:n], s.refs)
 
 
+def one_reference(d, q, g):
+    """(D, B): D with every input against the same reference, and B = SUM |s|^2 |b|^2, the power
+    of the array sum with the X inputs' own parts in it. d [..., 128], q [...] of rows with the
+    element model g [128] (refs[ref_id][1]); add up rows first, a sum is better than its parts.
+
+    An X input of R has D_x = H_x - g_x |H_x|^2 / B with H_x = SUM |s|^2 G_x conj(b), and
+    B = Q + SUM |H_x|^2 / B. That gives H_x from the stored numbers alone, whatever the phases of
+    g. It has one good solution only while the array sum is much stronger than an input in it,
+    |b| > 5 |G|; below that, and where there is no signal, the X inputs and B are NaN.
+    """
+    d = np.asarray(d, complex)
+    q = np.asarray(q, float)[..., None]
+    x = np.flatnonzero(g[:64])
+    gx, dx = np.asarray(g, complex)[x], d[..., x]
+    c, a = (np.conj(gx) * dx).real, np.abs(dx) ** 2
+
+    def own(b):
+        """|H_x|^2 / B of each input for B = b: the smaller root of t^2 + (2c - b) t + a = 0."""
+        y = b - 2 * c
+        return 2 * a / (y + np.sqrt(np.maximum(y * y - 4 * a, 0)))
+
+    with np.errstate(all="ignore"):
+        # B - SUM own(B) grows with B; all roots are real from `lo` on.
+        lo = np.max(2 * c + 2 * np.sqrt(a), axis=-1, keepdims=True)
+        most = own(lo).sum(-1, keepdims=True)
+        good = lo - most <= q
+        hi = np.maximum(lo, q + most)
+        for _ in range(60):
+            b = (lo + hi) / 2
+            low = b - own(b).sum(-1, keepdims=True) < q
+            lo, hi = np.where(low, b, lo), np.where(low, hi, b)
+        t = own(hi)
+        good &= hi > 25 * t.mean(-1, keepdims=True)
+    out = d.copy()
+    out[..., x] = np.where(good, dx + gx * t, np.nan)
+    return out, np.where(good, hi, np.nan)[..., 0]
+
+
 def join(series):
     """Rows of the same satellite and time on different halves: {(epoch, start, prn, catnum):
     [(number of the series, number of the row), ...]}. `epoch` counts the different UTCs of
-    sample 0, in the order of utc0_of(series)."""
+    sample 0, in the order of utc0_of(series). Rows with flag 1 are left out: their time is not
+    known, and could be that of another row by chance."""
     epochs = utc0_of(series)
     out = {}
     for i, s in enumerate(series):
@@ -521,7 +576,8 @@ def join(series):
         for j, k in enumerate(
             zip(*(r[n].tolist() for n in ("start", "prn", "catnum")))
         ):
-            out.setdefault((e, *k), []).append((i, j))
+            if not r["flags"][j] & DOUBTFUL:
+                out.setdefault((e, *k), []).append((i, j))
     return out
 
 
