@@ -16,15 +16,19 @@ Rows of a file (one per (F-engine epoch, block, satellite) and flush):
   nwin, nodir         windows added / not added (no direction, or the satellite below el_min)
   orbit_src           the geometry's mark (geom_archive: 1 broadcast, 2 marked unhealthy, 3 predicted)
   provisional         1: steered with a table made before the day's final broadcast file was archived
+  ref_id              which ref/<ref_id>/ (element phasors, positions) formed the array sum
   csum [bin, element] SUM over windows of the steered element against the X-pol array sum of its bin
   aband [bin, pol]    SUM of the array sum of each bin against the X-pol sum over this sender's bins
   wsum [bin]          SUM of |X-pol array sum|
 A block that straddles a flush or a day is written as two rows with the same key: every column but
-utc0_ms, orbit_src and provisional is a plain sum, so a reader adds rows with equal (fe_utc0, blk, prn).
+utc0_ms, orbit_src and provisional is a plain sum, so a reader adds rows with equal (fe_utc0, blk, prn, ref_id).
 
-The array sum is formed with one fixed phasor per element (an element model's, stored as
-ref_phasor): without it the instrument phases add at random and the reference is no better than
-one element. Chains whose system has no orbit here (GuoWang, CHORD's own combs) are skipped: a LEO
+The array sum is formed with one fixed phasor per element (an element model's): without it the
+instrument phases add at random and the reference is no better than one element. The phasors and
+the positions used are stored under ref/<ref_id>/ and every row names its ref_id, because a row's
+phases are against THAT array sum: after the model file changes (it should only after the
+instrument's phases did, e.g. an F-engine restart), rows carry a new ref_id and do not add to
+rows of the old one. Chains whose system has no orbit here (GuoWang, CHORD's own combs) are skipped: a LEO
 moves too far within a 1-s unsteered window, its per-element phase comes from node-steered rows.
 
 A failure inside the stage never reaches the fold: add() and flush() catch, count and report it.
@@ -35,6 +39,7 @@ import calendar
 import json
 import os
 import time
+import zlib
 
 import numpy as np
 
@@ -51,6 +56,7 @@ ROWS = (
     ("nodir", np.int16, ()),
     ("orbit_src", np.int8, ()),
     ("provisional", np.int8, ()),
+    ("ref_id", np.int64, ()),
     ("csum", np.complex64, ("b", "e")),
     ("aband", np.complex64, ("b", 2)),
     ("wsum", np.float32, ("b",)),
@@ -236,6 +242,7 @@ class PhaseStage:
                 n_elem=int(h["n_elem"]),
                 freq_hz=fhz,
                 ref_phasor=gc,
+                ref_id=zlib.crc32(gc.tobytes() + self.pos.tobytes()),
                 win_samples=h["win_samples"],
                 sample_rate=h["sample_rate"],
             )
@@ -323,13 +330,10 @@ class PhaseStage:
                         el_min_deg=self.el_min_deg,
                         created=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                         units="csum, aband, wsum: linear sums over a block's windows, float32 "
-                        "as shipped; rows with equal (fe_utc0, blk, prn) add",
+                        "as shipped; rows with equal (fe_utc0, blk, prn, ref_id) add",
                     )
                     f.create_dataset("freq_hz", data=m["freq_hz"])
-                    f.create_dataset("ref_phasor", data=m["ref_phasor"])
-                    f.create_dataset(
-                        "positions_enu_m", data=self.pos.astype(np.float32)
-                    )
+                    f.create_group("ref")
                     g = f.create_group("rows")
                     for name, dt, inner in ROWS:
                         sh = tuple(dims.get(x, x) for x in inner)
@@ -341,6 +345,10 @@ class PhaseStage:
                             dtype=dt,
                             chunks=(max(1, min(4096, (1 << 20) // per)),) + sh,
                         )
+                if str(m["ref_id"]) not in f["ref"]:
+                    r = f["ref"].create_group(str(m["ref_id"]))
+                    r.create_dataset("phasor", data=m["ref_phasor"])
+                    r.create_dataset("positions_enu_m", data=self.pos)
                 cols = dict(
                     blk=[k[1] for k in keys],
                     prn=[k[2] for k in keys],
@@ -350,6 +358,7 @@ class PhaseStage:
                     nodir=[rows[k][2] for k in keys],
                     orbit_src=[rows[k][3] for k in keys],
                     provisional=[rows[k][7] for k in keys],
+                    ref_id=[m["ref_id"]] * len(keys),
                     csum=[rows[k][4] for k in keys],
                     aband=[rows[k][5] for k in keys],
                     wsum=[rows[k][6] for k in keys],

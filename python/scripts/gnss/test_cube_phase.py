@@ -208,6 +208,24 @@ class TestLeftOut(StageCase):
         self.assertEqual(len(self.log), 1)
 
 
+class TestReference(StageCase):
+    def test_a_changed_model_gets_its_own_ref_id(self):
+        st = self.stage()
+        self.feed(st, range(24, 30))
+        st.flush()
+        other = {"l5": np.column_stack([MODEL.imag, MODEL.real])}
+        st = gp.PhaseStage(h5py, self.d, POS, other, geometry, log=self.log.append)
+        self.feed(st, range(30, 36))
+        st.flush()
+        (p,) = glob.glob(os.path.join(self.d, "phase12", "**", "*.h5"), recursive=True)
+        with h5py.File(p, "r") as f:
+            ids = f["rows/ref_id"][:]
+            self.assertEqual(len(set(ids.tolist())), 2)
+            self.assertEqual(
+                sorted(f["ref"]), sorted(str(i) for i in set(ids.tolist()))
+            )
+
+
 class TestProvisional(StageCase):
     def test_rows_say_when_the_table_was_provisional(self):
         def early(day, sy, prn, t):
@@ -318,7 +336,10 @@ class TestInTheFold(unittest.TestCase):
             self.assertEqual(f.attrs["format"], "gnss_cube_phase")
             self.assertEqual(int(f["rows/nwin"][:].sum()), 24)  # 2 PRNs x 12 windows
             self.assertEqual(f["rows/csum"].shape[1:], (N_BIN, N_ELEM))
-            np.testing.assert_allclose(f["ref_phasor"][:], np.conj(MODEL), atol=1e-6)
+            (rid,) = set(f["rows/ref_id"][:].tolist())
+            ref = f["ref"][str(rid)]
+            np.testing.assert_allclose(ref["phasor"][:], np.conj(MODEL), atol=1e-6)
+            np.testing.assert_allclose(ref["positions_enu_m"][:], POS)
 
 
 class TestBadInputs(TestInTheFold):
