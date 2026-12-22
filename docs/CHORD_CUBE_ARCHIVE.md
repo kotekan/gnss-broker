@@ -136,21 +136,27 @@ The reference input. `ref_elem` must carry the signal in every window it multipl
 chosen by coherence, not power (`rung_reference`): `K[r]` = the share of amplitude a block's 12
 windows keep when their unit phasors are added against input `r`, over a sample of blocks. An
 input with the signal keeps a large share (0.63-0.67 for GPS L5); one without it falls to the
-noise floor (`ref_k_floor`, about 0.26 for 12 windows). A dish can lose or gain the signal
-inside a day, so the sample is judged in up to 8 stretches of the file and `q` is an input's `K`
-above the floor against the best input's, in the stretch where it does worst. `ref_elem` is the
-first input with `q >= 0.75`: it holds the signal throughout the file, and stays the same input
-from file to file while that input is healthy. Attrs: `ref_rule`, `ref_k` (the chosen input's),
-`ref_k_all` and `ref_q_all` (every input's), `ref_k_floor`, `ref_low` (the inputs with
-`q < 0.75`: without the signal, or with little of it, in some stretch), `ref_weak` (1 when no
-input stands 0.05 above the floor or none holds the signal throughout: the file's `cohref` is
-weak), `ref_k_blocks`, `ref_k_n_win`.
+noise floor (`ref_k_floor`, about 0.26 for 12 windows). `ref_k_level` is what the inputs with
+the signal keep above the floor (the median of the best quarter of the inputs), and `q` is an
+input's `K` above the floor against that level. A dish can lose or gain the signal inside a day,
+so the sample is also judged in up to 8 stretches of the file, each against the median of the
+inputs still held good and with allowance for the stretch's noise; `q` is the lowest ratio met.
+`ref_elem` is the first input held good throughout (`q >= 0.75`): it holds the signal through
+the file, and stays the same input from file to file while that input is healthy. Attrs:
+`ref_rule`, `ref_k` (the chosen input's), `ref_k_all` and `ref_q_all` (every input's),
+`ref_k_floor`, `ref_k_level`, `ref_low` (the inputs not held good: without the signal, or with
+little of it, in some stretch), `ref_weak`, `ref_k_blocks`, `ref_k_n_win`. `ref_weak` = 1 when
+`ref_k_level` is under 0.05: the signal in one window of one input is then too faint for any
+reference to make a good `cohref`. Such a file is still written (its power columns do not use
+the reference); its `ref_elem` is the first input near the level over the whole sample and its
+`ref_low` is empty, because the stretches are too noisy to judge.
 
 A rung file WITHOUT `ref_rule` was cut by the old rule (largest summed incoh), which from
 2026-12-17 chose inputs without the signal. `gnss_cube_compact.py refcheck DAY [--prev DAY]
 [--low 1,4,...] [--json FILE]` reads one day's rung attrs and exits 1 with an ATTENTION line
-when a file's `ref_elem` is one of the day's low inputs (re-cut it) or when the low inputs
-changed since `--prev` (a dish lost or regained the signal).
+when an old-rule file's `ref_elem` is one of the day's low inputs (re-cut it) or when the low
+inputs changed since `--prev` (a dish lost or regained the signal). A file cut by the new rule
+is never told to re-cut, and a weak one is counted, not raised.
 
 Phase stage (`format = gnss_cube_phase`, `gnss_cube_phase.py`, written by `compact` itself when
 `--phase-model` is given, off otherwise): per (F-engine epoch, block, prn) row and flush —

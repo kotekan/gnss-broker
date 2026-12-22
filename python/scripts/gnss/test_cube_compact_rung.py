@@ -207,6 +207,28 @@ class TestReference(unittest.TestCase):
         self.assertEqual(info["low"].tolist(), [0, 5])
         self.assertFalse(info["weak"])
 
+    def many(self, signal):
+        return [
+            cc.rung_reference(ref_rows(signal=signal, n_blk=160, seed=s))
+            for s in range(6)
+        ]
+
+    def test_a_faint_chain_is_weak_and_still_keeps_one_reference(self):
+        # the signal in one window of one input is under the noise: the stretches cannot be
+        # judged, the whole sample can, and the reference must not wander from file to file
+        for signal in (0.45, 0.5):
+            out = self.many(signal)
+            self.assertEqual({ref for ref, _, _ in out}, {1}, signal)
+            self.assertTrue(all(i["weak"] and not len(i["low"]) for _, _, i in out))
+            self.assertTrue(all(0 < i["level"] < cc.REF_WEAK for _, _, i in out))
+
+    def test_a_chain_just_over_the_weak_level_names_exactly_the_dead_inputs(self):
+        for signal in (0.6, 0.8):
+            out = self.many(signal)
+            self.assertEqual({ref for ref, _, _ in out}, {1}, signal)
+            self.assertEqual({tuple(i["low"].tolist()) for _, _, i in out}, {(0, 5)})
+            self.assertFalse(any(i["weak"] for _, _, i in out))
+
     def test_a_file_with_no_block_to_judge_by_keeps_the_brightest(self):
         rows = ref_rows(n_blk=3)
         rows["idx"] = rows["idx"] * 12  # one window per block
@@ -282,10 +304,20 @@ class TestRefcheck(unittest.TestCase):
         code, text = self.check("20261222", json=js)
         self.assertEqual(code, 1)
         self.assertIn("ATTENTION", text)
-        self.assertIn("1 files have cohref against a low input", text)
+        self.assertIn("1 old-rule files have cohref against a low input", text)
         with open(js) as f:
             st = json.load(f)
         self.assertEqual((st["ok"], len(st["bad"]), st["old_rule"]), (False, 1, 2))
+
+    def test_a_file_cut_by_the_new_rule_is_never_told_to_re_cut(self):
+        for s in ("a", "b", "c"):
+            self.rung(s, "20261222", 0, low=[5, 9])
+        self.rung("faint", "20261222", 5, low=[], weak=1)  # its pick is a dead dish
+        self.rung("odd", "20261222", 9, low=[5])  # dish 9 serves this chain
+        code, text = self.check("20261222")
+        self.assertEqual(code, 0)
+        self.assertIn("OK", text)
+        self.assertIn("1 weak", text)
 
     def test_a_day_of_old_files_is_judged_by_the_list_given(self):
         self.rung("a", "20261217", 34)

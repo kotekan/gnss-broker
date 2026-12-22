@@ -952,20 +952,28 @@ def rung_reference(rows, max_blocks=REF_BLOCKS):
     keeps a large share (0.63-0.67 for GPS L5 on 2026-12-17); one without it falls to the
     noise floor, sqrt(pi / 4n) for n windows (0.27; measured 0.31-0.37), however much power
     it has. Only phases enter, so a window in which one input is far stronger than the rest
-    (a burst) counts as any other.
+    counts as any other.
 
-    An input can lose or gain the signal inside a day, so the sample is judged in up to
-    REF_CHUNKS stretches of the file: q[r] = (K - floor) / (best K - floor) in the stretch
-    where r does worst. ref = the FIRST input with q >= REF_NEAR, so the reference holds the
-    signal throughout the file and stays the same input from file to file while that input is
-    healthy; its change shows when it is not. (Until 2026-12-22 ref was the input with the
-    largest summed incoh. On 12-17 that chose dish 34, which had no signal that morning and
-    became the brightest input later in the day, and cohref lost almost half its sensitivity.)
+    level = what an input with the signal keeps above the floor: the median of the best
+    quarter of the inputs over the whole sample (never one input's luck). q[r] = (K - floor)
+    / level. An input can lose or gain the signal inside a day, so the sample is also judged
+    in up to REF_CHUNKS stretches of the file, each against the median of the inputs still
+    held good, with allowance for that stretch's noise; q is the lowest ratio met.
+    ref = the FIRST input held good throughout, so the reference holds the signal through the
+    file and stays the same input from file to file while that input is healthy; its change
+    shows when it is not. (Until 2026-12-22 ref was the input with the largest summed incoh.
+    On 12-17 that chose dish 34, which had no signal that morning and was the brightest
+    input by the next, and cohref lost almost half its sensitivity.)
 
-    info: blocks (sampled), n_win (mean windows per sampled block), floor, q (per input), low
-    (the inputs with q < REF_NEAR: without the signal, or with little of it, in some stretch),
-    weak (no stretch in which an input stands REF_WEAK above the floor, no input that holds
-    the signal throughout, or no block to judge by: ref is then the best there is)."""
+    weak: level < REF_WEAK. The signal in one window of one input is then too faint for any
+    reference to make a good cohref. The stretches are too noisy to judge at that level, so
+    ref is the first input within REF_NEAR of the level over the whole sample and low is
+    left empty. A file with no block to judge by, or with no input good throughout, is weak
+    too (ref = the brightest input, or the best there is).
+
+    info: blocks (sampled), n_win (mean windows per sampled block), floor, level, q (per
+    input), low (inputs not held good: without the signal, or with little of it, in some
+    stretch), weak."""
     R, ne = len(rows["idx"]), rows["coh"].shape[2]
     ep = np.asarray(rows["ep"], np.int64) if "ep" in rows else np.zeros(R, np.int64)
     key = np.stack(
@@ -978,8 +986,8 @@ def rung_reference(rows, max_blocks=REF_BLOCKS):
     if not len(ok):
         ref = int(np.argmax(rows["incoh"].sum(axis=(0, 1))))
         none, zero = np.zeros(0, np.int64), np.zeros(ne, np.float32)
-        info = dict(blocks=0, n_win=0.0, floor=0.0, q=zero, low=none, weak=True)
-        return ref, zero, info
+        info = dict(blocks=0, n_win=0.0, floor=0.0, level=0.0, q=zero, low=none)
+        return ref, zero, dict(info, weak=True)
     pick = ok[
         np.unique(np.linspace(0, len(ok) - 1, min(len(ok), max_blocks)).astype(int))
     ]
@@ -1002,21 +1010,31 @@ def rung_reference(rows, max_blocks=REF_BLOCKS):
         # what unit phasors with random phases keep: mean |sum of n| = sqrt(pi n) / 2
         rnd[j] += np.sqrt(np.pi * (b - a)) / 2, b - a
     K = (num.sum(0) / np.maximum(den.sum(0), 1e-30)).astype(np.float32)
-    floor = rnd[:, 0] / rnd[:, 1]
-    above = num / np.maximum(den, 1e-30) - floor[:, None]
-    told = above.max(axis=1) >= REF_WEAK  # stretches in which some input stands out
-    if told.any():
-        q = (above[told] / above[told].max(axis=1)[:, None]).min(axis=0)
-    else:
-        q = above.sum(0) / max(above.sum(0).max(), 1e-30)
-    near = np.flatnonzero(q >= REF_NEAR)
+    floor = float(rnd[:, 0].sum() / rnd[:, 1].sum())
+    level = float(np.median(np.sort(K - floor)[-max(1, ne // 4) :]))
+    weak = level < REF_WEAK
+    q = (K - floor) / max(level, 1e-30)
+    good = q >= REF_NEAR
+    if not weak:
+        above = num / np.maximum(den, 1e-30) - (rnd[:, 0] / rnd[:, 1])[:, None]
+        for a in above if nch > 1 else ():
+            if not good.any():
+                break
+            h = float(np.median(a[good]))
+            if h < 0.5 * level:
+                continue  # the signal itself is faint in this stretch: no verdict from it
+            spread = 1.4826 * float(np.median(np.abs(a[good] - h)))
+            q = np.minimum(q, a / h)
+            good &= a >= min(REF_NEAR * h, h - 5 * spread)
+    near = np.flatnonzero(good)
     info = dict(
         blocks=len(pick),
         n_win=float(cnt[pick].mean()),
-        floor=float(rnd[:, 0].sum() / rnd[:, 1].sum()),
+        floor=floor,
+        level=level,
         q=q.astype(np.float32),
-        low=np.flatnonzero(q < REF_NEAR),
-        weak=bool(not told.any() or not len(near)),
+        low=np.flatnonzero(~good) if not weak else np.zeros(0, np.int64),
+        weak=bool(weak or not len(near)),
     )
     return int(near[0] if len(near) else np.argmax(q)), K, info
 
@@ -1167,15 +1185,17 @@ def cmd_rung(args):
                 g.attrs["rung_n"] = n
                 g.attrs["ref_elem"] = ref
                 g.attrs["ref_rule"] = (
-                    "first input with K - floor >= %.2f of the best in every stretch of the "
-                    "file; K = share of amplitude kept by a %d-window sum of unit phasors "
-                    "against the input (rung_reference)" % (REF_NEAR, REF_BLOCK_N)
+                    "first input with K - floor >= %.2f of the level of the inputs with the "
+                    "signal, in every stretch of the file; K = share of amplitude kept by a "
+                    "%d-window sum of unit phasors against the input (rung_reference)"
+                    % (REF_NEAR, REF_BLOCK_N)
                     if ref_info["blocks"]
                     else "largest summed incoh (no block to judge K by)"
                 )
                 g.attrs["ref_k"] = float(ref_k[ref])
                 g.attrs["ref_k_all"] = ref_k
                 g.attrs["ref_k_floor"] = ref_info["floor"]
+                g.attrs["ref_k_level"] = ref_info["level"]
                 g.attrs["ref_q_all"] = ref_info["q"]
                 g.attrs["ref_k_blocks"] = ref_info["blocks"]
                 g.attrs["ref_k_n_win"] = ref_info["n_win"]
@@ -1213,9 +1233,9 @@ def cmd_rung(args):
             split = int(np.sum(np.unique(uk[:, :3], axis=0, return_counts=True)[1] > 1))
             print(
                 f"{dst}: {m} rows from {len(rows['idx'])} L0 rows, {len(ub)} blocks, "
-                f"ref_elem {ref} (K {ref_k[ref]:.2f} of best {ref_k.max():.2f}, "
-                f"{len(ref_info['low'])} inputs low"
-                f"{', WEAK: no input holds the signal' if ref_info['weak'] else ''}), "
+                f"ref_elem {ref} (K {ref_k[ref]:.2f}, floor {ref_info['floor']:.2f}, "
+                f"level {ref_info['level']:.3f} above it, {len(ref_info['low'])} inputs low"
+                f"{', WEAK' if ref_info['weak'] else ''}), "
                 f"{split} (block,slot) pairs split by a prn swap, "
                 f"{os.path.getsize(dst) / 1e6:.1f} MB (L0 {os.path.getsize(p) / 1e6:.1f} MB)"
             )
@@ -1251,10 +1271,12 @@ def cmd_refcheck(args):
     """Is every cohref of the day against an input that carries the signal?
 
     Prints 'refcheck DAY: OK ...' or 'refcheck DAY: ATTENTION ...' and exits 1 on ATTENTION,
-    so a cron or the rung loop can raise it. ATTENTION is: a rung file whose ref_elem is one
-    of the day's low inputs (a file cut by the old rule, which chose by power: its cohref
-    needs a re-cut), or a set of low inputs that differs from --prev's (a dish lost or
-    regained the signal). A day with no file cut by rung_reference is judged by --low."""
+    so a cron or the rung loop can raise it. ATTENTION is: a file cut by the old rule (no
+    ref_rule attr; it chose by power) whose ref_elem is one of the day's low inputs: its
+    cohref needs a re-cut; or a set of low inputs that differs from --prev's (a dish lost or
+    regained the signal). A file cut by rung_reference is never told to re-cut: a re-cut
+    would choose the same input, and a weak file is counted, not raised. A day with no
+    file cut by rung_reference is judged by --low."""
     h5py = h5py_mod()
     files, low, judged = day_references(h5py, args.out, args.n, args.day)
     if not judged:
@@ -1262,12 +1284,14 @@ def cmd_refcheck(args):
     refs = {}
     for _, ref, _, _, _ in files:
         refs[ref] = refs.get(ref, 0) + 1
-    bad = [p for p, ref, _, _, _ in files if ref in low]
+    bad = [p for p, ref, new, _, _ in files if not new and ref in low]
     old = sum(1 for f in files if not f[2])
     weak = sum(1 for f in files if f[3])
     notes = []
     if bad:
-        notes.append(f"{len(bad)} files have cohref against a low input (re-cut them)")
+        notes.append(
+            f"{len(bad)} old-rule files have cohref against a low input (re-cut them)"
+        )
     if args.prev:
         _, low_prev, judged_prev = day_references(h5py, args.out, args.n, args.prev)
         if judged and judged_prev and low_prev != low:
