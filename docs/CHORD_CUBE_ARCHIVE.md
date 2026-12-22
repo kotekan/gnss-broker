@@ -19,6 +19,7 @@ tell a hole from a loss. The plan it implements is `fixtures/recording_plan_2026
   l0/<pointing>/<sender>/<YYYYMMDD>.h5      L0: every live (window, slot) cell, float32 as shipped
   rung12/<pointing>/<sender>/<YYYYMMDD>.h5  exact 12-window (~12 s) sums
   rung60/<pointing>/<sender>/<YYYYMMDD>.h5  exact 60-window (~60 s) sums
+  phase12/<pointing>/<sender>/<YYYYMMDD>.h5 12-window sums steered to each satellite (compact --phase-model)
 ```
 
 `<sender>` is `cx19_gnss0_bds_b2b_n2assemble` — the node and the stage, i.e. the chain's full
@@ -129,6 +130,31 @@ exists because a coherent sum ACROSS windows is meaningless — `phi0` is a per-
 relative response (amplitude AND phase) the phased-array calibration wants. `ref_elem` is the
 strongest mean-incoh element of the file and is recorded. `blk/n_win_present` says how
 many windows each block actually had.
+
+Phase stage (`format = gnss_cube_phase`, `gnss_cube_phase.py`, written by `compact` itself when
+`--phase-model` is given, off otherwise): per (F-engine epoch, block, prn) row and flush —
+`blk` (= window idx // 12, the rung-12 block), `prn`, `fe_utc0`, `utc0_ms`, `nwin`, `nodir`,
+`orbit_src`, `provisional`, `ref_id`, `wmask`, `csum[bin, element]`, `aband[bin, pol]`, `wsum[bin]`. Each 1-s window is steered to
+its satellite (direction at the window centre), every element is put on the phase of the steered
+X-pol array sum of its own bin, and the windows of a block are added. `cohref` adds windows
+unsteered: a MEO moves enough in 12 s to cost it coherence on the longer baselines (per-element
+scatter between adjacent blocks 2.8 mm unsteered, 1.7 mm steered, GPS L5, 12-17/18). The array
+sum is formed with one fixed phasor per element (an element model's). The phasors and positions
+used are stored under `ref/<ref_id>/` and every row names its `ref_id`: a row's phases are
+against that array sum, so the model file should change only when the instrument's phases did
+(an F-engine restart), and rows of two references do not add. A block split by a flush or by
+midnight is two rows with the same key: the sums add. `wmask` bit k says window
+`idx = 12 blk + k` is in the sums; that window starts at
+`fe_utc0 + (12 blk + k) * win_samples / sample_rate` exactly, which is the join to 1-s products
+(a block often lacks windows: the archiver drops frames under load). A window that does not start
+on the window grid (the first after a start) is left out. Chains without an orbit here (GuoWang, the combs) are not
+written. A failure in the stage is counted and reported and never stops the fold; the stage has
+no manifest, so `--redo` needs the day's phase12 files deleted with its L0. `provisional` = 1
+marks rows steered before the day's final broadcast file was archived (a fold hours behind real
+time). In the staging loop the stage is switched on by the environment: `PHASE_MODEL`,
+`PHASE_POSITIONS`, `PHASE_EL_MIN` (`cube_staging_loop.sh`); directions come from
+`gnss_geom_archive.py` (env `GEOM_PIN`: its cache of finished days). Cost, measured on a
+replay of real L0: about 0.26 ms of the fold's main thread per (sender, window) frame.
 
 ## 7. Changing the cube frame (archiver FIRST, then nodes)
 
