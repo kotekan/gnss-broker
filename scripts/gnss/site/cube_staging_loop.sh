@@ -24,10 +24,19 @@
 # MAX_READ_MBPS holds each fold's raw reads to that average and SHIP_MBPS (whole MB/s) the ship
 # step's; 0, the default, is unpaced. The ship step re-reads from the network what the host's
 # page cache no longer holds, so on a shared link both need a cap.
+# The phase stage (gnss_cube_phase.py: 12-window sums steered to each satellite, <ROOT>/phase12)
+# is on when the environment names an element model: PHASE_MODEL, PHASE_POSITIONS (by-dish
+# element positions), PHASE_GEOM (the directory of geom_archive.py), PHASE_EL_MIN (deg, 0).
+# With a path it cannot read the stage is off for the pass and the fold runs as without it.
 set -u
 PY=$1; TOOL=$2; STAGE=$3; ROOT=$4; BACKLOG=${5:-100}; PAUSE=${6:-30}; READERS=${7:-4}
 BATCH=${8:-12}; MBPS=${9:-0}; SHIP_MBPS=${10:-0}; RUNG_MBPS=${11:-0}
 SELFDIR=$(cd "$(dirname "$0")" && pwd)   # cube_rungs.sh is this script's sibling
+PHASE=()
+if [ -n "${PHASE_MODEL:-}" ]; then
+    PHASE=(--phase-model "$PHASE_MODEL" --phase-positions "${PHASE_POSITIONS:-}"
+           --phase-geom "${PHASE_GEOM:-}" --phase-el-min "${PHASE_EL_MIN:-0}")
+fi
 ZST=$ROOT/raw_zst
 LOW_GB=300
 stopping=0
@@ -113,7 +122,8 @@ while [ "$stopping" = 0 ]; do
     if [ "$(nraw)" -ge 2 ]; then
         log "compact $STAGE"
         "$PY" -u "$TOOL" compact --raw "$STAGE" --out "$ROOT" --newest-first \
-            --readers "$READERS" --batch "$BATCH" --max-read-mbps "$MBPS" 2>&1
+            --readers "$READERS" --batch "$BATCH" --max-read-mbps "$MBPS" \
+            ${PHASE[@]+"${PHASE[@]}"} 2>&1
     fi
     # A TERM interrupts the first wait; the second lets the shipper finish its file.
     wait "$shipper"
@@ -128,7 +138,8 @@ while [ "$stopping" = 0 ]; do
     if [ "$BACKLOG" -gt 0 ]; then
         log "compact backlog $ROOT/raw (up to $BACKLOG)"
         "$PY" -u "$TOOL" compact --raw "$ROOT/raw" --out "$ROOT" --newest-first \
-            --max-files "$BACKLOG" --readers 2 --batch "$BATCH" --max-read-mbps "$MBPS" 2>&1
+            --max-files "$BACKLOG" --readers 2 --batch "$BATCH" --max-read-mbps "$MBPS" \
+            ${PHASE[@]+"${PHASE[@]}"} 2>&1
     fi
     [ "$stopping" = 0 ] || break
     sleep "$PAUSE" & wait $! || true

@@ -208,6 +208,23 @@ class TestLeftOut(StageCase):
         self.assertEqual(len(self.log), 1)
 
 
+class TestProvisional(StageCase):
+    def test_rows_say_when_the_table_was_provisional(self):
+        def early(day, sy, prn, t):
+            return geometry(day, sy, prn, t) + (True,)
+
+        for geom, want in ((geometry, 0), (early, 1)):
+            shutil.rmtree(os.path.join(self.d, "phase12"), ignore_errors=True)
+            st = self.stage(geom=geom)
+            self.feed(st, range(24, 36))
+            st.flush()
+            (p,) = glob.glob(
+                os.path.join(self.d, "phase12", "**", "*.h5"), recursive=True
+            )
+            with h5py.File(p, "r") as f:
+                self.assertEqual(set(f["rows/provisional"][:].tolist()), {want})
+
+
 class TestFailures(StageCase):
     def test_a_failing_geometry_never_raises(self):
         def broken(day, sy, prn, t):

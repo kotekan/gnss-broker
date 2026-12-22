@@ -15,11 +15,12 @@ Rows of a file (one per (F-engine epoch, block, satellite) and flush):
   utc0_ms             UTC ms of the first window added to this row
   nwin, nodir         windows added / not added (no direction, or the satellite below el_min)
   orbit_src           the geometry's mark (geom_archive: 1 broadcast, 2 marked unhealthy, 3 predicted)
+  provisional         1: steered with a table made before the day's final broadcast file was archived
   csum [bin, element] SUM over windows of the steered element against the X-pol array sum of its bin
   aband [bin, pol]    SUM of the array sum of each bin against the X-pol sum over this sender's bins
   wsum [bin]          SUM of |X-pol array sum|
 A block that straddles a flush or a day is written as two rows with the same key: every column but
-utc0_ms and orbit_src is a plain sum, so a reader adds rows with equal (fe_utc0, blk, prn).
+utc0_ms, orbit_src and provisional is a plain sum, so a reader adds rows with equal (fe_utc0, blk, prn).
 
 The array sum is formed with one fixed phasor per element (an element model's, stored as
 ref_phasor): without it the instrument phases add at random and the reference is no better than
@@ -49,6 +50,7 @@ ROWS = (
     ("nwin", np.int16, ()),
     ("nodir", np.int16, ()),
     ("orbit_src", np.int8, ()),
+    ("provisional", np.int8, ()),
     ("csum", np.complex64, ("b", "e")),
     ("aband", np.complex64, ("b", 2)),
     ("wsum", np.float32, ("b",)),
@@ -67,9 +69,10 @@ def _unit(z):
 
 
 def archive_geometry(bore=(180.0, 62.70), module_dir=None):
-    """The default direction source: builds/beamdata_1220/geom_archive.py (orbit archive only).
-    -> f(day, system letter, prn[R], t_unix[R]) -> (unit vectors ENU [R, 3], NaN without an orbit;
-    orbit_src [R])."""
+    """The default direction source: geom_archive.py (orbit archive only).
+    -> f(day, system letter, prn[R], t_unix[R]) -> (unit vectors ENU [R, 3], NaN without an
+    orbit; orbit_src [R]; True when the day's table was provisional, i.e. made before the
+    day's final broadcast file was archived)."""
     import sys
 
     if module_dir and module_dir not in sys.path:
@@ -82,51 +85,71 @@ def archive_geometry(bore=(180.0, 62.70), module_dir=None):
         u = np.column_stack(
             [np.cos(el) * np.sin(az), np.cos(el) * np.cos(az), np.sin(el)]
         )
-        return u, np.asarray(g["orbit_src"], np.int8)
+        return u, np.asarray(g["orbit_src"], np.int8), bool(g.get("provisional", False))
 
     return f
 
 
 class DirectionCache:
-    """One satellite's direction through a day on a GRID_S grid, made by one call of the
-    geometry and read by linear interpolation, so a frame costs a table lookup per satellite
-    in place of a geometry call. geom_archive is itself linear between minute midpoints, which
-    are grid points here, so nothing is lost. A grid point without an orbit is NaN."""
+    """Each satellite's direction through a day on a GRID_S grid, made by one call of the
+    geometry and read by linear interpolation, so a frame costs one table lookup in place of
+    a geometry call. geom_archive is itself linear between minute midpoints, which are grid
+    points here, so nothing is lost. A grid point without an orbit is NaN."""
 
     GRID_S = 10.0
     KEEP_DAYS = 3
 
     def __init__(self, geometry):
         self.geometry = geometry
-        self.days = {}  # day -> {(system, prn): (unit vectors [n, 3], orbit_src [n])}
+        self.days = (
+            {}
+        )  # day -> {system: [{prn: row}, [tracks], [srcs], table, src table]}
         self.t0 = {}  # day -> unix time of grid point 0
+        self.provisional = {}  # day -> a track of the day came from a provisional table
+        self.seconds = 0.0  # spent in the geometry
 
-    def _track(self, day, sy, prn):
+    def _system(self, day, sy):
         d = self.days.get(day)
         if d is None:
             while len(self.days) >= self.KEEP_DAYS:  # the fold walks the days in order
                 self.days.pop(next(iter(self.days)))
             d = self.days[day] = {}
             self.t0[day] = calendar.timegm(time.strptime(day, "%Y%m%d")) - 60.0
-        v = d.get((sy, prn))
-        if v is None:
-            tg = self.t0[day] + self.GRID_S * np.arange(int(86520.0 / self.GRID_S) + 2)
-            v = d[(sy, prn)] = self.geometry(day, sy, np.full(len(tg), prn), tg)
-        return v
+            self.provisional[day] = False
+        s = d.get(sy)
+        if s is None:
+            s = d[sy] = [{}, [], [], None, None]
+        return s
+
+    def _track(self, day, sy, s, prn):
+        t_start = time.time()
+        tg = self.t0[day] + self.GRID_S * np.arange(int(86520.0 / self.GRID_S) + 2)
+        out = self.geometry(day, sy, np.full(len(tg), prn), tg)
+        self.seconds += time.time() - t_start
+        if len(out) > 2 and out[2]:
+            self.provisional[day] = True
+        s[0][prn] = len(s[1])
+        s[1].append(np.asarray(out[0], float))
+        s[2].append(np.asarray(out[1], np.int8))
+        s[3] = s[4] = None
 
     def at(self, day, sy, prns, t):
         """-> (unit vectors [len(prns), 3], orbit_src) at unix time t."""
-        u = np.full((len(prns), 3), np.nan)
-        src = np.zeros(len(prns), np.int8)
-        for i, p in enumerate(prns):
-            tr, sr = self._track(day, sy, int(p))
-            x = (t - self.t0[day]) / self.GRID_S
-            j = int(x)
-            if 0 <= j < len(tr) - 1:
-                v = tr[j] * (1.0 - (x - j)) + tr[j + 1] * (x - j)
-                u[i] = v / np.sqrt(v @ v)
-                src[i] = max(sr[j], sr[j + 1]) if np.isfinite(u[i, 0]) else 0
-        return u, src
+        s = self._system(day, sy)
+        for p in prns:
+            if p not in s[0]:
+                self._track(day, sy, s, p)
+        if s[3] is None:
+            s[3], s[4] = np.stack(s[1]), np.stack(s[2])
+        rows = [s[0][p] for p in prns]
+        x = (t - self.t0[day]) / self.GRID_S
+        j = int(x)
+        if not 0 <= j < s[3].shape[1] - 1:
+            return np.full((len(rows), 3), np.nan), np.zeros(len(rows), np.int8)
+        v = s[3][rows, j] * (1.0 - (x - j)) + s[3][rows, j + 1] * (x - j)
+        u = v / np.sqrt((v * v).sum(1))[:, None]
+        src = np.maximum(s[4][rows, j], s[4][rows, j + 1])
+        return u, np.where(np.isfinite(u[:, 0]), src, 0).astype(np.int8)
 
 
 class PhaseStage:
@@ -147,6 +170,7 @@ class PhaseStage:
         self.meta = {}  # (pointing, sender, day) -> attributes of a new file
         self.senders = {}  # chain -> (system, band, fhz, phasor) or None (skipped)
         self.stats = dict(frames=0, windows=0, nodir=0, rows=0, errors=0, skipped=0)
+        self.seconds = 0.0  # spent in add(), the geometry included
 
     # -- one sender's constants ------------------------------------------------------------
     def _sender(self, h, a):
@@ -176,14 +200,14 @@ class PhaseStage:
 
     # -- one (sender, window) frame --------------------------------------------------------
     def add(self, h, a, utc, pointing, sender, day):
+        t_start = time.time()
         try:
             self._add(h, a, utc, pointing, sender, day)
-        except (
-            Exception
-        ) as e:  # noqa: BLE001  the fold must not die of its side product
+        except Exception as e:  # noqa: BLE001  (the fold must not die of this)
             self.stats["errors"] += 1
             if self.stats["errors"] <= 5:
                 self.log("phase stage: add failed for %s (%r)" % (h.get("chain"), e))
+        self.seconds += time.time() - t_start
 
     def _add(self, h, a, utc, pointing, sender, day):
         info = self._sender(h, a)
@@ -196,7 +220,7 @@ class PhaseStage:
             return
         self.stats["frames"] += 1
         nd = len(self.pos)
-        prn = np.asarray(a["prn"])[live].astype(np.int64)
+        prn = [int(p) for p in np.asarray(a["prn"])[live]]
         tc = utc + 0.5 * h["win_samples"] / h["sample_rate"]
         u, src = self.dirs.at(day, sy, prn, tc)
         ok = np.isfinite(u[:, 0]) & (u[:, 2] >= self.sin_min)
@@ -223,22 +247,23 @@ class PhaseStage:
             c = a["coh_re"][g].astype(np.float32) + 1j * a["coh_im"][g].astype(
                 np.float32
             )
-            delay = (
-                u[ok] @ np.vstack([self.pos, self.pos]).T / C_M_S
-            )  # [slot, element] s
-            c *= np.exp(2j * np.pi * fhz[None, :, None] * delay[:, None, :]).astype(
-                np.complex64
-            )
+            # one phasor per (slot, bin, dish): both polarisations of a dish share it
+            turns = fhz[None, :, None] * (u[ok] @ self.pos.T / C_M_S)[:, None, :]
+            ph = np.exp(2j * np.pi * (turns - np.floor(turns)).astype(np.float32))
+            c[:, :, :nd] *= ph
+            c[:, :, nd:] *= ph
             rx = (c[:, :, :nd] * gc[:nd]).sum(2)
             ry = (c[:, :, nd:] * gc[nd:]).sum(2)
             ab = np.stack([rx, ry], 2) * np.conj(_unit(rx.sum(1)))[:, None, None]
             c *= np.conj(_unit(rx))[:, :, None]
             wa = np.abs(rx).astype(np.float32)
         j = 0
+        prov = int(self.dirs.provisional.get(day, False))
         for i in range(len(live)):
-            r = rows.get((fe, blk, int(prn[i])))
+            r = rows.get((fe, blk, prn[i]))
             if r is None:
-                r = rows[(fe, blk, int(prn[i]))] = [utc, 0, 0, 0, None, None, None]
+                r = rows[(fe, blk, prn[i])] = [utc, 0, 0, 0, None, None, None, 0]
+            r[7] = max(r[7], prov)
             r[0] = min(r[0], utc)
             r[3] = max(r[3], int(src[i]))
             if not ok[i]:
@@ -324,6 +349,7 @@ class PhaseStage:
                     nwin=[rows[k][1] for k in keys],
                     nodir=[rows[k][2] for k in keys],
                     orbit_src=[rows[k][3] for k in keys],
+                    provisional=[rows[k][7] for k in keys],
                     csum=[rows[k][4] for k in keys],
                     aband=[rows[k][5] for k in keys],
                     wsum=[rows[k][6] for k in keys],
@@ -342,10 +368,13 @@ class PhaseStage:
     def summary(self):
         s = self.stats
         return (
-            "phase stage: %d frames, %d windows added, %d without a direction or below "
-            "%.0f deg, %d rows written, %d frames of skipped chains, %d errors"
+            "phase stage: %d frames in %.1f s (%.1f s of it geometry), %d windows added, "
+            "%d without a direction or below %.0f deg, %d rows written, %d frames of "
+            "skipped chains, %d errors"
             % (
                 s["frames"],
+                self.seconds,
+                self.dirs.seconds,
                 s["windows"],
                 s["nodir"],
                 self.el_min_deg,
