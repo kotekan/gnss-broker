@@ -11,8 +11,10 @@ a seed is what it was. dr_seed runs on test_jointsource's chain.
 @author Keith Vanderlinde
 """
 
+import ast
 import os
 import sys
+import types
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from gnss_broker import seeding  # noqa: E402
@@ -41,6 +43,43 @@ def test_at_hop():
         isinstance(h, int) and h == int(round(1002.4 * hps)),
         "axis 1000 s, 1.4 s into the pass, lead 1 s: hop of 1002.4 s (%r)" % h,
     )
+
+
+def _pass_hop(t0, list_update_s, pass_s, axis_t0, lead):
+    """The at_hop the broker's main() gives a pass, from its own statements: the axis read at
+    t0, the instance lists refreshed for list_update_s, then pass_s until the POSTs."""
+    body = [
+        n
+        for n in ast.walk(tj._main_tree())
+        if isinstance(n, ast.Assign)
+        and isinstance(n.targets[0], ast.Name)
+        and n.targets[0].id in ("_into", "_at_hop")
+    ]
+    names = [n.targets[0].id for n in body]
+    if names != ["_into", "_at_hop"]:
+        raise AssertionError("main() assigns %r" % names)
+    ns = dict(
+        t0=t0,
+        t_wall=t0 + list_update_s,
+        time=types.SimpleNamespace(time=lambda: t0 + list_update_s + pass_s),
+        _TR=types.SimpleNamespace(mode=None),
+        _ctx=None,
+        axis_now=lambda ctx: axis_t0,
+        seeding=seeding,
+        args=types.SimpleNamespace(seed_at_lead_s=lead, hops_per_sec=tj.HPS),
+    )
+    return tj._run_nodes(body, ns)["_at_hop"]
+
+
+def test_pass_time():
+    print("the pass's time counts from the axis reading, the instance lists' refresh included")
+    for upd in (0.0, 4.0):
+        h = _pass_hop(1.7e9, upd, 1.4, 1000.0, 0.5)
+        want = 1000.0 + upd + 1.4 + 0.5
+        check(
+            abs(h / tj.HPS - want) < 1e-4,
+            "lists refreshed in %.0f s: hop of %.3f s (want %.3f)" % (upd, h / tj.HPS, want),
+        )
 
 
 def test_phase_mirrors():
@@ -136,6 +175,7 @@ def test_dr_seed_rate2():
 
 def main():
     test_at_hop()
+    test_pass_time()
     test_phase_mirrors()
     test_dr_seed_rate2()
     if _fails:
