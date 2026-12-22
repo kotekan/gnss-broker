@@ -201,7 +201,8 @@ class TestReference(unittest.TestCase):
             + 1j * rng.standard_normal((int((~late).sum()), 3))
         ).astype(np.complex64)
         ref, K, info = cc.rung_reference(rows)
-        self.assertGreater(K[0] - info["floor"], 0.3)  # over the whole file it has signal
+        # over the whole file it has the signal, and the old rule's power
+        self.assertGreater(K[0] - info["floor"], 0.3)
         self.assertEqual(ref, 1)
         self.assertEqual(info["low"].tolist(), [0, 5])
         self.assertFalse(info["weak"])
