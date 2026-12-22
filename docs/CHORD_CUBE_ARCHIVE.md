@@ -157,9 +157,13 @@ Phase stage (`format = gnss_cube_phase`, `gnss_cube_phase.py`, written by `compa
 `blk` (= window idx // 12, the rung-12 block), `prn`, `fe_utc0`, `utc0_ms`, `nwin`, `nodir`,
 `orbit_src`, `provisional`, `ref_id`, `wmask`, `csum[bin, element]`, `aband[bin, pol]`, `wsum[bin]`. Each 1-s window is steered to
 its satellite (direction at the window centre), every element is put on the phase of the steered
-X-pol array sum of its own bin, and the windows of a block are added. `cohref` adds windows
-unsteered: a MEO moves enough in 12 s to cost it coherence on the longer baselines (per-element
-scatter between adjacent blocks 2.8 mm unsteered, 1.7 mm steered, GPS L5, 12-17/18). The array
+X-pol array sum of its own bin, and the windows of a block are added. Against `cohref` (windows
+added unsteered against one input) the gain in noise is small when the rung's blocks are whole
+and its reference input is live: per-element scatter between blocks of one pass 1.5-1.7 mm for
+`cohref`, 1.4 mm here (GPS L5, 2026-12). What the stage adds is that it depends on neither: a
+block that lacks windows is still steered exactly, and no single input is the reference (the
+2.8 mm first measured for `cohref` on 12-17/18 was a reference input without the signal, not
+the unsteered sum). The array
 sum is formed with one fixed phasor per element (an element model's). The phasors and positions
 used are stored under `ref/<ref_id>/` and every row names its `ref_id`: a row's phases are
 against that array sum, so the model file should change only when the instrument's phases did
