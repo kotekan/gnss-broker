@@ -206,6 +206,40 @@ def parse_packed(buf, h, expand=True):
     return out
 
 
+def l0_row_windows(widx, n_live, ridx, what="L0 file"):
+    """Position in an L0 file's window table of each row's window.
+
+    The compactor appends a window's rows right after its window entry, win/n_live of them, so
+    a row's window is known by POSITION. It must not be looked up by idx value: idx counts
+    windows since the F-engine start and restarts at the next one, so on a day with two starts
+    the same idx can name two windows hours apart (20261219: 46 % of the day's windows,
+    20261220: 13 %), and a lookup by value gives both windows' rows one window's time.
+
+    A file whose rows do not follow its window table is mapped by idx value when every idx
+    names one window; otherwise ValueError (refused rather than misdated).
+    """
+    widx, ridx = np.asarray(widx), np.asarray(ridx)
+    if n_live is not None:
+        n_live = np.asarray(n_live).astype(np.int64)
+        if len(n_live) == len(widx) and int(n_live.sum()) == len(ridx):
+            pos = np.repeat(np.arange(len(widx)), n_live)
+            if np.array_equal(widx[pos], ridx):
+                return pos
+    o = np.argsort(widx, kind="stable")
+    ws = widx[o]
+    twice = int((ws[1:] == ws[:-1]).sum()) if len(ws) > 1 else 0
+    if twice:
+        raise ValueError(
+            f"{what}: the rows do not follow the window table and {twice} idx value(s) "
+            "name more than one window"
+        )
+    at = np.clip(np.searchsorted(ws, ridx), 0, max(len(ws) - 1, 0))
+    lost = int((ws[at] != ridx).sum()) if len(ws) else len(ridx)
+    if lost:
+        raise ValueError(f"{what}: {lost} row(s) have an idx that is in no window")
+    return o[at]
+
+
 def iter_frames(path, want_arrays=True, expand=True):
     """Yield (header, arrays|None) for every frame in one raw file. The arrays are views into the
     file's buffer, which stays in memory while any of them does; `expand` is parse_arrays'.

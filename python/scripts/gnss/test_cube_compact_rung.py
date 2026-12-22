@@ -130,5 +130,124 @@ class TestRungWrite(unittest.TestCase):
         self.assertEqual(os.path.getmtime(self.dst), t + 1, "a newer rung was re-cut")
 
 
+EPOCH_B = T0 + 5000.0  # a second F-engine start, 5000 s after the first
+
+
+class TestTwoStarts(unittest.TestCase):
+    """idx counts windows since the F-engine start. A day with two starts holds windows with
+    the same idx hours apart (20261219: 46 % of the day's windows): here idx 6..23 occurs in
+    both epochs. Neither a rung block nor a row's time may come from idx alone."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="test_cube_compact_rung2-")
+        day = cc.utc_day(T0)
+        rel = os.path.join("unknown", cc.sender_name(frame(0)[0]["chain"]), day + ".h5")
+        self.l0 = os.path.join(self.d, "l0", rel)
+        self.dst = os.path.join(self.d, "rung12", rel)
+        self.want_utc = []  # each L0 row's own window UTC, in file order
+        # one raw file per epoch, as the compactor meets them: the file is opened on each utc0
+        for src, utc0, idxs in (
+            ("a.raw", T0, range(0, 24)),
+            ("b.raw", EPOCH_B, range(6, 30)),
+        ):
+            lf = cc.L0File(h5py, self.l0, frame(0)[0], utc0, "frame", "unknown", day)
+            for i in idxs:
+                h, a = frame(i, utc0=utc0)
+                a["incoh"] = a["incoh"] * (1.0 if utc0 == T0 else 100.0)
+                lf.add(h, a, cc.frame_utc(h, utc0))
+                # two live slots per window
+                self.want_utc += [cc.frame_utc(h, utc0)] * 2
+            lf.flush([src])
+            lf.close()
+
+    def tearDown(self):
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def rung(self):
+        args = Namespace(
+            files=[self.l0],
+            n=[12],
+            out=self.d,
+            l0_root=self.d,
+            skip_done=False,
+            max_read_mbps=0.0,
+        )
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cc.cmd_rung(args)
+        return out.getvalue()
+
+    def test_blocks_of_two_epochs_stay_apart(self):
+        self.rung()
+        with h5py.File(self.dst, "r") as g:
+            r = {k: g["rows/" + k][:] for k in g["rows"]}
+            blk = {k: g["blk/" + k][:] for k in g["blk"]}
+        # epoch A: blocks 0, 1 whole; epoch B: block 0 has idx 6..11, block 1 whole, block 2
+        # has idx 24..29. Two slots each.
+        rows = list(zip(r["fe_utc0"].tolist(), r["blk"].tolist(), r["n_win"].tolist()))
+        want = [
+            (T0, 0, 12),
+            (T0, 1, 12),
+            (EPOCH_B, 0, 6),
+            (EPOCH_B, 1, 12),
+            (EPOCH_B, 2, 6),
+        ]
+        self.assertEqual(rows, [w for w in want for _ in range(2)])
+        self.assertLessEqual(int(r["n_win"].max()), 12)
+        np.testing.assert_array_equal(
+            r["utc0"][::2], [T0, T0 + 12, EPOCH_B + 6, EPOCH_B + 12, EPOCH_B + 24]
+        )
+        np.testing.assert_array_equal(
+            r["utc1"][::2], [T0 + 11, T0 + 23, EPOCH_B + 11, EPOCH_B + 23, EPOCH_B + 29]
+        )
+        # the sums hold one epoch's windows only: incoh is 1 per window in A, 100 in B
+        np.testing.assert_array_equal(
+            r["incoh"][::2, 0, 0], [12.0, 12.0, 600.0, 1200.0, 600.0]
+        )
+        self.assertEqual(blk["blk"].tolist(), [0, 1, 0, 1, 2])
+        self.assertEqual(blk["fe_utc0"].tolist(), [T0, T0, EPOCH_B, EPOCH_B, EPOCH_B])
+        self.assertEqual(blk["n_win_present"].tolist(), [12, 12, 6, 12, 6])
+
+    def test_beam_cube_reads_each_row_at_its_own_window(self):
+        import gnss_beam_cube as bc
+
+        _, t, prn, P = bc._h5_rows(self.l0)
+        np.testing.assert_array_equal(t, self.want_utc)
+        # and the power goes with it: epoch B's rows are the 100x ones
+        np.testing.assert_array_equal(P[:, 0, 0] == 100.0, np.asarray(t) >= EPOCH_B)
+
+    def test_rows_out_of_step_with_the_window_table_are_refused(self):
+        # Without win/n_live the rows can only be matched by idx value, which is ambiguous here.
+        with h5py.File(self.l0, "a") as f:
+            del f["win/n_live"]
+        self.assertIn("name more than one window: not written", self.rung())
+        self.assertFalse(os.path.exists(self.dst))
+        import gnss_beam_cube as bc
+
+        with self.assertRaises(SystemExit):
+            bc._h5_rows(self.l0)
+
+
+class TestRowWindows(unittest.TestCase):
+    def test_by_position_when_the_rows_follow_the_table(self):
+        pos = cc.raw.l0_row_windows([5, 6, 5], [1, 1, 2], [5, 6, 5, 5])
+        self.assertEqual(pos.tolist(), [0, 1, 2, 2])
+
+    def test_by_value_when_they_do_not_and_every_idx_is_one_window(self):
+        self.assertEqual(
+            cc.raw.l0_row_windows([5, 6, 7], None, [7, 5, 5, 6]).tolist(), [2, 0, 0, 1]
+        )
+        self.assertEqual(
+            cc.raw.l0_row_windows([7, 5, 6], [1, 1, 1], [7, 5, 5, 6]).tolist(),
+            [0, 1, 1, 2],
+        )
+
+    def test_refuses_what_it_cannot_time(self):
+        with self.assertRaises(ValueError):
+            cc.raw.l0_row_windows([5, 6, 5], None, [5, 6, 5])
+        with self.assertRaises(ValueError):
+            cc.raw.l0_row_windows([5, 6, 7], None, [5, 9])
+
+
 if __name__ == "__main__":
     unittest.main()
