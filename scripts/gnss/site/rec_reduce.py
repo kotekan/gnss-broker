@@ -31,8 +31,11 @@ after the other. --keep-h after its day file is proven on cs00, a day's pieces a
 are deleted here; <out>/days.json records the copies.
 
 The products are PRODUCTS below, or --products FILE: a JSON list of {"name", "ext", "argv",
-"signal", "add"}, argv being the program and its fixed arguments. This program knows nothing of
-what a piece holds. A run ends after --budget-s; cron starts the next. <out>/reduce.json has the
+"signal", "add", "inputs", "since"}, argv being the program and its fixed arguments. A product with "inputs"
+is given those paths instead of the stream's files and says itself whether the hour is complete:
+exit status NOT_READY (75) leaves the hour waiting without counting a try. "since" (unix s): no
+piece of an earlier hour. This program knows nothing
+of what a piece holds. A run ends after --budget-s; cron starts the next. <out>/reduce.json has the
 last run, for fleet_health.py."""
 import argparse
 import calendar
@@ -70,6 +73,11 @@ FLOOR_GB = 1600.0  # between rec_archive's floor (1700) and the receiver's stop 
 CPLX = [sys.executable, "-B", os.path.join(GNSS, "gnss_rec_cplx.py")]
 POWER = [sys.executable, "-B", os.path.join(GNSS, "gnss_rec_power.py")]
 PHASE = [sys.executable, "-B", os.path.join(GNSS, "gnss_rec_phase.py")]
+P12 = [sys.executable, "-B", os.path.join(GNSS, "gnss_p12_cplx.py")]
+P12_ROOT = "/mnt/cs00/data/kvand/gnss_cube/phase12/{pointing}"
+P12_SINCE = calendar.timegm(
+    (2026, 12, 24, 0, 0, 0)
+)  # live only: no back hours from cs00
 PRODUCTS = [
     {
         "name": "yield",
@@ -82,6 +90,51 @@ PRODUCTS = [
     {"name": "power", "signal": "gw_1202", "ext": "h5", "argv": POWER, "add": True},
     {"name": "power", "signal": "cs_1176", "ext": "h5", "argv": POWER, "add": True},
     {"name": "phase", "signal": "gw_1202", "ext": "h5", "argv": PHASE, "add": True},
+    {
+        "name": "p12cplx",
+        "signal": "gps_l5",
+        "ext": "h5",
+        "argv": P12,
+        "add": True,
+        "inputs": [P12_ROOT],
+        "since": P12_SINCE,
+    },
+    {
+        "name": "p12cplx",
+        "signal": "gal_e5a",
+        "ext": "h5",
+        "argv": P12,
+        "add": True,
+        "inputs": [P12_ROOT],
+        "since": P12_SINCE,
+    },
+    {
+        "name": "p12cplx",
+        "signal": "gal_e6",
+        "ext": "h5",
+        "argv": P12,
+        "add": True,
+        "inputs": [P12_ROOT],
+        "since": P12_SINCE,
+    },
+    {
+        "name": "p12cplx",
+        "signal": "bds_b2a",
+        "ext": "h5",
+        "argv": P12,
+        "add": True,
+        "inputs": [P12_ROOT],
+        "since": P12_SINCE,
+    },
+    {
+        "name": "p12cplx",
+        "signal": "bds_b3i",
+        "ext": "h5",
+        "argv": P12,
+        "add": True,
+        "inputs": [P12_ROOT],
+        "since": P12_SINCE,
+    },
 ]
 
 
@@ -124,8 +177,12 @@ def on_root(root, pointing, product, day):
     return os.path.join(root, pointing, product["name"], name)
 
 
+NOT_READY = 75  # a program's exit status for "the hour's input is not all there yet": no try is counted
+WAIT = "not ready"
+
+
 def make(cmd, path, files, timeout):
-    """Run cmd --out <path>.tmp files: "" with the result at `path`, else why not."""
+    """Run cmd --out <path>.tmp files: "" with the result at `path`, WAIT, else why not."""
     tmp = path + ".tmp"
     os.makedirs(os.path.dirname(path), exist_ok=True)
     try:
@@ -136,7 +193,9 @@ def make(cmd, path, files, timeout):
             timeout=timeout,
         )
         why = "" if p.returncode == 0 else "exit %d: " % p.returncode
-        if why:
+        if p.returncode == NOT_READY:
+            why = WAIT
+        elif why:
             why += p.stdout.decode(errors="replace")[-400:]
     except (OSError, subprocess.TimeoutExpired) as e:
         why = repr(e)[:400]
@@ -162,6 +221,8 @@ def attempt(cmd, path, files, timeout, a, res, clock):
         res["disk"] = True
         return False
     why = make(cmd, path, files, timeout)
+    if why == WAIT:
+        return False
     if why:
         write_json(path + ".failed", {"n": tries + 1, "at": clock(), "why": why})
         res["failed"].append("%s: %s" % (os.path.basename(path), why))
@@ -176,11 +237,20 @@ def hours(a, products, res, clock):
     """Make the pieces that are due; the starts of the hours that still wait for one."""
     waiting = []
     for t in ready_hours(res["at"], a.hours):
-        files = files_of(a.dir, t)
-        if not files:
-            continue
+        stream = files_of(a.dir, t)
         hour = time.strftime("%Y-%m-%dT%H", time.gmtime(t))
         for product in products:
+            # "inputs": the product reads these (e.g. the phase12 root; "{pointing}" is the hour's
+            # pointing) and judges itself whether the hour is complete (NOT_READY); else the
+            # stream's files of the hour
+            if t < product.get("since", 0):
+                continue
+            point = gnss_cube_compact.pointing_at(a.epochs, t + 1800)
+            files = [
+                x.format(pointing=point) for x in product.get("inputs", [])
+            ] or stream
+            if not files:
+                continue
             path = piece(a.out, product, t)
             if os.path.exists(path):
                 continue

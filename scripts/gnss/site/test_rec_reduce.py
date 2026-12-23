@@ -30,6 +30,8 @@ with open(os.environ["CALLS"], "a") as fh:
 how = open(os.environ["BEHAVE"]).read().strip()
 if how == "fail":
     sys.exit("no such satellite")
+if how == "later":
+    sys.exit(75)
 if how != "nothing":
     json.dump(a, open(out, "w"))
 """
@@ -173,6 +175,29 @@ class TestReduce(unittest.TestCase):
         self.how("ok")
         r = self.run_at("2026-12-23T17:50:00", hours=1)
         self.assertEqual((r["made"], r["given_up"]), (1, []))
+
+    def test_not_ready_is_not_a_failure(self):
+        self.how("later")
+        for _ in range(5):
+            r = self.run_at("2026-12-23T17:10:00", hours=1)
+            self.assertEqual((r["made"], r["waiting"], r["failed"]), (0, 1, []))
+        self.assertFalse(os.path.exists(self.piece("16") + ".failed"))
+        self.how("ok")
+        r = self.run_at("2026-12-23T17:10:00", hours=1)
+        self.assertEqual(r["made"], 1)
+
+    def test_inputs_replace_the_stream_files(self):
+        self.set_products(inputs=["/some/root/{pointing}"])
+        shutil.rmtree(self.dir)  # no stream files at all
+        self.run_at("2026-12-23T17:10:00", hours=1)
+        args = json.load(open(self.piece("16")))
+        self.assertEqual(args[-1], "/some/root/p9_test")
+        self.assertFalse(any(x.endswith(".grd") or x.endswith(".part") for x in args))
+
+    def test_since(self):
+        self.set_products(since=unix("2026-12-23T16:00:00"))
+        self.run_at("2026-12-23T17:10:00", hours=3)
+        self.assertEqual(self.called(), ["2026-12-23T16"])
 
     def test_success_clears_the_count(self):
         self.how("fail")
