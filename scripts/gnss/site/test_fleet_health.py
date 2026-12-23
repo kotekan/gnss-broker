@@ -27,7 +27,7 @@ def check(ok, what):
         _fails.append(what)
 
 
-def node_metrics(packed, off):
+def node_metrics(packed, off, late=(3, 3)):
     """What a node's /metrics says of its record stream, among other things. kotekan leaves out a
     counter that was never raised."""
     line = 'kotekan_gnss_rec_stream_frames_total{stage_name="/gnss%d_rec_stream",result="%s"} %s\n'
@@ -35,7 +35,7 @@ def node_metrics(packed, off):
     for half in (0, 1):
         text += line % (half, "packed", packed[half]) if packed[half] else ""
         text += line % (half, "off", off)
-        text += line % (half, "late", 3)
+        text += line % (half, "late", late[half])
     return text.encode()
 
 
@@ -48,7 +48,7 @@ def rec():
     table = os.path.join(d, "dirs.bin")
     old = os.path.join(d, "sums", "20261222", "rec_20261222T100000Z.grd")
     new = os.path.join(d, "sums", "20261222", "rec_20261222T110000Z.grd.part")
-    met = {"up": True, "ages": {}, "writing": 1}
+    met = {"up": True, "ages": {}, "writing": 1, "records": {}}
     real = fleet_health.get
 
     def answer(url, timeout=5.0):
@@ -56,16 +56,23 @@ def rec():
             raise OSError("connection refused")
         assert url == "http://h:1/metrics"
         text = 'kotekan_gnss_rec_sum_writing{stage_name="/gnss_rec_sum"} %d\n' % met["writing"]
-        for (n, h), age in met["ages"].items():
+        for k, age in met["ages"].items():
             text += (
                 'kotekan_gnss_rec_sum_half_age_seconds{stage_name="/gnss_rec_sum",node="%s",'
-                'half="%s"} %s\n' % (n, h, age)
+                'half="%s"} %s\n' % (*k.split("/"), age)
+            )
+        for (chain, kind), n in met["records"].items():
+            text += (
+                'kotekan_gnss_rec_sum_records_total{stage_name="/gnss_rec_sum",chain="%s",'
+                'kind="%s"} %d\n' % (chain, kind, n)
             )
         return text.encode()
 
-    def look(senders=()):
+    def look(senders=(), prev=None, off=(), **more):
+        rec = {k: {"packed": 7200} for k in senders}
+        rec.update({k.replace("_", "/"): v for k, v in more.items()})
         r = fleet_health.check_rec(
-            list(senders), d, os.path.join(d, "units"), "http://h:1", 60.0, 60.0, 300.0
+            rec, prev or {}, set(off), d, os.path.join(d, "units"), "http://h:1", 60.0, 60.0, 300.0
         )
         return r, sorted(k for k, v in r.items() if v["bad"])
 
@@ -77,6 +84,8 @@ def rec():
     try:
         fleet_health.get = answer
         check(look() == ({}, []), "nothing is said of a stream that is not there")
+        r = look(cx19_0={"off": 7200}, cx19_1={"off": 7200})
+        check(r == ({}, []), "nor of one that is switched off on the nodes")
         touch(table, 1e6)
         check(look() == ({}, []), "nor of one that was tried and is not enabled")
         os.symlink("x", os.path.join(links, "gnss-rec-dirs.service"))
@@ -95,8 +104,8 @@ def rec():
         check(bad == ["receiver"], "one that does not answer is not (%s)" % r)
         met["up"] = True
 
-        two = [("cx19", "0"), ("cx27", "1")]
-        met["ages"] = {two[0]: 0.4, two[1]: 1.2, ("cx42", "0"): 9e5}
+        two = ["cx19/0", "cx27/1"]
+        met["ages"] = {two[0]: 0.4, two[1]: 1.2, "cx42/0": 9e5}
         touch(old, 3700.0)
         touch(new, 2.0)
         r, bad = look(two)
@@ -117,11 +126,70 @@ def rec():
         touch(new, 400.0)
         r, bad = look(two)
         check(bad == ["file"] and r["file"]["age_s"] == 400, "a newest file that rests is bad")
+        # A process that starts again in the second in which the one before opened its file.
+        left = new.replace("Z.grd.part", "Z_1.grd")
+        touch(left, 400.0)
+        touch(new, 1.0)
+        r, bad = look(two)
+        check(bad == [] and r["file"]["age_s"] <= 2, "one left by a crash is not taken for it (%s)" % r)
+        os.remove(left)
         touch(new)
         met["writing"] = 0
         r, bad = look(two)
         check(bad == ["file"] and "disk" in r["file"]["issue"], "so is a stage that cannot write")
         met["writing"] = 1
+
+        # What becomes of the records: counted from one look to the next, over all chains.
+        def records(gw, cs, **more):
+            met["records"] = {("gw_1202", "complex"): gw, ("cs_1176", "complex"): cs}
+            met["records"].update({("gw_1202", k): n for k, n in more.items()})
+            r, bad = look(two, prev=records.last)
+            records.last = r
+            return bad, r["receiver"].get("issues")
+
+        records.last = {}
+        check(records(0, 5, no_signs=900)[0] == [], "the first look at the records says nothing")
+        check(records(0, 9, no_signs=1900)[0] == [], "one chain with only power is no fault")
+        bad, why = records(0, 9, no_signs=2900)
+        check(bad == ["receiver"] and why == ["only power, no complex sums"], "all chains are (%s)" % why)
+        check(records(0, 9, no_signs=2900)[0] == [], "nothing at all is another check's")
+        bad, why = records(7, 9, no_signs=3900, doubtful=100)
+        check(bad == ["receiver"] and "wrong time" in why[0], "so are records of a wrong time (%s)" % why)
+        bad, why = records(8, 9, no_signs=3900, doubtful=100, no_reference=5)
+        check(bad == ["receiver"] and "element model" in why[0], "or without a model (%s)" % why)
+        check(records(3, 2, no_signs=5)[0] == [], "after a restart it counts from 0")
+        met["records"] = {}
+
+        # Which GPUs should send.
+        off, on = {"off": 7200}, {"packed": 7200}
+        r, bad = look(cx19_0=on, cx19_1=on, cx27_0=off, cx27_1=off)
+        met["ages"].update({"cx19/1": 1, "cx27/0": 1})
+        check("senders" not in bad and r["senders"]["sending"] == 2, "nodes not yet switched on are no fault")
+        r, bad = look(cx19_0=on, cx19_1=on, cx27_0=on, cx27_1=on, prev=r)
+        check(bad == [] and set(r["senders"]["sent"]) == {"cx19/0", "cx19/1", "cx27/0", "cx27/1"},
+              "all four send and are remembered (%s)" % r["senders"])
+        r, bad = look(cx19_0=on, cx19_1=on, cx27_0=off, cx27_1=off, prev=json.loads(json.dumps(r)))
+        check(
+            bad == ["senders"] and r["senders"]["issues"] == ["cx27/0: off 7200", "cx27/1: off 7200"],
+            "a node that is off after a restart is named (%s)" % r["senders"],
+        )
+        r, bad = look(cx19_0=off, cx19_1=off, cx27_0=off, cx27_1=off, prev=r)
+        check(bad == ["senders"] and len(r["senders"]["issues"]) == 4, "also when none is left that sends")
+        x, bad = look(cx19_0=on, cx19_1=on, cx27_0=off, cx27_1=off, prev=r, off=["cx27"])
+        check(bad == [], "a node that is off on purpose is not (%s)" % x["senders"])
+        x, bad = look(cx19_0=on, cx19_1=on, prev=r)
+        check(bad == [], "one that does not answer is the node check's")
+        r, bad = look(cx19_0=on, cx19_1={"off": 7190, "error": 10})
+        check(bad == ["senders"] and "error 10" in r["senders"]["issues"][0],
+              "a GPU whose stage switched itself off is named with the errors (%s)" % r["senders"])
+        r, bad = look(cx19_0={"packed": 6000, "late": 1200}, cx19_1={"packed": 7000, "late": 200})
+        check(bad == ["senders"] and r["senders"]["issues"] == ["cx19/0: late 1200, packed 6000"],
+              "so is one that drops more than a tenth of its frames (%s)" % r["senders"])
+        r, bad = look(cx19_0={"late": 7200}, cx19_1={"mismatch": 7200})
+        check("senders" in bad and len(r["senders"]["issues"]) == 2, "or that packs none at all")
+        r, bad = look(cx19_0={"off": 7000, "packed": 100, "late": 100}, cx19_1={"off": 7200})
+        check(bad == [], "a stream that is just switched on is not judged (%s)" % r)
+
         for n in ("dirs", "sum"):
             os.remove(os.path.join(links, "gnss-rec-%s.service" % n))
         os.remove(table)
@@ -142,18 +210,27 @@ def rec():
             looks.append(fleet_health.check_nodes(["cx19"], prev))
         check(
             looks[2]["cx19"]["rec_stream"]
-            == {"0/packed": 7200.0, "0/off": 950.0, "1/packed": 10.0, "1/off": 950.0},
+            == {
+                "0/packed": 7200.0, "0/off": 950.0, "0/late": 3.0,
+                "1/packed": 10.0, "1/off": 950.0, "1/late": 3.0,
+            },
             "the node's counters are kept (%s)" % looks[2]["cx19"],
         )
-        on = [fleet_health.rec_senders(b, a) for a, b in zip([{}] + looks, looks)]
+        on = [
+            fleet_health.rec_senders(fleet_health.rec_rose(b, a)) for a, b in zip([{}] + looks, looks)
+        ]
         check(
-            on == [[], [], [("cx19", "0"), ("cx19", "1")], [("cx19", "0")]],
+            on == [[], [], ["cx19/0", "cx19/1"], ["cx19/0"]],
             "a GPU sends if it packed and was not off in between (%s)" % on,
+        )
+        rec = fleet_health.rec_rose(looks[1], looks[3])
+        check(
+            rec == {"cx19/0": {"packed": 50.0, "off": 950.0, "late": 3.0}, "cx19/1": {"off": 950.0, "late": 3.0}},
+            "after a restart of the node its counters start from 0 (%s)" % rec,
         )
         node = {"cx19": {"running": False, "error": "x"}}
         check(
-            fleet_health.rec_senders(node, looks[2]) == []
-            and fleet_health.rec_senders(looks[2], node) == [],
+            fleet_health.rec_rose(node, looks[2]) == {} and fleet_health.rec_rose(looks[2], node) == {},
             "a node that did not answer is not judged",
         )
     finally:

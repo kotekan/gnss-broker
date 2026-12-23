@@ -37,7 +37,9 @@ persistently bad, --persist-flag lists them (the file sessions read at pickup). 
           about 11 h. Reads nothing on cs00.
   rec     the 10-ms record stream's receiver and direction table on this host (check_rec; nothing
           while their units are not enabled and no node sends): the table's age, whether the
-          receiver answers, and for every GPU that sends, that its frames arrive and reach a file.
+          receiver answers and makes complex sums, for every GPU that sends that its frames arrive
+          and reach a file, and that every GPU that has sent goes on (--rec-off: nodes switched
+          off on purpose) and packs its frames.
 
 --nodes defaults to the fleet (config/gnss_fleet.py hosts).
 """
@@ -234,7 +236,7 @@ def check_nodes(nodes, prev):
             r["rec_stream"] = {
                 h.decode() + "/" + what.decode(): float(v) for h, what, v in re.findall(
                     rb'^kotekan_gnss_rec_stream_frames_total\{stage_name="/gnss(\d)_rec_stream",'
-                    rb'result="(packed|off)"\} ([0-9.e+]+)', met, re.M)
+                    rb'result="(\w+)"\} ([0-9.e+]+)', met, re.M)
             }
         except Exception as e:
             r["error"] = repr(e)[:60]
@@ -315,31 +317,69 @@ def check_cube(spool, max_fold_age, loop_log):
     }
 
 
-def rec_senders(nodes, prev):
-    """The GPUs, [(node, "0"), ...], whose record stream was on from the last look to this one:
-    the count of packed frames rose and that of frames passed over while off did not. kotekan
-    leaves out a counter that was never raised, so one missing beside the other is 0."""
-    on = []
+def rose(now, was):
+    """{name: how much each counter rose} since the last look, without those that did not. kotekan
+    leaves out a counter that was never raised, so a missing one is 0; if any fell, the process
+    was restarted and all count from 0."""
+    if any(now.get(k, 0) < v for k, v in was.items()):
+        was = {}
+    return {k: v - was.get(k, 0) for k, v in now.items() if v > was.get(k, 0)}
+
+
+def rec_rose(nodes, prev):
+    """{"node/GPU": {result: frames}} of the record stream since the last look: what became of
+    every frame (packed, off, late, full, mismatch, error). A node that did not answer now or
+    then is left out: the node check has it."""
+    res = {}
     for n, r in sorted(nodes.items()):
         now, was = r.get("rec_stream") or {}, (prev.get(n) or {}).get("rec_stream") or {}
         for h in ("0", "1"):
-            p, o = h + "/packed", h + "/off"
-            if not (p in was or o in was):
-                continue
-            if now.get(p, 0) > was.get(p, 0) and now.get(o, 0) == was.get(o, 0):
-                on.append((n, h))
-    return on
+            a, b = ({k[2:]: v for k, v in x.items() if k[0] == h} for x in (now, was))
+            if a and b:
+                res["%s/%s" % (n, h)] = rose(a, b)
+    return res
 
 
-def check_rec(senders, rec_dir, units, url, max_table_s, max_frame_s, max_file_s):
-    """{part: verdict} of the record stream on this host (docs/CHORD_REC_STREAM.md). A unit is
-    watched while it is enabled (its link below `units`), and both are while a node sends. With
-    the switch off on the nodes the receiver has nothing to do, and only has to be there."""
+def rec_senders(rec):
+    """The GPUs that sent for the whole time: frames were packed and none passed over while off."""
+    return [k for k, r in rec.items() if r.get("packed") and not r.get("off")]
+
+
+def check_senders(rec, sent, off):
+    """The verdict on the GPUs that should send. A GPU that has sent (`sent`, {GPU: when last}) is
+    to go on, and so is the other GPU of its node; a restart of a node's kotekan switches the
+    stream off, and so does the stage itself after 10 errors in a row, and nothing else says so.
+    A GPU that is on must also pack nearly all its frames. `off`: nodes switched off on purpose."""
+    on = rec_senders(rec)
+    nodes = {k.split("/")[0] for k in [*sent, *on]}
+    issues = []
+    for k, r in rec.items():
+        node = k.split("/")[0]
+        given = sum(v for what, v in r.items() if what != "off")
+        short = given >= 240 and r.get("packed", 0) < 0.9 * given  # 10 s
+        if node not in off and (short or (node in nodes and k not in on and r.get("off"))):
+            issues.append("%s: %s" % (k, ", ".join("%s %d" % x for x in sorted(r.items()))))
+    now = time.time()
+    sent = {k: t for k, t in {**sent, **{k: now for k in on}}.items() if k.split("/")[0] not in off}
+    return {"bad": bool(issues), "sending": len(on), "issues": issues, "sent": sent}
+
+
+def check_rec(rec, prev, off, rec_dir, units, url, max_table_s, max_frame_s, max_file_s):
+    """{part: verdict} of the record stream on this host (docs/CHORD_REC_STREAM.md). `rec` is
+    rec_rose() of the nodes, `prev` this check's last result. A unit is watched while it is enabled
+    (its link below `units`), and both are while a node sends. With the switch off on the nodes
+    the receiver has nothing to do, and only has to be there. Which GPUs should send is
+    remembered from one look to the next, until both units are disabled and nobody sends."""
     want = {u: os.path.lexists(os.path.join(units, "default.target.wants", "gnss-rec-%s.service" % u))
             for u in ("dirs", "sum")}
-    if not (senders or any(want.values())):
+    senders = rec_senders(rec)
+    on = any(what != "off" for r in rec.values() for what in r)
+    if not (on or any(want.values())):
         return {}
     now, res = time.time(), {}
+    sent = (prev.get("senders") or {}).get("sent") or {}
+    if on or sent:
+        res["senders"] = check_senders(rec, sent, off)
     try:
         age = now - os.path.getmtime(os.path.join(rec_dir, "dirs.bin"))
     except OSError:
@@ -353,19 +393,38 @@ def check_rec(senders, rec_dir, units, url, max_table_s, max_frame_s, max_file_s
     except Exception as e:  # noqa: BLE001
         res["receiver"] = {"bad": True, "issue": repr(e)[:100], "senders": len(senders)}
         return res
-    res["receiver"] = {"bad": False}
+    count = {}
+    for kind, v in re.findall(
+            r'^kotekan_gnss_rec_sum_records_total\{[^}]*kind="(\w+)"[^}]*\} (\S+)', met, re.M):
+        count[kind] = count.get(kind, 0.0) + float(v)
+    was = (prev.get("receiver") or {}).get("records")
+    more = {} if was is None else rose(count, was)
+    issues = []
+    if more.get("doubtful"):
+        issues.append("records with a wrong time: a node missed an F-engine start (restart its"
+                      " kotekan), or this host's clock is off")
+    if more.get("no_reference"):
+        issues.append("records without an element model")
+    if more and not more.get("complex"):
+        issues.append("only power, no complex sums")
+    res["receiver"] = {"bad": bool(issues), "issues": issues, "records": count}
+    if issues:
+        res["receiver"]["rose"] = more
     if not senders:
         return res
     ages = {}
     for labels, v in re.findall(r"^kotekan_gnss_rec_sum_half_age_seconds\{([^}]*)\} (\S+)", met, re.M):
         labels = dict(re.findall(r'(\w+)="([^"]*)"', labels))
-        ages[labels["node"], labels["half"]] = float(v)
-    late = ["%s/%s %s" % (*k, "never" if k not in ages else "%.0f s ago" % ages[k])
+        ages["%s/%s" % (labels["node"], labels["half"])] = float(v)
+    late = ["%s %s" % (k, "never" if k not in ages else "%.0f s ago" % ages[k])
             for k in senders if not ages.get(k, 1e9) <= max_frame_s]
     res["frames"] = {"bad": bool(late), "senders": len(senders), "none_from": late}
     files = glob.glob(os.path.join(rec_dir, "sums", "*", "rec_*.grd*"))
-    # By name: an old file can be touched, and the name is the time.
-    newest = max(files, key=os.path.basename, default=None)
+    # By the time in the name, since an old file can be touched; among files of one second (one
+    # that a crash left has a _1 in its name) by the last write.
+    opened = [os.path.basename(p)[4:19] for p in files]
+    newest = max((p for p, t in zip(files, opened) if t == max(opened)),
+                 key=os.path.getmtime, default=None)
     age = None if newest is None else now - os.path.getmtime(newest)
     writing = re.search(r"^kotekan_gnss_rec_sum_writing\{[^}]*\} (\S+)", met, re.M)
     res["file"] = {
@@ -504,6 +563,8 @@ def main():
     ap.add_argument("--cube-loop-log", default="/var/tmp/kvand-cubecompact/loop.log")
     ap.add_argument("--max-fold-age-s", type=float, default=7200.0,
                     help="cube: the oldest raw file not set aside (see check_cube)")
+    ap.add_argument("--rec-off", default="",
+                    help="rec: nodes whose stream was switched off on purpose (comma list)")
     ap.add_argument("--rec-dir", default="/var/tmp/gnss-rec",
                     help="rec: where the direction table and the sums are")
     ap.add_argument("--rec-units", default=os.path.expanduser("~/.config/systemd/user"))
@@ -556,7 +617,8 @@ def main():
     except Exception as e:
         st["cube"] = {"check": {"bad": True, "error": repr(e)[:120]}}
     try:
-        st["rec"] = check_rec(rec_senders(st["nodes"], prev.get("nodes") or {}), a.rec_dir,
+        st["rec"] = check_rec(rec_rose(st["nodes"], prev.get("nodes") or {}),
+                              prev.get("rec") or {}, set(a.rec_off.split(",")), a.rec_dir,
                               a.rec_units, a.rec_url, a.max_dirs_age_s, a.max_rec_age_s,
                               a.max_rec_file_age_s)
     except Exception as e:
