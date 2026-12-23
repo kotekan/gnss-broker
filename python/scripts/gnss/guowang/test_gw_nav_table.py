@@ -159,7 +159,9 @@ class SiteChecksAlone(unittest.TestCase):
     def test_a_table_with_no_terms_is_corrected(self):
         terms, checks, sats = T.site_checks(live([sat()]), None, NOW)
         self.assertEqual((terms, checks), ([], []))
-        doc = T.build(dict(records=[own(G0, G0 + 600)]), [], terms, checks, 0.0, sats, NOW)
+        doc = T.build(
+            dict(records=[own(G0, G0 + 600)]), [], terms, checks, 0.0, sats, NOW
+        )
         self.assertEqual(doc["records_corr"][0]["corr"]["src"], "site arc history")
         self.assertEqual(doc["records"], [T.SENTINEL])
 
