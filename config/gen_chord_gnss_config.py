@@ -256,9 +256,10 @@ REC_STREAM_SWITCH = "/updatable_config/gnss_rec_stream"
 # 16 connections in its buffer, REST on 127.0.0.1 only (gnss-rec-sum.service).
 REC_SUM_FRAMES = 1024
 REC_SUM_REST_PORT = 12149
-# cx40's NUMA node 1 without its isolated cpus (20-23, 52-55) and those lent to the site standalone
-# (28-31, 60-63), as the other units have it. No thread is pinned to one of them: all are busy.
-REC_SUM_CORES = [*range(16, 20), *range(24, 28), *range(48, 52), *range(56, 60)]
+# cx40's NUMA node 1 without its isolated cpus (20-23, 52-55), those lent to the site standalone
+# (28-31, 60-63) and those for offline reduction (26, 27, 58, 59: reduce_run.sh), as the other
+# units have it. No thread is pinned to one of them: all are busy.
+REC_SUM_CORES = [*range(16, 20), 24, 25, *range(48, 52), 56, 57]
 REC_SUM_DIR = "/var/tmp/gnss-rec"
 # The checkout the services run from.
 PRODUCTION = "/home/kvand/gnss/gnss-broker"

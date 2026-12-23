@@ -1042,7 +1042,7 @@ def test_install_user_units_names_its_own_checkout():
         names = sorted(
             f
             for f in os.listdir(units)
-            if f.startswith("gnss-") and f.endswith((".service", ".target"))
+            if f.startswith("gnss-") and f.endswith((".service", ".target", ".slice"))
         )
         check(
             rc == 0 and os.path.isdir(out_dir) and sorted(os.listdir(out_dir)) == names,

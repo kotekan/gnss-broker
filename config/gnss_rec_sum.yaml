@@ -15,16 +15,12 @@ cpu_affinity: &id001
 - 19
 - 24
 - 25
-- 26
-- 27
 - 48
 - 49
 - 50
 - 51
 - 56
 - 57
-- 58
-- 59
 gnss_pool:
   kotekan_metadata_pool: GnssChanMetadata
   num_metadata_objects: 2048
