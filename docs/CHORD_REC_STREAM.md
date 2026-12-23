@@ -10,6 +10,7 @@ The nodes stop at nothing here: they drop what cx40 does not take.
 |---|---|
 | receiver and sums | `gnss-rec-sum.service`: kotekan with `config/gnss_rec_sum.yaml`, data on port 11080, REST on 127.0.0.1:12149 |
 | satellite directions | `gnss-rec-dirs.service`: `gnss_rec_dirs.py`, a new `/var/tmp/gnss-rec/dirs.bin` every 10 s; one table in 5 min is kept in `/var/tmp/gnss-rec/dirs/` (0.1 GB a day without GuoWang; perhaps 0.4 GB with it, not measured) |
+| element model | `/var/tmp/gnss-rec/model.json`: the same unit copies `fixtures/cube_phase_ref/current.json` there when it changes |
 | the sums | `/var/tmp/gnss-rec/sums/<day>/rec_*.grd`, one file an hour, 0.2 to 0.3 TB a day (estimate) |
 | reader | `python/scripts/gnss/gnss_rec_read.py`; its docstring says what the numbers mean |
 | second opinion | `python/scripts/gnss/gnss_rec_sky.py`: a made-up sky and a slow numpy version of the sums |
@@ -17,16 +18,20 @@ The nodes stop at nothing here: they drop what cx40 does not take.
 
 ## Start
 
-1. The binary: `~/gnss/builds/rec-stream/nodebuild/build.sh /home/kvand/gnss/builds/rec-sum kotekan` on
-   cf05. It needs no DPDK, and it must come from the same `gnssRecStream.hpp` version as the nodes'. Run
-   `ldd` on it on cx40 before the first start.
+1. The binary: on cf05 `~/gnss/builds/rec-stream/nodebuild/build.sh ~/gnss/builds/rec-sum-<commit> kotekan`,
+   then, with the unit stopped, `ln -sfn rec-sum-<commit> ~/gnss/builds/rec-sum`. Never build into the
+   directory in use: a running process reads its binary from there. It needs no DPDK. Its
+   `STREAM_VERSION` (`gnssRecStream.hpp`) must be the nodes'. Run `ldd` on it on cx40 first.
 2. The units: `sh scripts/gnss/site/systemd/install_user_units.sh`. This installs all GNSS units and starts none.
 3. On cx40: `systemctl --user enable --now gnss-rec-dirs.service gnss-rec-sum.service`.
 4. Then the nodes, one first: POST `{"enabled": true, "leave_out": []}` to
-   `http://<node>:12048/updatable_config/gnss_rec_stream`. A node starts with the stream off. The nodes
-   need `rec-stream-host` in `config/gnss_fleet_chord.yaml`, new configs and a node cycle before.
+   `http://<node>:12048/updatable_config/gnss_rec_stream`. **A node starts with the stream off, so do this
+   again after every restart of a node's kotekan** (`rec senders` below says so). The nodes have the stage
+   since the cycle of 2026-12-22.
 
-Start the receiver before the nodes: without it every half logs a line every 5 s.
+Start the receiver before the nodes. The interrupts of 8 Gbit/s fall on cpus 8-15, where the site receiver
+runs: look at their load (`mpstat -P 8-15 5`) and at the drops of the site receiver and the site broker before
+and after each node. All steps, with what to compare: `builds/rec-stream/NODE_DEPLOY.md`.
 
 ## Look
 
@@ -34,25 +39,31 @@ Start the receiver before the nodes: without it every half logs a line every 5 s
   what is missing (element model, directions), the open file, the free disk, all counters.
 - `gnss_rec_read.py --show FILE`, also on the open `.grd.part`: records received per half and why others
   are missing, and rows by kind. `gnss_rec_dirs.py --show /var/tmp/gnss-rec/dirs.bin`: the table's sources.
-- `fleet_health.py` watches both units while they are enabled, or while a node sends: `rec table` (older than 60 s), `rec
-  receiver` (no answer), and for every half that sends `rec frames` (none for 60 s) and `rec file` (the
-  newest file rests for 5 min, or the stage cannot write).
+- `fleet_health.py` watches both units while they are enabled, or while a node sends: `rec senders` (a half that
+  has sent and stopped, or packs less than 9 of 10 frames), `rec table` (older than 60 s), `rec receiver` (no
+  answer, wrong times, no element model, or only power), and for every half that sends `rec frames` (none for
+  60 s) and `rec file` (the newest file rests for 5 min, or the stage cannot write). Nodes switched off on
+  purpose go into its `--rec-off`.
 
 ## Stop, restart, change
 
 - A stop writes the open rows and closes the file. A restart costs the records of its few seconds, and
   leaves its window in two pieces; `gnss_rec_read.add()` puts them together. A crash also loses the open
-  rows (1 s) and leaves a `.grd.part`, which the next start renames; the reader takes it as it is.
+  rows (1 s) and leaves a `.grd.part`, which the next start renames; the reader takes it as it is. A second
+  receiver on the same directory refuses to start.
 - For good: switch the nodes off first (`"enabled": false`), then `systemctl --user disable --now` both units.
 - Configuration: `config/gnss_rec_sum.yaml` is made by `gen_chord_gnss_config.py --rec-sum-instance` (the
   command is in the file). Do so after a change of the dish positions or of `config/gnss_bad_inputs.json`.
 - The eight high chains are listed with `on: false`: the same code makes 12-s sums of them. Turn one on in
   `REC_SUM_CHAINS` of the generator. That adds to the disk rate, and phase12 makes these maps today.
-- The element model (`fixtures/cube_phase_ref/current.json`) is read again when it changes. After an
-  F-engine start the old one stays good enough to find the array sum until dtv replaces it.
+- The element model is read again when it changes. After an F-engine start it is old until dtv replaces it: the
+  array sum gets weaker, and the X inputs' D has a phase error, up to 0.01 cycles for a model wrong by 1 rad rms
+  and 0.05 at 1.5 rad. `gnss_rec_read.one_reference()` takes it out; the Y inputs have none.
 
 ## Known limits
 
+- **The stored phase** is the satellite's MINUS the array sum's own, arg(b); and it differs over the channels by
+  the replica's code error. For the carrier's phase fit a line over the channels. See `Series.phase()`.
 - **Lost voltage packets are invisible.** They look like weaker signal in power, D and Q. Compare with the
   node's `kotekan_dpdk_lost_samples_total`.
 - **GuoWang's half cycle is open**: whether the symbols of a stretch were taken out with the right sign is
@@ -63,6 +74,7 @@ Start the receiver before the nodes: without it every half logs a line every 5 s
   only power until its kotekan is restarted.
 - **The second code of a CentiSpace satellite** may carry data in bursts, which weakens its D. Use the first.
 - **Noise common to several dishes** (neighbours, bright sky, interference) does not cancel in D and Q.
-- **Nothing removes old files.** The stage stops writing at 1000 GB free and goes on when there is room.
+- **Nothing removes old files.** The stage stops writing at 1500 GB free, above the 1200 GB that the cube's spool
+  keeps on the same disk, and goes on when there is room. With 2.8 TB free that is 4 to 6 days.
 - Not here: C/N0 products, noise statistics, raw recordings, a tool that corrects a direction afterwards
   (every row has what it needs: direction, its rate, table, positions and model).
