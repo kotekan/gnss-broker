@@ -72,7 +72,7 @@ INTEG_MAX_AGE_S = 90.0
 # network gap (Keplerian propagation stays sub-degree for many hours). eph_age_s rides every
 # row with geometry so precision consumers can still gate on freshness.
 EPH_GEOM_WINDOW_S = 21600.0
-# Poll period. Rows are written once per combiner emit (deduped on the arc/record counters),
+# Poll period. Rows are written once per combiner emit (deduped on its hop, emit_key),
 # so polling faster than the emit costs nothing.
 POLL_S = 1.0
 
@@ -195,6 +195,15 @@ def row_epoch(r, frame0, now):
     if abs(t_epoch - now) > MAX_EPOCH_SKEW_S:
         return None, hop, "skew"
     return t_epoch, hop, None
+
+
+def emit_key(r):
+    """What tells one combiner emit of a satellite from the next: its hop, so an emit that is
+    polled twice is one row. Never the ADR's arc and record count alone: on a chain that wipes
+    streamed data symbols (adr_full_cycle_signs) a satellite whose symbols never came stays at
+    arc 0, record 0, and would get one row and no more. They are the key only without a hop."""
+    hop = r.get(HOP_KEY) or r.get("pow_hop") or 0
+    return hop if hop > 0 else (r.get("adr_arc") or 0, r.get("adr_records") or 0)
 
 
 def make_obs_writer(path_tmpl, label="", log=None):
@@ -348,7 +357,7 @@ def main():
     eph_mtime = 0.0  # newest mtime among the cache files the loaded eph was parsed from
     _iono = None  # Klobuchar coefficients beside eph (gnss_atmos.iono_params)
     frame0_check_t, frame0_warn_t = time.time(), 0.0
-    last = {}  # prn -> (adr_arc, adr_records) of the last row written (emit dedup)
+    last = {}  # prn -> emit_key of the last row written (emit dedup)
     dropped, dropped_t = (
         {},
         time.time(),
@@ -531,9 +540,10 @@ def main():
                 )
                 if sig <= 0 and not (r.get("amplitude") or 0):
                     continue  # PRN not despread this emit: a gap, not a row
-                if last.get(prn) == (arc, nrec):
+                emit = emit_key(r)
+                if last.get(prn) == emit:
                     continue  # same combiner emit, already recorded
-                last[prn] = (arc, nrec)
+                last[prn] = emit
                 # Epoch = the emit's own capture time. Wall clock at poll is a different
                 # instant: 0.1 s of pipeline latency and emit jitter smears a 2 kHz Doppler by
                 # ~200 cycles, and every geometry term is evaluated at the epoch, so the error
