@@ -207,7 +207,8 @@ def parse_rinex_nav(paths):
     or stale in one product (a frozen daily, the sparse station-hourly merge) is filled from
     another. A file that fails to parse is skipped. The first path wins a same-toe tie, so
     pass sources best-first. GLONASS records that contradict their neighbours are dropped
-    (_glonass_gate)."""
+    (_glonass_gate). A BeiDou satellite with a pointing record (POINTING_MARK) keeps no
+    broadcast record (_pointing_only)."""
     if isinstance(paths, (list, tuple)):
         merged = {}
         for p in paths:
@@ -227,9 +228,20 @@ def parse_rinex_nav(paths):
         }
     else:
         out = _parse_rinex_nav_file(paths)
+    gate = {"R": _glonass_gate, "C": _pointing_only}
     return {
-        k: EphRecords(_glonass_gate(v) if k[0] == "R" else v) for k, v in out.items()
+        k: EphRecords(gate[k[0]](v) if k[0] in gate else v) for k, v in out.items()
     }
+
+
+def _pointing_only(recs):
+    """A BeiDou satellite's pointing records (POINTING_MARK) alone where it has any, else recs
+    as they are. It has them because no broadcast product carries it, so a broadcast record of
+    its PRN is another satellite's: on 12-23 one C58 record (toe 05:00 BDT, another orbital
+    plane) took over from the pointing records for five minutes, 650 m/s off in range rate,
+    and the 4 s rate across the change (845 Hz/s) aborted every node. Not for GLONASS, whose
+    pointing satellites also have records decoded from their own signal."""
+    return [e for e in recs if e.get("pointing")] or recs
 
 
 def _glonass_gap_m(a, b):
@@ -468,6 +480,8 @@ def _parse_rinex_nav_file(path):
             e["clk_sigma_s"] = relayed[(sysc, prn)]
         elif pointing:
             e["clk_sigma_s"] = POINTING_CLK_SIGMA_S
+        if pointing:
+            e["pointing"] = True  # with or without a relayed clock (_pointing_only)
         if e["sqrta"] > 1000.0:  # sanity: reject empty/garbled records
             out.setdefault((sysc, prn), []).append(e)
         # (NavIC records are skipped by the sysc filter.)
