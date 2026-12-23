@@ -8,3 +8,5 @@ __pycache__/
 # Celestrak TLE downloads: gps_beamtrack.py caches them in ~/.cache/kotekan_gps, but skyfield's
 # default loader names a download after the URL's basename.
 gp.php*
+# Built by python3 -m gnss_broker.native.
+/python/scripts/gnss/gnss_broker/native/lib/

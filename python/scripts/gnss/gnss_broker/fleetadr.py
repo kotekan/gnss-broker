@@ -165,17 +165,25 @@ corrected by one rotation for the record (its S, the composite, is then off in a
 the split instances keep the per-segment rotation. Remove it once the nodes pack the head on the
 prompt's scale.
 
+Two folds, one definition. The decoding, the time-code correction, the fold and the guard's sums
+exist twice: here, and in C++ (native/fadr.cpp, NativeFleetAdr), which gives the same bits and is what
+--fadr-native 2 runs. A change to records_of_frame, _irig_correct_hop, _guard_score, fold_record or
+fleet_abs is a change to both; test_fadr_native.py compares them on every stream the tests use, and
+--fadr-native 1 on the live one.
+
 The commanded increment must cover our step. The advance over (prev -> hop) needs the Doppler
 the replica ran at from prev, so only instances that were present at prev can vouch for it;
 if fewer than min_inst can, the arc ends: an increment we cannot account for is a break, not
 a guess.
 """
 import cmath
+import ctypes
 import math
 import struct
+import time
 from fractions import Fraction
 
-from gnss_broker import irigcode
+from gnss_broker import irigcode, native
 
 from gnss_broker.telem import (
     _HDR_BYTES,
@@ -1099,17 +1107,32 @@ class FleetAdr(object):
                     % (chain, ws[-1], self.last_win, len(self.sats))
                 )
             self.last_win = None
-            self.sats.clear()
+            self._clear_sats()
             self._short.clear()
         wins = self._ready(client, chain, ws)
-        for st in self.sats.values():
-            st.proj = [0.0, 0, 0, 0]
-        # windows the ring already dropped leave a hop gap: the arcs break honestly on it
+        todo = []
         for w, senders in wins:
             frames = client.frame_set(chain, w)
             absent = senders - set(frames)
             for i in absent:
                 self._without[i] = self._without.get(i, 0) + 1
+            self.last_win = w
+            if absent:
+                self._short[w] = set(frames)
+            todo.append(frames)
+        self._fold(todo, want, now)
+        self._log_late(chain, now)
+        self._guard_tick(chain, now)
+        self._log_breaks(chain)
+        return len(wins)
+
+    def _fold(self, todo, want, now):
+        """Folds the windows `todo`, [{sender: frame}, ...], in order, and forgets the satellites
+        that stopped arriving."""
+        for st in self.sats.values():
+            st.proj = [0.0, 0, 0, 0]
+        # windows the ring already dropped leave a hop gap: the arcs break honestly on it
+        for frames in todo:
             by_hop = {}  # hop -> prn -> inst -> the records_of_frame tuple
             for inst, f in frames.items():
                 if f.hops_per_record != self.hpr:
@@ -1173,14 +1196,11 @@ class FleetAdr(object):
                     if ok and exc is not None:
                         self._guard_score(prn, st, hop, res0, exc, exc_prev)
                     st.t = now
-            self.last_win = w
-            if absent:
-                self._short[w] = set(frames)
-        self._log_late(chain, now)
-        self._guard_tick(chain, now)
         # satellites that stopped arriving: forget them after 30 s so a return is a new arc
         for prn in [p for p, s in self.sats.items() if now - s.t > 30.0]:
             del self.sats[prn]
+
+    def _log_breaks(self, chain):
         # One FADR BREAK line per cycle naming every arc that broke and why: a fleet-wide break
         # reads as one line with every PRN and the same gap, which is the signature to look
         # for. A seeded satellite nobody tracks folds noise in short arcs, so only an arc that
@@ -1215,7 +1235,9 @@ class FleetAdr(object):
                 "records that arrived with no prompt energy)/usable/vouchers/"
                 "instance-lag(records) %s" % (chain, len(broke), " ".join(parts))
             )
-        return len(wins)
+
+    def _clear_sats(self):
+        self.sats.clear()
 
     def _ready(self, client, chain, ws):
         """[(window, the senders held for the chain)] to fold now, oldest first (fold_windows).
@@ -1287,6 +1309,10 @@ class FleetAdr(object):
         self._without = {}
         self._late = {}
 
+    @staticmethod
+    def _abs(abs_last, mod):
+        return fleet_abs(_abs_of(*abs_last), mod)
+
     def publish(self, carrier_hz, now):
         """{prn: fields} for the publisher: the Doppler-only ADR (what the fold accumulates),
         the full ADR with the exact nominal f_c*(hop - hop0)/hps added back, and the hops."""
@@ -1329,7 +1355,7 @@ class FleetAdr(object):
                 # the arc's first record: [frac, spread, n], cycles on the period abs_mod
                 "full_cycle": self.full_cycle,
                 "abs_mod": mod,
-                "abs": list(fleet_abs(_abs_of(*abs_last), mod) or ()) or None,
+                "abs": list(self._abs(abs_last, mod) or ()) or None,
                 "abs0": list(s.abs0) if s.abs0 else None,
                 "n_flip": s.n_flip,
             }
@@ -1357,7 +1383,318 @@ class FleetAdr(object):
         return out
 
 
+def _struct(name, fields):
+    """A ctypes structure from "type name[ name...]" lines; type is i, q, Q or d, a trailing *N an array."""
+    kinds = {"i": ctypes.c_int32, "q": ctypes.c_int64, "Q": ctypes.c_uint64, "d": ctypes.c_double}
+    out = []
+    for line in fields.strip().splitlines():
+        kind, *names = line.split()
+        for n in names:
+            n, _, m = n.partition("*")
+            out.append((n, kinds[kind] * int(m) if m else kinds[kind]))
+    return type(name, (ctypes.Structure,), {"_fields_": out})
+
+
+# The structures of native/fadr.cpp, field by field.
+_Conf = _struct(
+    "FadrConf",
+    """
+    i slots*14 hdr_bytes full_cycle signs rate_aid min_inst max_gap_rec n_model model_on*3
+    d delay_s*3 resp_s*3 tau_s*3
+    q shift_days*3 hps_num hps_den
+    d fc dark_db r_min solo_r_min lvl_decay_db_h head_drive_max
+    i r_min_inst silent_min_rec solo_pool_rec lvl_ema_rec lvl_warm_rec
+    i rate_win rate_min rate_sure rate_keep_rec pad
+    d rate_r_min rate_r_early
+    """,
+)
+_Frame = _struct(
+    "FadrFrame",
+    """
+    q wstart0
+    Q present
+    q len
+    i sender n_rec n_prn row_total hpr fft_len head_scale pad
+    """,
+)
+_Window = _struct("FadrWindow", "q hpr grid_hops\ni n_frame pad")
+_Call = _struct(
+    "FadrCall",
+    """
+    d now
+    q t0_i
+    d t0_f
+    i has_t0 active guard_reset clear_sats
+    q scaled unsplit guard_n
+    d guard_ss*3
+    """,
+)
+_Sat = _struct(
+    "FadrSat",
+    """
+    q hop hop0 arc n n_flip
+    d adr trim res t
+    i prn n_inst n_silent silent
+    d proj_sum
+    q proj_n proj_k proj_src
+    d abs_frac abs_spread abs0_frac abs0_spread
+    i abs_n abs0_n n_grid has_break
+    q grid_hop*4 grid_arc*4 grid_n*4
+    d grid_adr*4
+    q brk_hop brk_n_rec brk_dark brk_silent brk_noenergy brk_usable brk_vouch
+    d brk_gap brk_lag*3
+    i brk_n_lag brk_flip
+    """,
+)
+
+
+class NativeFleetAdr(FleetAdr):
+    """FleetAdr with the fold in C++ (native/fadr.cpp): the same windows, bits, rows and log lines.
+    self.sats holds what publish() and the log read of each satellite, refilled by every fold.
+    A chain with skip_ms, and a host without the library, take FleetAdr (make())."""
+
+    _lib = None
+
+    @classmethod
+    def lib(cls):
+        """The library, or None without one that fits this source and these structures."""
+        if NativeFleetAdr._lib is None:
+            lib = native.load()
+            if lib is None:
+                return None
+            sizes = (ctypes.c_int32 * 5)()
+            lib.fadr_sizes(sizes)
+            if list(sizes) != [ctypes.sizeof(t) for t in (_Conf, _Frame, _Window, _Call, _Sat)]:
+                return None
+            lib.fadr_new.restype = ctypes.c_void_p
+            lib.fadr_new.argtypes = [ctypes.POINTER(_Conf)]
+            lib.fadr_free.argtypes = [ctypes.c_void_p]
+            lib.fadr_free.restype = None
+            lib.fadr_fold.argtypes = [
+                ctypes.c_void_p,
+                ctypes.POINTER(_Call),
+                ctypes.POINTER(ctypes.c_char_p),
+                ctypes.POINTER(_Frame),
+                ctypes.POINTER(_Window),
+                ctypes.c_int,
+                ctypes.POINTER(ctypes.c_int32),
+                ctypes.c_int,
+            ]
+            lib.fadr_state.argtypes = [ctypes.c_void_p, ctypes.POINTER(_Sat), ctypes.c_int]
+            lib.fadr_probe.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.POINTER(ctypes.c_double),
+            ]
+            NativeFleetAdr._lib = lib
+        return NativeFleetAdr._lib
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        lib = self.lib()
+        if lib is None or self.skip is not None:
+            raise ValueError("no native fold library, or skip_ms is set")
+        c = _Conf()
+        c.slots[:] = _ROW_SLOTS
+        c.hdr_bytes = _HDR_BYTES
+        c.full_cycle, c.signs, c.rate_aid = self.full_cycle, self.signs, self.rate_aid
+        c.min_inst, c.max_gap_rec = self.min_inst, self.max_gap_rec
+        self._models = list(self.irig_models)
+        c.n_model = len(self._models)
+        for i, m in enumerate(self.irig_models.values()):
+            if m is not None:
+                c.model_on[i] = 1
+                c.delay_s[i], c.resp_s[i], c.tau_s[i] = m.delay_s, m.d, m.tau
+                c.shift_days[i] = m.shift
+        c.hps_num, c.hps_den, c.fc = self.hps.numerator, self.hps.denominator, self.fc
+        c.dark_db, c.r_min, c.solo_r_min, c.lvl_decay_db_h = DARK_DB, R_MIN, SOLO_R_MIN, LVL_DECAY_DB_H
+        c.head_drive_max, c.r_min_inst, c.silent_min_rec = HEAD_DRIVE_MAX, R_MIN_INST, SILENT_MIN_REC
+        c.solo_pool_rec, c.lvl_ema_rec, c.lvl_warm_rec = SOLO_POOL_REC, LVL_EMA_REC, LVL_WARM_REC
+        c.rate_win, c.rate_min, c.rate_sure, c.rate_keep_rec = RATE_WIN, RATE_MIN, RATE_SURE, RATE_KEEP_REC
+        c.rate_r_min, c.rate_r_early = RATE_R_MIN, RATE_R_EARLY
+        self._h = ctypes.c_void_p(lib.fadr_new(ctypes.byref(c)))
+        self._call = _Call()
+        self._ids = {}  # sender -> its index in the library
+        self._out = (_Sat * 64)()
+
+    def __del__(self):
+        if getattr(self, "_h", None):
+            self._lib.fadr_free(self._h)
+
+    def _clear_sats(self):
+        self.sats.clear()
+        self._call.clear_sats = 1
+
+    def _fold(self, todo, want, now):
+        lib, call, hs = self._lib, self._call, self.head_scale
+        frames = [(i, f) for w in todo for i, f in w.items()]
+        bufs = (ctypes.c_char_p * max(1, len(frames)))(*(f._buf for _, f in frames))
+        recs = (_Frame * max(1, len(frames)))()
+        for q, (i, f) in zip(recs, frames):
+            sid = self._ids.get(i)
+            if sid is None:
+                sid = self._ids[i] = len(self._ids)
+            q.wstart0, q.present, q.len, q.sender = f.wstart0, f.present, len(f._buf), sid
+            q.n_rec, q.n_prn, q.row_total = f.n_rec, f.n_prn, f.row_total
+            q.hpr, q.fft_len = f.hops_per_record, f.fft_len
+            q.head_scale = hs is True or (hs is not None and i.split(".", 1)[0] in hs)
+        wins = (_Window * max(1, len(todo)))()
+        for q, w in zip(wins, todo):
+            for f in w.values():
+                if f.hops_per_record != self.hpr:
+                    self._set_hpr(f.hops_per_record)
+            q.hpr, q.grid_hops, q.n_frame = self.hpr, self.grid_hops, len(w)
+        call.now, call.has_t0, call.t0_i, call.t0_f = now, self.t0 is not None, self._t0_i, self._t0_f
+        call.active = self._models.index(self.irig_active) if self._models else -1
+        call.scaled = call.unsplit = 0
+        ids = (ctypes.c_int32 * max(1, len(want)))(*want)
+        n = lib.fadr_fold(self._h, call, bufs, recs, wins, len(todo), ids, len(want))
+        call.clear_sats = call.guard_reset = 0
+        for key, m in (("scaled", call.scaled), ("unsplit", call.unsplit)):
+            if m:
+                self.head_counts[key] = self.head_counts.get(key, 0) + m
+        self._g["n"] = call.guard_n
+        self._g["ss"] = dict(zip(self._models, call.guard_ss)) if call.guard_n else {}
+        if n > len(self._out):
+            self._out = (_Sat * (2 * n))()
+        lib.fadr_state(self._h, self._out, n)
+        self.sats = {o.prn: self._sat(o) for o in self._out[:n]}
+
+    def probe(self, prn, sender):
+        """(level dB, records learned, 1 with a phase of its own, that phase, the arc's rate, run,
+        dark, noenergy) of one satellite and sender, for the tests; None without them."""
+        x = (ctypes.c_double * 8)()
+        ok = sender in self._ids and self._lib.fadr_probe(self._h, prn, self._ids[sender], x)
+        return tuple(x) if ok else None
+
+    def _sat(self, o):
+        s = SatAdr()
+        s.hop = o.hop if o.arc else None
+        s.hop0, s.arc, s.n, s.n_flip = o.hop0, o.arc, o.n, o.n_flip
+        s.adr, s.trim, s.res, s.t = o.adr, o.trim, o.res, o.t
+        s.n_inst, s.n_silent, s.silent = o.n_inst, o.n_silent, bool(o.silent)
+        s.proj = [o.proj_sum, o.proj_n, o.proj_k, o.proj_src]
+        s.abs_last = (o.abs_frac, o.abs_spread, o.abs_n) if o.abs_n else None
+        s.abs0 = (o.abs0_frac, o.abs0_spread, o.abs0_n) if o.abs0_n else None
+        s.grid = list(zip(o.grid_hop, o.grid_adr, o.grid_arc, o.grid_n))[: o.n_grid]
+        if o.has_break:
+            s.last_break = {
+                "hop": o.brk_hop,
+                "n_rec": o.brk_n_rec,
+                "gap_rec": o.brk_gap,
+                "dark_rec": o.brk_dark,
+                "silent_rec": o.brk_silent,
+                "noenergy_rec": o.brk_noenergy,
+                "n_usable": o.brk_usable,
+                "n_vouch": o.brk_vouch,
+                "inst_lag_rec": list(o.brk_lag[: o.brk_n_lag]),
+            }
+            if o.brk_flip:
+                s.last_break["flip"] = True
+        return s
+
+    @staticmethod
+    def _abs(abs_last, mod):
+        return abs_last
+
+    def _guard_tick(self, chain, now):
+        t0 = self._g["t0"]
+        super()._guard_tick(chain, now)
+        if t0 is not None and self._g["t0"] != t0:
+            self._call.guard_reset = 1  # a period ended: the next one is counted from zero
+
+
+class ShadowFleetAdr(FleetAdr):
+    """The Python fold, with the C++ one run beside it on the same frames; every difference between
+    what the two would publish is counted and logged (FADR NATIVE lines, once a minute)."""
+
+    def __init__(self, *a, log=None, **k):
+        super().__init__(*a, log=log, **k)
+        self.other = NativeFleetAdr(*a, log=self._other_log, **k)
+        self._lines, self._other_lines = [], []
+        self._cmp = [None, 0, 0, 0, ""]  # since, passes, rows, rows that differ, the first of them
+        self._cpu = [0.0, 0.0]
+
+    def _other_log(self, line):
+        self._other_lines.append(line)
+
+    def set_t0(self, t0):
+        super().set_t0(t0)
+        if hasattr(self, "other"):
+            self.other.set_t0(t0)
+
+    def _clear_sats(self):
+        super()._clear_sats()
+        self.other._clear_sats()
+
+    def _fold(self, todo, want, now):
+        t = [time.thread_time()]
+        super()._fold(todo, want, now)
+        t.append(time.thread_time())
+        self.other._fold(todo, want, now)
+        t.append(time.thread_time())
+        self._cpu[0] += t[1] - t[0]
+        self._cpu[1] += t[2] - t[1]
+
+    def _guard_tick(self, chain, now):
+        self._chain = chain
+        super()._guard_tick(chain, now)
+        self.other._guard_tick(chain, now)
+
+    def publish(self, carrier_hz, now):
+        out = super().publish(carrier_hz, now)
+        got = self.other.publish(carrier_hz, now)
+        c = self._cmp
+        c[0] = now if c[0] is None else c[0]
+        c[1] += 1
+        c[2] += len(out)
+        for p in sorted(set(out) | set(got)):
+            if repr(out.get(p)) != repr(got.get(p)):
+                c[3] += 1
+                if not c[4]:
+                    a, b = out.get(p) or {}, got.get(p) or {}
+                    c[4] = "; first: prn %d hop %s %s" % (
+                        p,
+                        a.get("hop"),
+                        " ".join(
+                            "%s %r/%r" % (k, a.get(k), b.get(k))
+                            for k in dict(a, **b)
+                            if repr(a.get(k)) != repr(b.get(k))
+                        )[:300],
+                    )
+        if now - c[0] >= 60.0:
+            if self.log is not None:
+                same = (self.irig_active, self._g) == (self.other.irig_active, self.other._g)
+                self.log(
+                    "FADR NATIVE %s: %d passes, %d rows, %d differ%s; guard %s; cpu %.2f s Python, %.3f s C++"
+                    % (self._chain, c[1], c[2], c[3], c[4], "same" if same else "DIFFERS", self._cpu[0], self._cpu[1])
+                )
+            self._cmp, self._cpu = [now, 0, 0, 0, ""], [0.0, 0.0]
+        return out
+
+
 _STATE = {}
+
+
+def _fold_class(ctx, log):
+    """The fold --fadr-native asks for: 0 the Python one, 2 the C++ one, 1 the Python one with the
+    C++ one compared beside it. The Python one also where the C++ one cannot run."""
+    mode = int(getattr(ctx.args, "fadr_native", 0))
+    if not mode:
+        return FleetAdr
+    if str(getattr(ctx.args, "fadr_skip_ms", "") or ""):
+        why = "--fadr-skip-ms is set"
+    elif NativeFleetAdr.lib() is None:
+        why = "no library %s; build it with python3 -m gnss_broker.native" % native.path()
+    else:
+        log(
+            "FADR NATIVE %s: the carrier fold runs in %s"
+            % (ctx.chain_id, "C++" if mode == 2 else "Python, with the C++ one compared beside it")
+        )
+        return NativeFleetAdr if mode == 2 else ShadowFleetAdr
+    log("FADR NATIVE %s: the carrier fold runs in Python: %s" % (ctx.chain_id, why))
+    return FleetAdr
 
 
 def stage_fleet_adr(ctx):
@@ -1372,7 +1709,7 @@ def stage_fleet_adr(ctx):
         # with a 1 s grid, and its instance count (--dll-min-instances, 1 for a one-receiver
         # instrument).
         hps = Fraction(ctx.args.hops_per_sec).limit_denominator(1000)
-        fa = _STATE[ctx.chain_id] = FleetAdr(
+        fa = _STATE[ctx.chain_id] = _fold_class(ctx, _log)(
             log=_log,
             hps=hps,
             grid_s=None if hps == HPS else 1.0,
