@@ -29,7 +29,8 @@
                       - POSTs the reference (--mode) to an instance that holds none, holds one in
                         another mode, holds one that does not describe its model while FILE's
                         does, or is > ALERT_DEG off for > MIN_RUN_S outside a freeze (at most
-                        every ACT_EVERY_S);
+                        every ACT_EVERY_S), or holds one of an earlier F-engine start while
+                        FILE's is of the newest (a node that restarted: at the next pass);
                       - re-takes a band whose reference describes at most half of its models
                         for > MIN_RUN_S (new F-engine gains): when two thirds of the instances
                         agree on a consensus, writes it to DIR/auto_ref.json and POSTs it (at most
@@ -1149,6 +1150,7 @@ def watch(a):
     }
     seen = set()
     held = []
+    newest = table["rows"][-1]["frame0_int"] if table is not None else None
     for band, entry in sorted(snap["bands"].items()):
         F = np.array([complex(x, y) for x, y in entry["ref"]])
         stale_entry = (
@@ -1176,6 +1178,17 @@ def watch(a):
                 ],
             }
             why = []
+            # A node that started since holds its config's reference, of an earlier F-engine
+            # start. Its model can only re-seed from one of the present start, however far off
+            # its shape is, so this post does not ask what the shape is.
+            restarted = bool(
+                newest
+                and entry.get("frame0") == newest
+                and fr.get("present")
+                and fr.get("frame0") not in (None, newest)
+            )
+            if restarted:
+                why.append("holds the reference of an earlier F-engine start")
             if fr and (not fr.get("present") or fr.get("mode") != act_mode(a, fr)):
                 why.append(
                     "node mode %s, %s"
@@ -1222,7 +1235,7 @@ def watch(a):
                 continue
             if not a.act:
                 lines.append("%s: %s; post the reference" % (act_key, "; ".join(why)))
-            elif now - state["acted"].get(act_key, 0) >= ACT_EVERY_S:
+            elif restarted or now - state["acted"].get(act_key, 0) >= ACT_EVERY_S:
                 mode = act_mode(a, fr)
                 ok, note = post_note(
                     node, stage, entry["ref"], mode, "; ".join(why), entry.get("frame0")
