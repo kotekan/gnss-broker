@@ -11,7 +11,7 @@ The nodes stop at nothing here: they drop what cx40 does not take.
 | receiver and sums | `gnss-rec-sum.service`: kotekan with `config/gnss_rec_sum.yaml`, data on port 11080, REST on 127.0.0.1:12149 |
 | satellite directions | `gnss-rec-dirs.service`: `gnss_rec_dirs.py`, a new `/var/tmp/gnss-rec/dirs.bin` every 10 s; one table in 5 min is kept in `/var/tmp/gnss-rec/dirs/` (0.1 GB a day without GuoWang; perhaps 0.4 GB with it, not measured) |
 | element model | `/var/tmp/gnss-rec/model.json`: the same unit copies `fixtures/cube_phase_ref/current.json` there when it changes |
-| the sums | `/var/tmp/gnss-rec/sums/<day>/rec_*.grd`, one file an hour, 0.2 to 0.3 TB a day (estimate) |
+| the sums | `/var/tmp/gnss-rec/sums/<day>/rec_*.grd`, one file an hour, 0.15 to 0.26 TB a day (estimate) |
 | reader | `python/scripts/gnss/gnss_rec_read.py`; its docstring says what the numbers mean |
 | second opinion | `python/scripts/gnss/gnss_rec_sky.py`: a made-up sky and a slow numpy version of the sums |
 | logs | `/var/tmp/gnss-logs/rec_sum.log`, `rec_dirs.log` |
@@ -75,6 +75,6 @@ and after each node. All steps, with what to compare: `builds/rec-stream/NODE_DE
 - **The second code of a CentiSpace satellite** may carry data in bursts, which weakens its D. Use the first.
 - **Noise common to several dishes** (neighbours, bright sky, interference) does not cancel in D and Q.
 - **Nothing removes old files.** The stage stops writing at 1500 GB free, above the 1200 GB that the cube's spool
-  keeps on the same disk, and goes on when there is room. With 2.8 TB free that is 4 to 6 days.
+  keeps on the same disk, and goes on when there is room. With 2.8 TB free that is 5 to 8 days.
 - Not here: C/N0 products, noise statistics, raw recordings, a tool that corrects a direction afterwards
   (every row has what it needs: direction, its rate, table, positions and model).
