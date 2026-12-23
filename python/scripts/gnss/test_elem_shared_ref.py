@@ -961,6 +961,45 @@ class TestWatchSteps(unittest.TestCase):
         self.watch()
         self.assertGreater(len(self.node.posts), 0)
 
+    def restarted_node(self, held_frame0):
+        """A pass of this start's reference where the first instance of each band has a model of
+        noise and holds a reference of held_frame0; returns the URLs posted to."""
+        after = self.stepped(self.moved)
+        self.set_ref(after, self.start + 60)
+        with open(self.snap) as fh:
+            snap = json.load(fh)
+        for entry in snap["bands"].values():
+            entry["frame0"] = self.start
+        with open(self.snap, "w") as fh:
+            json.dump(snap, fh)
+        self.set_table(self.read)
+        fr = {"present": True, "mode": "live", "sim": [0.9, 0.9], "frame0": self.start}
+        res = self.fleet(after, fleet_ref=fr)
+        lone = {}
+        for (node, stage), d in sorted(res.items()):
+            lone.setdefault(esr.band_of(stage), (node, stage))
+        noisy = poll([(noise_model(self.rng), noise_model(self.rng))])
+        for key in lone.values():
+            res[key] = dict(
+                next(iter(noisy.values())),
+                fleet_ref=dict(fr, sim=[0.1, 0.1], frame0=held_frame0),
+            )
+        esr.poll = lambda: res
+        self.node.posts.clear()
+        self.watch()
+        return len(self.node.posts), len(lone)
+
+    def test_a_restarted_node_gets_this_starts_reference(self):
+        """Its model can be of any shape: without the post it holds its config's reference, of
+        an earlier start, and never re-seeds."""
+        posts, lone = self.restarted_node(self.prev)
+        self.assertEqual(posts, lone)
+        # A second restart within ACT_EVERY_S does not wait for it.
+        self.assertEqual(self.restarted_node(self.prev), (lone, lone))
+
+    def test_an_odd_shape_with_this_starts_reference_is_left(self):
+        self.assertEqual(self.restarted_node(self.start)[0], 0)
+
     def test_without_act_the_turn_is_reported(self):
         self.set_table(self.read)
         self.set_fleet(self.stepped(self.moved))
