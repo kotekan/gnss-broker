@@ -39,18 +39,21 @@ record after a u32 byte length:
 """
 
 import argparse
+import collections
+import errno
 import glob
-import http.client
 import json
 import math
 import os
 import queue
 import re
+import select
 import socket
 import struct
 import sys
 import threading
 import time
+import traceback
 import urllib.parse
 
 import yaml
@@ -274,72 +277,210 @@ def targets(root, nodes=None):
     return out
 
 
-class Target(threading.Thread):
-    """One endpoint's POSTs, in order, from a bounded queue over one kept-alive connection:
-    a slow node drops its own batches and nobody else's. After a second failure in a row (a
-    node that is down or restarting) it waits, doubling from BACKOFF_MIN_S to
-    BACKOFF_MAX_S, and drops what queued meanwhile: retried at the batch rate, 144 targets'
-    failing connects held the GIL from the receive thread, which then fell behind on every
-    signal."""
+CONTENT_LENGTH = re.compile(rb"\r\ncontent-length:[ \t]*(\d+)")
+CONNECTION_CLOSE = re.compile(rb"\r\nconnection:[ \t]*close")
+KEEP_ALIVE = re.compile(rb"\r\nconnection:[ \t]*keep-alive")
 
-    BACKOFF_MIN_S = 0.5
-    BACKOFF_MAX_S = 5.0
+
+def response(buf, eof):
+    """(status, close) once buf holds a whole HTTP response, else None; ConnectionError if the
+    connection closed (eof) first. A 200's body ends at its Content-Length, or without one at
+    the close; any other status is a failure and is not read further. close: the connection
+    cannot be reused."""
+    end = buf.find(b"\r\n\r\n")
+    if end < 0:
+        if eof:
+            raise ConnectionError("closed after %d bytes of a response" % len(buf))
+        return None
+    head = buf[:end].lower()
+    status = int(head[9:12])
+    if status != 200:
+        return status, True
+    close = CONNECTION_CLOSE.search(head) is not None or (
+        head.startswith(b"http/1.0") and KEEP_ALIVE.search(head) is None
+    )
+    m = CONTENT_LENGTH.search(head)
+    if m is None:
+        return (status, True) if eof else None
+    extra = len(buf) - end - 4 - int(m.group(1))
+    if extra < 0:
+        if eof:
+            raise ConnectionError("closed %d bytes short of a response" % -extra)
+        return None
+    return status, close or extra > 0
+
+
+class Target:
+    """One endpoint: its queue of bodies (at most QUEUE_MAX; past that a batch is dropped, so a
+    slow node drops its own batches and nobody else's), its kept-alive connection, the request
+    in flight and the counters. Poster does the I/O."""
+
+    QUEUE_MAX = 50
 
     def __init__(self, url, timeout):
-        super().__init__(daemon=True)
         self.url, self.timeout = url, timeout
         u = urllib.parse.urlsplit(url)
-        self.host, self.port, self.path = u.hostname, u.port, u.path
+        self.host, self.port, self.path = u.hostname, u.port or 80, u.path
         self.name = "%s%s" % (self.host, self.path.rsplit("_inject/", 1)[0])
-        self.conn = None
-        self.q = queue.Queue(maxsize=50)
+        self.head = (
+            "POST %s HTTP/1.1\r\nHost: %s:%d\r\nContent-Type: application/json\r\n"
+            "Content-Length: " % (self.path, self.host, self.port)
+        ).encode()
+        self.q = collections.deque()
+        self.sock = None
+        self.mask = 0  # its epoll events
+        self.connecting = False
+        self.out = None  # the request in flight
+        self.off = 0  # bytes of it written
+        self.buf = b""  # its response so far
+        self.deadline = 0.0  # monotonic: fails without progress by then
+        self.fails, self.wait = 0, 0.0  # failures in a row, the last back-off (s)
+        self.resume = 0.0  # monotonic end of a back-off, 0 when none
         self.sent = self.dropped = self.failed = 0
         self.stale = 0  # batches dropped while backing off from a down node
         self.logged = (0, 0, 0)  # dropped, failed, stale at the last report
 
-    def offer(self, data):
+
+class Poster:
+    """Every target's POSTs from one thread, on nonblocking sockets under epoll. A target posts
+    its queue in order with one request in flight, so a node that is slow or down holds up only
+    its own targets. A request fails on a socket error, a status other than 200, or --timeout
+    without progress. After one failure the next body goes at once; after a second in a row (a
+    node that is down or restarting) the target waits, doubling from BACKOFF_MIN_S to
+    BACKOFF_MAX_S, instead of retrying at the batch rate, and drops what queued meanwhile as
+    stale."""
+
+    BACKOFF_MIN_S = 0.5
+    BACKOFF_MAX_S = 5.0
+
+    def __init__(self):
+        self.ep = select.epoll()
+        self.fds = {}  # fd -> Target
+
+    def offer(self, t, data):
+        """Queue one body for t; it goes at once when t is idle."""
+        if len(t.q) >= t.QUEUE_MAX:
+            t.dropped += 1
+            return
+        t.q.append(data)
+        if t.out is None and not t.resume:
+            self.start(t)
+
+    def poll(self, timeout):
+        """Handle the sockets that are ready, waiting up to timeout s for one."""
+        for fd, ev in self.ep.poll(timeout):
+            t = self.fds.get(fd)
+            if t is not None:
+                self.event(t, ev)
+
+    def expire(self, targets, now):
+        """Fail the requests past their deadline, and end the back-offs that are due, dropping
+        what queued during them."""
+        for t in targets:
+            if t.out is not None and now > t.deadline:
+                self.fail(t)
+            elif t.resume and now >= t.resume:
+                t.resume = 0.0
+                t.stale += len(t.q)
+                t.q.clear()
+
+    def start(self, t):
+        data = t.q.popleft()
+        t.out = t.head + b"%d\r\n\r\n" % len(data) + data
+        t.off, t.buf = 0, b""
+        t.deadline = time.monotonic() + t.timeout
         try:
-            self.q.put_nowait(data)
-        except queue.Full:
-            self.dropped += 1
+            if t.sock is None:
+                self.connect(t)
+            else:
+                self.write(t)
+        except Exception:
+            self.fail(t)
 
-    def post(self, data):
-        if self.conn is None:
-            self.conn = http.client.HTTPConnection(
-                self.host, self.port, timeout=self.timeout
-            )
-        self.conn.request(
-            "POST", self.path, body=data, headers={"Content-Type": "application/json"}
-        )
-        r = self.conn.getresponse()
-        r.read()
-        if r.status != 200:
-            raise http.client.HTTPException("HTTP %d" % r.status)
+    def connect(self, t):
+        af, kind, proto, _, addr = socket.getaddrinfo(t.host, t.port, 0, socket.SOCK_STREAM)[0]
+        s = socket.socket(af, kind, proto)
+        s.setblocking(False)
+        s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        t.sock, t.connecting, t.mask = s, True, select.EPOLLIN | select.EPOLLOUT
+        self.fds[s.fileno()] = t
+        self.ep.register(s.fileno(), t.mask)
+        err = s.connect_ex(addr)
+        if err not in (0, errno.EINPROGRESS):
+            raise OSError(err, os.strerror(err))
 
-    def run(self):
-        fails, wait = 0, 0.0
-        while True:
-            data = self.q.get()
-            try:
-                self.post(data)
-                self.sent += 1
-                fails, wait = 0, 0.0
-            except Exception:
-                self.failed += 1
-                if self.conn is not None:
-                    self.conn.close()
-                self.conn = None
-                fails += 1
-                if fails < 2:
-                    continue
-                wait = min(max(2.0 * wait, self.BACKOFF_MIN_S), self.BACKOFF_MAX_S)
-                time.sleep(wait)
-                while True:  # stale by now
-                    try:
-                        self.q.get_nowait()
-                    except queue.Empty:
-                        break
-                    self.stale += 1
+    def event(self, t, ev):
+        try:
+            if t.out is None:  # idle: the node closed its end, or sent something unasked
+                self.close(t)
+            elif t.connecting:
+                err = t.sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                if err:
+                    raise OSError(err, os.strerror(err))
+                t.connecting = False
+                self.write(t)
+            else:
+                if ev & select.EPOLLOUT and t.off < len(t.out):
+                    self.write(t)
+                if ev & (select.EPOLLIN | select.EPOLLERR | select.EPOLLHUP):
+                    self.read(t)
+        except Exception:
+            self.fail(t)
+
+    def write(self, t):
+        try:
+            n = t.sock.send(memoryview(t.out)[t.off :] if t.off else t.out)
+        except BlockingIOError:
+            n = 0
+        if n:
+            t.off += n
+            t.deadline = time.monotonic() + t.timeout
+        mask = select.EPOLLIN | (select.EPOLLOUT if t.off < len(t.out) else 0)
+        if mask != t.mask:
+            self.ep.modify(t.sock.fileno(), mask)
+            t.mask = mask
+
+    def read(self, t):
+        try:
+            chunk = t.sock.recv(65536)
+        except BlockingIOError:
+            return
+        if chunk:
+            t.buf += chunk
+            t.deadline = time.monotonic() + t.timeout
+        r = response(t.buf, not chunk)
+        if r is None:
+            return
+        status, close = r
+        if status != 200 or t.off < len(t.out):
+            raise ConnectionError("HTTP %d" % status)
+        t.sent += 1
+        t.fails, t.wait = 0, 0.0
+        t.out = None
+        if close or not chunk:
+            self.close(t)
+        if t.q:
+            self.start(t)
+
+    def fail(self, t):
+        t.failed += 1
+        t.out = None
+        self.close(t)
+        t.fails += 1
+        if t.fails >= 2:
+            t.wait = min(max(2.0 * t.wait, self.BACKOFF_MIN_S), self.BACKOFF_MAX_S)
+            t.resume = time.monotonic() + t.wait
+        elif t.q:
+            self.start(t)
+
+    def close(self, t):
+        if t.sock is None:
+            return
+        fd = t.sock.fileno()
+        self.ep.unregister(fd)
+        del self.fds[fd]
+        t.sock.close()
+        t.sock, t.mask, t.connecting = None, 0, False
 
 
 class Relay:
@@ -357,9 +498,7 @@ class Relay:
         self.targets = {
             d: [Target(u, a.timeout) for u in us] for d, us in self.urls.items()
         }
-        for ts in self.targets.values():
-            for t in ts:
-                t.start()
+        self.poster = Poster()
         self.cap = None
         self.cap_hour = None
         sigs = getattr(a, "accept_unresolved_sigs", None)
@@ -519,14 +658,35 @@ class Relay:
         return runs
 
     def dispatch(self):
+        """Every --batch-ms, the rows taken since, one body per descriptor offered to each of
+        its targets; in between, the targets' sockets."""
+        period = self.a.batch_ms / 1000.0
+        tg = [t for ts in self.targets.values() for t in ts]
+        t_next = time.monotonic() + period
         while True:
-            time.sleep(self.a.batch_ms / 1000.0)
+            self.poster.poll(max(0.0, t_next - time.monotonic()))
+            now = time.monotonic()
+            if now < t_next:
+                continue
+            t_next += period
+            if t_next <= now:
+                t_next = now + period
+            self.poster.expire(tg, now)
             with self.lock:
                 batch, self.pending = self.pending, {}
             for desc, rows in batch.items():
                 data = json.dumps(rows, separators=(",", ":")).encode()
                 for t in self.targets[desc]:
-                    t.offer(data)
+                    self.poster.offer(t, data)
+
+    def post(self):
+        """dispatch, ending the process if it fails, for systemd to restart: with the loop
+        stopped the chains would stop wiping while the relay looked alive."""
+        try:
+            self.dispatch()
+        except Exception:
+            log("posting loop failed:\n%s" % traceback.format_exc())
+        os._exit(1)
 
     def report(self):
         while True:
@@ -620,7 +780,7 @@ class Relay:
         host, port = self.a.listen.rsplit(":", 1)
         for d, us in sorted(self.urls.items()):
             log("targets %s: %s" % (d, " ".join(us)))
-        threading.Thread(target=self.dispatch, daemon=True).start()
+        threading.Thread(target=self.post, daemon=True).start()
         threading.Thread(target=self.report, daemon=True).start()
         srv = socket.create_server((host, int(port)))
         log("listening on %s" % self.a.listen)
