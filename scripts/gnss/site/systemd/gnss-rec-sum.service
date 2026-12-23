@@ -21,6 +21,8 @@ CPUAffinity=16-19 24-27 48-51 56-59
 # No stage here uses a GPU; a binary built with CUDA opens GPU 1 (node 1), not the site
 # standalone's.
 Environment=CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1
+# The binary is built on cf05's own disk and copied here with its one library of our own.
+Environment=LD_LIBRARY_PATH=/home/kvand/gnss/builds/rec-sum/kotekan
 # A build of its own: this process is the only one that needs GnssRecSum, and it is restarted
 # without touching the archiver or the gather. rec-sum is a link to the build of one commit,
 # changed only while this unit is stopped. REST on this host only.
