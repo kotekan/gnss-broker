@@ -329,7 +329,9 @@ def with_own(tle, own, offset_s, now):
                     r,
                     pos=np.round(pos, 3).tolist(),
                     vel=np.round(vel, 4).tolist(),
-                    clk_s=o["clk_s"] + o["clk_rate"] * (mid - o["clk_ref_gpst"]) + offset_s,
+                    clk_s=o["clk_s"]
+                    + o["clk_rate"] * (mid - o["clk_ref_gpst"])
+                    + offset_s,
                     clk_sigma_s=o["clk_sigma_s"],
                     source="own",
                     own_fit_epoch_gpst=o["fit_epoch_gpst"],
@@ -352,7 +354,7 @@ def clock_corr(err_s, ref_gpst, src, **note):
         clk_ref_gpst=ref_gpst,
         src=src,
         arc_err_us=round(err_s * 1e6, 3),
-        **note
+        **note,
     )
 
 
@@ -415,9 +417,13 @@ def build(tle, nav, terms=None, checks=(), term_shift_s=0.0, sats=None, now=0.0)
         if t is not None:
             r["clk_s"] = 0.0
             r["clk_sigma_s"] = t["clk_sigma_s"]
-            if t.get("last_pass") and all(k in t for k in ("sigma_ref_gpst", "sigma0_s", "sigma_rate")):
+            if t.get("last_pass") and all(
+                k in t for k in ("sigma_ref_gpst", "sigma0_s", "sigma_rate")
+            ):
                 age = max(0.0, r["t0_gpst"] - t["sigma_ref_gpst"])
-                r["clk_sigma_s"] = min(CLK_SIGMA_TLE_S, t["sigma0_s"] + t["sigma_rate"] * age)
+                r["clk_sigma_s"] = min(
+                    CLK_SIGMA_TLE_S, t["sigma0_s"] + t["sigma_rate"] * age
+                )
             r["corr"] = dict(t["corr"])
             r["corr"]["clk_s"] = t["corr"]["clk_s"] + term_shift_s
             n_tle += 1
@@ -589,7 +595,11 @@ def main():
         key = (prn, where, traceback.format_exc().strip().splitlines()[-1])
         if key not in failed:
             failed.add(key)
-            print("PRN %s %s skipped:\n%s" % (prn, where, traceback.format_exc()), flush=True)
+            print(
+                "PRN %s %s skipped:\n%s" % (prn, where, traceback.format_exc()),
+                flush=True,
+            )
+
     while True:
         try:
             m = os.stat(a.tle_table).st_mtime_ns
@@ -791,8 +801,7 @@ def main():
                     offset_s * 1e6,
                     (
                         "; site terms on %(tle_records)d TLE record(s), %(arcs)d arc clock(s), "
-                        "%(own)d own-orbit clock(s)"
-                        % doc["site_corr"]
+                        "%(own)d own-orbit clock(s)" % doc["site_corr"]
                         if "site_corr" in doc
                         else ""
                     ),
