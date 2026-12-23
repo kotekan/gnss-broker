@@ -28,7 +28,8 @@ Rows of a file (one per (F-engine epoch, block, satellite) and flush):
   phi0 [12]           the sender's NCO phase at each window's first record (rad, as shipped;
                       zero where the wmask bit is clear)
   esum [bin]          SUM of the replica energy of the bin (the frame's `energy`)
-  nx [12]             X-pol inputs with a nonzero coherent sum in each window
+  nx [12]             X-pol inputs with a nonzero coherent sum in each window (on the live
+                      array all 64: a dark input ships noise, not zeros)
   nre [12]            fresh acquisitions inside each window (the frame's n_reanchor)
 A block that straddles a flush or a day is written as two rows with the same key. Every column
 but utc0_ms, orbit_src, provisional and wmask is a plain sum, so a reader adds rows with equal

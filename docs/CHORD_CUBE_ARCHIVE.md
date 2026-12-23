@@ -313,7 +313,9 @@ the array sum in the replica's own reference at that record (kotekan `gnssRecord
 needs the tracker's commanded carrier, from the tracking rows. The phase centre of the sum is the
 origin of `ref/<ref_id>/positions_enu_m`. `esum[bin]` is the replica energy summed over the
 row's windows: a bin's values are in units of 1/energy of its replica, so bins are combined
-with it. `nx[k]` counts the X-pol inputs whose coherent sum is not zero in window k, and
+with it. `nx[k]` counts the X-pol inputs whose coherent sum is not zero in window k (on the live
+array it reads 64 everywhere, because a dark input ships noise and not zeros: it is the mark
+that a window has its array sum, not a count of working dishes), and
 `nre[k]` the fresh acquisitions inside it (the frame's `n_reanchor`): `phi0` is the phase at the
 window's FIRST record, so where `nre` is not zero the window's `asum` mixes two references and
 should be left out. A re-pin is carried through by the node and is not counted. Columns of
@@ -321,6 +323,15 @@ windows whose `wmask` bit is clear are zero, so these columns add like the other
 has its array sum where `nx` is not zero: a file begun by tool_version 1 gets the columns when
 rows are next appended, zero for the rows it held, and its attribute `asum_from_row` is their
 count (0 in a file begun by version 2). The five columns add about 10 % to a row.
+
+On real frames (two raw files of 2026-12-23 15:1x UT, 339 senders, 45,415 windows): the row sum
+of `|asum|` equals `wsum` to 2e-7. In the NCO frame the sum's phase runs smoothly from window to
+window, about 19 deg a window on a strong BeiDou satellite, while `phi0` jumps by any amount
+between windows (the node re-pins its replica all the time and carries the phase through). So a
+sum over the block would have lost the signal, and a re-pin does not break `asum`. Times
+`exp(+i phi0)` the values of different senders agree to about 10 deg in the same bin, as they
+should in a reference common to all senders, but they jump from window to window with the
+replica's pin, which is why the commanded carrier is needed to go further.
 
 `aband` is each bin's array sum against the sum over the sender's bins taken WITHOUT weights.
 The bins are in units of 1/energy of their replica, so that reference leans on the bins at the
