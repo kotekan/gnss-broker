@@ -18,8 +18,11 @@ fe_utc0), sorted in that order:
   nrow, nrec, tsum, usum, prn, bore_deg   rows; records; SUM of row mid times (unix s); SUM of the rows' east-north-up
                                 unit vectors; the code; the angle of the mean direction from the pointing (deg).
   /<signal>/ref/<ref_id>        the element model g [128] that formed b, and its key.
-kind: 0 the data symbols were removed, 1 not (rows that have D although n_unwiped > 0: pilots).
-Only rows with flags == 0 have D, so every other row is left out here.
+kind: ALWAYS 0 HERE. It is the power product's column (rec_power.py): 1 = the row has flag 8, its data symbols were
+not removed and its power reads low. Only rows with flags == 0 have D, so every other row is left out here and no
+entry of this product is of kind 1; the column stays so that the two products' entries match key for key.
+(Version 1, the pieces of 2026-12-23, wrote 1 for rows with n_unwiped > 0, which were cs_1176's pilots: nothing is
+lost in those. --add takes a version-1 file and sets its kind to 0.)
 
 WHY THE KEY IS SO LONG. D has no phase that the inputs share: the carrier, the clocks, the ionosphere and a wrong
 symbol sign all drop out of G_e conj(b). So entries add over passes, satellites and days as they are. What they must
@@ -43,7 +46,7 @@ import numpy as np
 
 import gnss_rec_read as rr
 
-NSIDE, EL_MIN, VERSION = 256, 5.0, 1
+NSIDE, EL_MIN, VERSION = 256, 5.0, 2
 Z = dict(compression="gzip", compression_opts=1, shuffle=True)
 KEYS = ("catnum", "pix", "kind", "ref_id", "pos_id", "fe_utc0")
 BLOCK = 2048  # entries handled at a time by --add
@@ -94,7 +97,9 @@ def half_rows(files, chain, t0, t1):
     out = {}
     for k, ds in got.items():
         d = {x: np.concatenate([y[x] for y in ds]) for x in ds[0]}
-        kind = (d["n_unwiped"] > 0).astype(np.int64)
+        kind = np.zeros(
+            len(d["t"]), np.int64
+        )  # see the header: 1 would be flag 8, and such rows have no D
         key = np.stack(
             [
                 np.round(d["t"] * 8).astype(np.int64),
@@ -300,12 +305,17 @@ def add(a):
         P = [h5py.File(p, "r") for p in a.files]
         same = lambda p: (
             int(p.attrs["nside"]),
-            int(p.attrs["version"]),
             "%.4f %.4f"
             % (float(p.attrs["pointing_az"]), float(p.attrs["pointing_el"])),
         )  # noqa: E731
-        odd = [f for f, p in zip(a.files, P) if same(p) != same(P[0])]
+        odd = [
+            f
+            for f, p in zip(a.files, P)
+            if same(p) != same(P[0]) or int(p.attrs["version"]) not in (1, VERSION)
+        ]
         if odd:  # maps of another pointing, pixel size or layout never add
+            o.close()
+            os.remove(a.out)
             sys.exit(
                 "rec_cplx --add: %s differ(s) from %s in nside, version or pointing; nothing written"
                 % (", ".join(odd), a.files[0])
@@ -323,6 +333,7 @@ def add(a):
             }
         )
         o.attrs["pieces"] = [str(p.attrs["hour"]) for p in P]
+        o.attrs["version"] = VERSION
         for sig in sorted({k for p in P for k in p}):
             g = o.create_group(sig)
             rg = g.create_group("ref")
@@ -337,6 +348,20 @@ def add(a):
             band = sorted({int(f) for q in Q for f in q["freq_id"][:]})
             ci = {f: i for i, f in enumerate(band)}
             K = [np.stack([q[x][:] for x in KEYS], 1).astype(np.int64) for q in Q]
+            for k, q in zip(
+                K, Q
+            ):  # a version-1 file: its kind (1 for pilots) becomes 0. One value per signal there,
+                if (
+                    int(q.file.attrs["version"]) == 1
+                ):  # so the entries stay sorted and none falls on another
+                    if len(k) and np.ptp(k[:, KEYS.index("kind")]):
+                        o.close()
+                        os.remove(a.out)
+                        sys.exit(
+                            "rec_cplx --add: %s is of version 1 and has two kinds in %s; nothing written"
+                            % (q.file.filename, sig)
+                        )
+                    k[:, KEYS.index("kind")] = 0
             U, inv = np.unique(np.concatenate(K), axis=0, return_inverse=True)
             inv = inv.ravel()
             I, j = [], 0

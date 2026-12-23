@@ -2,7 +2,7 @@
 """Tests for gnss_rec_cplx.py on a file of the made-up sky (gnss_rec_sky.py): a known response comes back, a satellite that
 sends nothing gives none, and pieces add.
 
-    python3 -m unittest test_gnss_rec_cplx        (about 10 s)
+    python3 -m unittest test_gnss_rec_cplx        (about 20 s)
 """
 import argparse
 import contextlib
@@ -213,6 +213,56 @@ class Cplx(Base):
         with self.assertRaises(SystemExit) as e:
             quiet(rc.add, argparse.Namespace(files=[pa, pb], out=day))
         self.assertIn("pointing", str(e.exception))
+        self.assertFalse(os.path.exists(day))  # nothing is left behind
+
+    def test_a_version_1_piece_adds(self):
+        """Version 1 wrote kind 1 for the pilots (cs_1176); with a version-2 piece it adds to the whole, all of kind 0."""
+        mid = 0.5 * (self.t0 + self.t1)
+        pa, pb, day = (os.path.join(self.dir, n) for n in ("a.h5", "b.h5", "day.h5"))
+        quiet(rc.piece, [self.path], self.t0, mid, pa, label="a")
+        quiet(rc.piece, [self.path], mid, self.t1, pb, label="b")
+        with h5py.File(pa, "a") as h:  # as version 1 wrote it
+            h.attrs["version"] = 1
+            self.assertGreater(len(h["cs_1176"]["map"]["kind"]), 0)
+            h["cs_1176"]["map"]["kind"][:] = 1
+        quiet(rc.add, argparse.Namespace(files=[pa, pb], out=day))
+        with h5py.File(day, "r") as s, h5py.File(self.piece, "r") as w:
+            self.assertEqual(int(s.attrs["version"]), 2)
+            for sig in w:
+                a, b = s[sig]["map"], w[sig]["map"]
+                self.assertEqual(set(a["kind"][:].tolist()), {0})
+                for x in rc.KEYS + ("nrow", "nrec", "prn", "freq_id"):
+                    np.testing.assert_array_equal(a[x][:], b[x][:], err_msg=x)
+                for x in ("dsum", "qsum", "esum", "dw", "dabs", "tsum", "usum"):
+                    np.testing.assert_allclose(
+                        a[x][:],
+                        b[x][:],
+                        rtol=2e-5,
+                        atol=2e-5 * np.abs(b[x][:]).max(),
+                        err_msg=x,
+                    )
+        # a version-1 file with two kinds in one signal cannot be mapped: refused, nothing written
+        with h5py.File(pa, "a") as h:
+            k = h["cs_1176"]["map"]["kind"][:]
+            k[: len(k) // 2] = 0
+            h["cs_1176"]["map"]["kind"][:] = k
+        os.remove(day)
+        with self.assertRaises(SystemExit) as e:
+            quiet(rc.add, argparse.Namespace(files=[pa, pb], out=day))
+        self.assertIn("two kinds", str(e.exception))
+        self.assertFalse(os.path.exists(day))
+
+    def test_another_nside_or_version_is_refused(self):
+        mid = 0.5 * (self.t0 + self.t1)
+        pa, pb, day = (os.path.join(self.dir, n) for n in ("a.h5", "b.h5", "day.h5"))
+        quiet(rc.piece, [self.path], self.t0, mid, pa, label="a")
+        for name, value in (("nside", 128), ("version", 3)):
+            quiet(rc.piece, [self.path], mid, self.t1, pb, label="b")
+            with h5py.File(pb, "a") as h:
+                h.attrs[name] = value
+            with self.assertRaises(SystemExit):
+                quiet(rc.add, argparse.Namespace(files=[pa, pb], out=day))
+            self.assertFalse(os.path.exists(day))
 
     def test_rows_with_a_flag_and_dark_probes_stay_out(self):
         with h5py.File(self.piece, "r") as h:
@@ -221,6 +271,9 @@ class Cplx(Base):
                 cats <= {60001, 60002, 60005}
             )  # 5000 has no catalogue number and no direction
             self.assertEqual(set(h["gw_1202"]["map"]["kind"][:].tolist()), {0})
+            self.assertEqual(
+                set(h["cs_1176"]["map"]["kind"][:].tolist()), {0}
+            )  # pilots too: kind 1 is flag 8, never here
             m = h["gw_1202"]["map"]
             el = np.degrees(
                 np.arcsin(m["usum"][:, 2] / np.linalg.norm(m["usum"][:], axis=1))

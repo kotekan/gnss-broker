@@ -57,6 +57,14 @@ What a user must know:
     join() does it. In rows with flag 1 the UTC is what the node said, and wrong; join() leaves
     them out.
   - After a restart of the process a window can be there twice. add() makes one row of the pieces.
+  - z still holds the observatory's time code. While the IRIG-B line is high the samples are
+    about 170 ps late, so the phase() of a record is off by up to 0.2 cycle on a pattern set by
+    UTC: 0.04 cycle rms from record to record, alike for every satellite, channel and half.
+    Nothing in the stream takes it out. Take it out per record with gnss_broker/irigcode.py and
+    the fadr-irig numbers of the chains file: multiply exp(2 pi i phase()) by
+    IrigModel.phasor(t, t + record, carrier, base) for the record's first sample, NOT by its
+    conjugate (z turns the other way than the broker's prompt). D, Q and the power are not
+    touched by it: the time code is common to the inputs.
 
     gnss_rec_read.py --show FILE [FILE ...]     what files hold
 
