@@ -277,7 +277,7 @@ Phase stage (`format = gnss_cube_phase`, `gnss_cube_phase.py`, written by `compa
 `--phase-model` is given, off otherwise): per (F-engine epoch, block, prn) row and flush —
 `blk` (= window idx // 12, the rung-12 block), `prn`, `fe_utc0`, `utc0_ms`, `nwin`, `nodir`,
 `orbit_src`, `provisional`, `ref_id`, `wmask`, `csum[bin, element]`, `aband[bin, pol]`, `wsum[bin]`,
-`asum[bin, 12]`, `phi0[12]`, `esum[bin]`, `nx[12]`. Each 1-s window is steered to
+`asum[bin, 12]`, `phi0[12]`, `esum[bin]`, `nx[12]`, `nre[12]`. Each 1-s window is steered to
 its satellite (direction at the window centre), every element is put on the phase of the steered
 X-pol array sum of its own bin, and the windows of a block are added. Against `cohref` (windows
 added unsteered against one input) the gain in noise is small when the rung's blocks are whole
@@ -313,11 +313,19 @@ the array sum in the replica's own reference at that record (kotekan `gnssRecord
 needs the tracker's commanded carrier, from the tracking rows. The phase centre of the sum is the
 origin of `ref/<ref_id>/positions_enu_m`. `esum[bin]` is the replica energy summed over the
 row's windows: a bin's values are in units of 1/energy of its replica, so bins are combined
-with it. `nx[k]` counts the X-pol inputs whose coherent sum is not zero in window k. Columns of
-windows whose `wmask` bit is clear are zero, so these columns add like the others. A file begun
-by tool_version 1 gets the columns when rows are next appended, zero for the rows it held; its
-attribute `asum_from_row` is their count (0 in a file begun by version 2). The four columns add
-about 10 % to a row.
+with it. `nx[k]` counts the X-pol inputs whose coherent sum is not zero in window k, and
+`nre[k]` the fresh acquisitions inside it (the frame's `n_reanchor`): `phi0` is the phase at the
+window's FIRST record, so where `nre` is not zero the window's `asum` mixes two references and
+should be left out. A re-pin is carried through by the node and is not counted. Columns of
+windows whose `wmask` bit is clear are zero, so these columns add like the others. A window
+has its array sum where `nx` is not zero: a file begun by tool_version 1 gets the columns when
+rows are next appended, zero for the rows it held, and its attribute `asum_from_row` is their
+count (0 in a file begun by version 2). The five columns add about 10 % to a row.
+
+`aband` is each bin's array sum against the sum over the sender's bins taken WITHOUT weights.
+The bins are in units of 1/energy of their replica, so that reference leans on the bins at the
+edge of a signal, where the energy is small and the values are large and noisy. With `asum` and
+`esum` a reader can form the weighted reference instead.
 
 ## 7. Changing the cube frame (archiver FIRST, then nodes)
 

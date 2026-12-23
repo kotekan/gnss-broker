@@ -56,6 +56,7 @@ def geometry(day, sy, prn, t):
     return u, src
 
 
+NEW = ("asum", "phi0", "esum", "nx", "nre")  # the columns tool_version 2 added
 ENERGY = np.array(
     [2.0, 3.0], dtype=np.float32
 )  # replica energy of the two bins, per window
@@ -153,7 +154,7 @@ class StageCase(unittest.TestCase):
         for i in range(len(r["blk"])):
             k = (int(r["blk"][i]), int(r["prn"][i]))
             o = out.setdefault(k, dict(nwin=0, nodir=0, csum=0, aband=0, wsum=0, n=0))
-            o.update({c: o.get(c, 0) for c in ("asum", "phi0", "esum", "nx")})
+            o.update({c: o.get(c, 0) for c in NEW})
             for c in (
                 "nwin",
                 "nodir",
@@ -164,6 +165,7 @@ class StageCase(unittest.TestCase):
                 "phi0",
                 "esum",
                 "nx",
+                "nre",
             ):
                 o[c] = o[c] + r[c][i]
             self.assertEqual(
@@ -294,9 +296,10 @@ class TestArraySum(StageCase):
         (p,) = glob.glob(os.path.join(self.d, "phase12", "**", "*.h5"), recursive=True)
         with h5py.File(p, "a") as f:  # as version 1 left it
             n_old = f["rows/blk"].shape[0]
-            for c in ("asum", "phi0", "esum", "nx"):
+            for c in NEW:
                 del f["rows"][c]
             del f.attrs["asum_from_row"]
+            f.attrs["tool_version"] = 1
         st = self.stage()
         self.feed(st, range(36, 48))
         self.assertEqual(st.flush(), 2)
@@ -306,12 +309,99 @@ class TestArraySum(StageCase):
             n = f["rows/blk"].shape[0]
             self.assertEqual({f["rows"][c].shape[0] for c in f["rows"]}, {n})
             self.assertEqual((n_old, n, int(f.attrs["asum_from_row"])), (2, 4, 2))
+            self.assertEqual(int(f.attrs["tool_version"]), gp.VERSION)
             self.assertEqual(np.abs(f["rows/asum"][:n_old]).max(), 0.0)
             new = np.flatnonzero(f["rows/blk"][:] == 3)
             np.testing.assert_allclose(
                 np.abs(f["rows/asum"][:][new]), N_DISH, atol=2e-4
             )
             self.assertEqual(f["rows/csum"].shape[0], n)
+
+    def one_block_file(self):
+        st = self.stage()
+        self.feed(st, range(24, 36))
+        st.flush()
+        st.close()
+        (p,) = glob.glob(os.path.join(self.d, "phase12", "**", "*.h5"), recursive=True)
+        return p
+
+    def append_block_3(self):
+        st = self.stage()
+        self.feed(st, range(36, 48))
+        n = st.flush()
+        st.close()
+        self.assertEqual((n, st.stats["errors"]), (2, 0))
+
+    def check_aligned(self, p, n_rows, n_without):
+        with h5py.File(p, "r") as f:
+            self.assertEqual({f["rows"][c].shape[0] for c in f["rows"]}, {n_rows})
+            self.assertEqual(sorted(f["rows"]), sorted(c for c, _, _ in gp.ROWS))
+            has = f["rows/nx"][:].sum(1) > 0
+            self.assertEqual(int((~has).sum()), n_without)
+            new = np.flatnonzero(f["rows/blk"][:] == 3)
+            self.assertTrue(has[new].all())
+            np.testing.assert_allclose(
+                np.abs(f["rows/asum"][:][new]), N_DISH, atol=2e-4
+            )
+            return dict(f.attrs)
+
+    def test_an_upgrade_cut_short_is_finished_at_the_next_open(self):
+        p = self.one_block_file()
+        with h5py.File(
+            p, "a"
+        ) as f:  # version 1; the fold died after the first new column
+            for c in NEW[1:]:
+                del f["rows"][c]
+            del f.attrs["asum_from_row"]
+            f.attrs["tool_version"] = 1
+            f["rows/asum"][:] = 0
+        self.append_block_3()
+        at = self.check_aligned(p, 4, 2)
+        self.assertEqual((int(at["asum_from_row"]), int(at["tool_version"])), (2, 2))
+
+    def test_rows_appended_by_version_1_afterwards_stay_aligned(self):
+        p = self.one_block_file()
+        with h5py.File(
+            p, "a"
+        ) as f:  # a fold of the old version adds a row, old columns only
+            for name, _, _ in gp.ROWS:
+                if name not in NEW:
+                    ds = f["rows"][name]
+                    ds.resize(ds.shape[0] + 1, axis=0)
+                    ds[-1] = ds[0]
+            f["rows/blk"][-1] = 9
+        self.append_block_3()
+        at = self.check_aligned(p, 5, 1)
+        self.assertEqual(int(at["asum_from_row"]), 0)
+
+    def test_a_file_whose_creation_was_cut_short(self):
+        p = self.one_block_file()
+        with h5py.File(p, "a") as f:  # only the attributes and one empty column made it
+            for c in list(f["rows"]):
+                if c != "blk":
+                    del f["rows"][c]
+            f["rows/blk"].resize(0, axis=0)
+            del f["freq_hz"], f["ref"], f.attrs["asum_from_row"]
+        self.append_block_3()
+        at = self.check_aligned(p, 2, 0)
+        self.assertEqual(int(at["asum_from_row"]), 0)
+        with h5py.File(p, "r") as f:
+            self.assertIn("freq_hz", f)
+            self.assertEqual(len(f["ref"]), 1)
+
+    def test_a_fresh_acquisition_inside_a_window_is_marked(self):
+        st = self.stage()
+        for i in range(24, 36):
+            h, a = frame(i)
+            if i == 27:
+                a["n_reanchor"][1] = 1  # PRN 7 restarted in this window
+            st.add(h, a, T0 + i, "p0", cc.sender_name(h["chain"]), DAY)
+        st.flush()
+        rows = self.rows(st)
+        want = np.zeros(12, int)
+        want[3] = 1
+        np.testing.assert_array_equal(rows[(2, 7)]["nre"], want)
+        np.testing.assert_array_equal(rows[(2, 3)]["nre"], np.zeros(12, int))
 
 
 class TestWindowMask(StageCase):
