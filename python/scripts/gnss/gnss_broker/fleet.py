@@ -12,6 +12,7 @@ The combines are per chain (each signal has its own combiners). No function here
 between calls: fleet_dll's hop_hist, the one thing carried across cycles, is owned by the caller.
 """
 import cmath
+import functools
 import math
 
 import numpy as _np
@@ -1604,6 +1605,15 @@ def coherent_diff(cpp, py):
 # reported with that floor, and the caller sees both.
 
 
+@functools.lru_cache(maxsize=64)
+def _ramps(taus, df):
+    """exp(+i 2 pi tau df), n_tau x n_points, for the first scan's grid and one set of channels: the
+    same table for every satellite, for the null and from one poll to the next. Read only."""
+    e = _np.exp(2j * _np.pi * _np.outer(_np.array(taus, dtype=float), _np.frombuffer(df)))
+    e.flags.writeable = False
+    return e
+
+
 def fit_spectrum_delay(
     points,
     chip_rate_hz,
@@ -1651,11 +1661,14 @@ def fit_spectrum_delay(
         G[_np.arange(len(g)), g] = 1.0
         return (fid - f0) * chan_width_hz, w, G, len(keys)
 
-    def scan(prep, taus, phi):
+    def scan(prep, taus, phi, first):
         df, w, G, _ = prep
         t = _np.asarray(taus, dtype=float)
         # (n_tau x n_points) phase ramp -> weight -> sum per instance -> derotate -> fold
-        E = _np.exp(2j * _np.pi * _np.outer(t, df))
+        if first:
+            E = _ramps(tuple(taus), df.tobytes())
+        else:
+            E = _np.exp(2j * _np.pi * _np.outer(t, df))
         total = ((E * w) @ G) @ _np.exp(-1j * phi)
         m = _np.abs(total)
         k = int(_np.argmax(m))
@@ -1674,9 +1687,9 @@ def fit_spectrum_delay(
         n = max(3, int(round(2.0 * span_s / step_s)) + 1)
         taus = [-span_s + i * (2.0 * span_s / (n - 1)) for i in range(n)]
         tau, mag = 0.0, 0.0
-        for _ in range(rounds):
+        for k in range(rounds):
             phi = solve_phi(prep, tau)
-            tau, mag = scan(prep, taus, phi)
+            tau, mag = scan(prep, taus, phi, k == 0)
             # zoom: next round scans +-3 coarse steps around the peak at 1/5 step
             taus = [tau + (i - 15) * step_s / 5.0 for i in range(31)]
         return tau, mag
