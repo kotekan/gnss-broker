@@ -2068,13 +2068,13 @@ def build_parser(description):
     ap.add_argument(
         "--fadr-native",
         type=int,
-        default=1,
+        default=2,
         choices=(0, 1, 2),
         help="fleet ADR: 2 folds in C++ (gnss_broker/native/fadr.cpp, the bits of the Python fold at "
         "about a tenth of its CPU time), 0 in Python, 1 in Python with the C++ fold run on the same "
         "frames and every difference in the published rows counted (FADR NATIVE lines, one a minute "
         "per chain). The library is built with python3 -m gnss_broker.native; without one for this "
-        "source, or with --fadr-skip-ms, the fold is the Python one and the log says so. Default 1.",
+        "source, or with --fadr-skip-ms, the fold is the Python one and the log says so. Default 2.",
     )
     ap.add_argument(
         "--fadr-skip-ms",
