@@ -397,11 +397,13 @@ class File(Base):
     def test_a_copy_of_the_element_model(self):
         """A new file is copied whole; one that is gone or damaged leaves the last copy."""
         src, to = self.path("model"), self.path("local/model.json")
-        said = []
+        said, times = [], iter(range(9))
 
         def look(text=None):
             if text is not None:
                 rd.write(src, text)
+                # Two files of one size within a clock tick look the same.
+                os.utime(src, (0, next(times)))
             with unittest.mock.patch.object(rd, "_log", said.append):
                 c.look()
             if not os.path.exists(to):
