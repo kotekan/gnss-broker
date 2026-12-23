@@ -368,6 +368,28 @@ def check_senders(rec, sent, off):
     return {"bad": bool(issues), "sending": len(on), "issues": issues, "sent": sent}
 
 
+def check_archive(rec_dir, now, max_run_s=7200.0, max_wait_h=6.0):
+    """The verdict on rec_archive.py, which takes the finished files to cs00: its last run is
+    recent and no file has waited long. None while there is no finished file. Nothing here reads
+    cs00."""
+    done = [p for p in glob.glob(os.path.join(rec_dir, "sums", "*", "rec_*.grd"))
+            if now - os.path.getmtime(p) > max_run_s]
+    try:
+        with open(os.path.join(rec_dir, "archive.json")) as fh:
+            last = json.load(fh)
+    except (OSError, ValueError):
+        return {"bad": True, "issue": "rec_archive.py has never run (cron)"} if done else None
+    age, issues = now - last["at"], []
+    if age > max_run_s:
+        issues.append("no run ended for %.1f h (cs00 hangs, or cron)" % (age / 3600))
+    if last["oldest_waiting_h"] > max_wait_h:
+        issues.append("%d files wait for cs00, the oldest %.0f h" % (last["waiting"], last["oldest_waiting_h"]))
+    if last["clash"]:
+        issues.append("cs00 has another file of the name: %s" % ", ".join(last["clash"][:3]))
+    return {"bad": bool(issues), "issues": issues, "waiting": last["waiting"], "kept": last["kept"],
+            "free_gb": last["free_gb"]}
+
+
 def check_rec(rec, prev, off, rec_dir, units, url, max_table_s, max_frame_s, max_file_s):
     """{part: verdict} of the record stream on this host (docs/CHORD_REC_STREAM.md). `rec` is
     rec_rose() of the nodes, `prev` this check's last result. A unit is watched while it is enabled
@@ -390,6 +412,9 @@ def check_rec(rec, prev, off, rec_dir, units, url, max_table_s, max_frame_s, max
         age = None
     res["table"] = {"bad": age is None or age > max_table_s,
                     "age_s": None if age is None else round(age)}
+    archive = check_archive(rec_dir, now)
+    if archive:
+        res["archive"] = archive
     if not (senders or want["sum"]):
         return res
     try:

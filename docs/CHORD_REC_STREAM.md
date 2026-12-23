@@ -60,6 +60,19 @@ and after each node. All steps, with what to compare: `builds/rec-stream/NODE_DE
   array sum gets weaker, and the X inputs' D has a phase error, up to 0.01 cycles for a model wrong by 1 rad rms
   and 0.05 at 1.5 rad. `gnss_rec_read.one_reference()` takes it out; the Y inputs have none.
 
+## Where the files go
+
+The 10-ms records are never on a disk: the process on cx40 turns and sums them in memory, and its files are the
+products. `scripts/gnss/site/rec_archive.py` is the last step, from cron on cx40:
+
+    */10 * * * * flock -n /var/tmp/gnss-rec/cron.lock nice -n 15 taskset -c 16-19,24-27,48-51,56-59 /usr/bin/python3 /home/kvand/gnss/gnss-broker/scripts/gnss/site/rec_archive.py >> /var/tmp/gnss-logs/rec_archive.log 2>&1
+
+It copies each finished file, and the direction tables that the rows name, to `/mnt/cs00/data/kvand/gnss_rec` at
+25 MB/s, reads the copy back and compares the SHA-256. Only then may the file on cx40 go: after 48 h, or sooner,
+oldest first, while the disk has less than 1700 GB free. A file that is not proven on cs00 is never deleted, so
+with cs00 away the files stay until the stage's own limit. For older data give `gnss_rec_read.find()` the base
+`/mnt/cs00/data/kvand/gnss_rec/sums`. `fleet_health` has a line `rec archive`.
+
 ## Known limits
 
 - **The stored phase** is the satellite's MINUS the array sum's own, arg(b); and it differs over the channels by
@@ -74,7 +87,7 @@ and after each node. All steps, with what to compare: `builds/rec-stream/NODE_DE
   only power until its kotekan is restarted.
 - **The second code of a CentiSpace satellite** may carry data in bursts, which weakens its D. Use the first.
 - **Noise common to several dishes** (neighbours, bright sky, interference) does not cancel in D and Q.
-- **Nothing removes old files.** The stage stops writing at 1500 GB free, above the 1200 GB that the cube's spool
-  keeps on the same disk, and goes on when there is room. With 2.8 TB free that is 5 to 8 days.
+- The stage stops writing at 1500 GB free, above the 1200 GB that the cube's spool keeps on the same disk, and
+  goes on when there is room.
 - Not here: C/N0 products, noise statistics, raw recordings, a tool that corrects a direction afterwards
   (every row has what it needs: direction, its rate, table, positions and model).

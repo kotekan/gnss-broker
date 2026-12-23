@@ -39,6 +39,34 @@ def node_metrics(packed, off, late=(3, 3)):
     return text.encode()
 
 
+def archive():
+    """check_archive: silent without finished files, then it wants recent runs and no long wait."""
+    d, now = tempfile.mkdtemp(), time.time()
+    day = os.path.join(d, "sums", "20261223")
+    os.makedirs(day)
+    last = {"at": now - 600, "waiting": 0, "oldest_waiting_h": 0.0, "clash": [], "kept": 48, "free_gb": 2500}
+
+    def look(**more):
+        with open(os.path.join(d, "archive.json"), "w") as fh:
+            json.dump({**last, **more}, fh)
+        return fleet_health.check_archive(d, now)
+
+    try:
+        check(fleet_health.check_archive(d, now) is None, "archive: no finished file, no line")
+        old = os.path.join(day, "rec_20261223T010000Z.grd")
+        open(old, "w").close()
+        os.utime(old, (now - 9000,) * 2)
+        r = fleet_health.check_archive(d, now)
+        check(r["bad"] and "never run" in r["issue"], "a finished file and no run is bad")
+        check(not look()["bad"], "a recent run with nothing waiting is good")
+        check(look(at=now - 9000)["bad"], "a last run hours ago is bad")
+        check(not look(waiting=2, oldest_waiting_h=1.5)["bad"], "a short wait is not")
+        check(look(waiting=9, oldest_waiting_h=7.0)["bad"], "a long one is")
+        check(look(clash=["sums/x.grd"])["bad"], "so is another file of the name on cs00")
+    finally:
+        shutil.rmtree(d)
+
+
 def rec():
     """check_rec: silent until a unit is enabled or a node sends, then one line for each thing."""
     d = tempfile.mkdtemp()
@@ -239,6 +267,7 @@ def rec():
 
 
 def main():
+    archive()
     rec()
     d = tempfile.mkdtemp()
     path = os.path.join(d, "current.json")
