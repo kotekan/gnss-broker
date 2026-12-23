@@ -4,11 +4,14 @@ Documentation=file:///home/kvand/gnss/gnss-broker/docs/CHORD_REC_STREAM.md
 # This host only: the user copies sit in the NFS-shared home (see gnss-stack.target).
 ConditionHost=|cx40
 ConditionHost=|cx40.*
-# The binary, the config and the element model are on the NFS home; the sums go to this host's
-# own disk.
+# The binary, the config and the dish positions are on the NFS home and read at the start; what it
+# reads and writes afterwards is on this host's own disk.
 RequiresMountsFor=/home/kvand
 Wants=network-online.target gnss-rec-dirs.service
 After=network-online.target remote-fs.target gnss-rec-dirs.service
+# It does not start on a config, a binary or a directory it cannot use: then say so, once.
+StartLimitIntervalSec=600
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -19,15 +22,18 @@ CPUAffinity=16-19 24-27 48-51 56-59
 # standalone's.
 Environment=CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1
 # A build of its own: this process is the only one that needs GnssRecSum, and it is restarted
-# without touching the archiver or the gather. REST on this host only.
+# without touching the archiver or the gather. rec-sum is a link to the build of one commit,
+# changed only while this unit is stopped. REST on this host only.
 ExecStart=/home/kvand/gnss/builds/rec-sum/kotekan/kotekan -c /home/kvand/gnss/gnss-broker/config/gnss_rec_sum.yaml --bind-address 127.0.0.1:12149
 # A stop writes the open rows and closes the file; the pieces of the cut window add up again
 # (gnss_rec_read.add).
 TimeoutStopSec=60
 Restart=on-failure
 RestartSec=10
-# The broker shares this host and must win. The nodes' senders drop rather than wait.
+# The broker shares this host and must win. The nodes' senders drop rather than wait. It needs one
+# core with all 16 GPUs sending.
 Nice=5
+CPUQuota=300%
 # The receive buffer is 7 GB; the rest is page cache of the files written.
 MemoryMax=14G
 StandardOutput=append:/var/tmp/gnss-logs/rec_sum.log

@@ -39,7 +39,11 @@ src, where the direction comes from, higher = less sure: 1 the satellite's own b
 same with the satellite marked unhealthy, 3 predicted from earlier broadcasts, 4 elements (TLE).
 QZSS satellites are also listed under their L6E numbers (PRN + 10).
 
-    gnss_rec_dirs.py [--out FILE] [--once] [--keep DIR]   write the table, for ever or once
+It can also keep a copy on this host of a JSON file on the NFS home (--copy), for the same process:
+the element model. A home that hangs then holds up this program, never the sums.
+
+    gnss_rec_dirs.py [--out FILE] [--once] [--keep DIR] [--copy FROM TO]
+                                                          write the table, for ever or once
     gnss_rec_dirs.py --span T0 T1 --out FILE [--brdc FILES] [--gw FILES] [--cs FILES]
                                                           one table for a past time, from the
                                                           source files of that time
@@ -336,6 +340,32 @@ def write(path, data):
         raise
 
 
+class Copy:
+    """A JSON file kept as a copy at another place. What is gone or damaged leaves the last copy."""
+
+    def __init__(self, source, to):
+        self.source, self.to = source, to
+        self.sig, self.said = None, ""
+
+    def look(self):
+        """Copy the file if it changed since the last look."""
+        try:
+            s = os.stat(self.source)
+            sig = (s.st_mtime_ns, s.st_size, s.st_ino)
+            if sig == self.sig and os.path.exists(self.to):
+                return
+            with open(self.source, "rb") as f:
+                data = f.read()
+            json.loads(data)
+            write(self.to, data)
+            self.sig, said = sig, "copied to %s" % self.to
+        except (OSError, ValueError) as e:
+            said = "not copied, the last copy stays: %s" % e
+        if said != self.said or said.startswith("copied"):
+            _log("%s: %s" % (self.source, said))
+        self.said = said
+
+
 class Table:
     """A table file. ValueError if it is not a whole one."""
 
@@ -478,6 +508,12 @@ def main():
         "--keep", metavar="DIR", help="also keep a table every 5 min, DIR/<day>/"
     )
     ap.add_argument(
+        "--copy",
+        nargs=2,
+        metavar=("FROM", "TO"),
+        help="also copy a JSON file when it changes",
+    )
+    ap.add_argument(
         "--span",
         nargs=2,
         type=_time,
@@ -492,6 +528,9 @@ def main():
     a = ap.parse_args()
     if a.show:
         return show(a.show)
+    copy = Copy(*a.copy) if a.copy else None
+    if copy:
+        copy.look()
     d = Directions(*sources(a.config, a.brdc, a.gw, a.cs))
     if a.span or a.once:
         return write(a.out, d.build(time.time(), *(a.span or ())))
@@ -507,6 +546,8 @@ def main():
                 kept = now
         except Exception as e:  # noqa: BLE001  (the last table stands; try again)
             _log("no new table: %r" % e)
+        if copy:
+            copy.look()
         time.sleep(max(1.0, EVERY_S - (time.time() - now)))
 
 

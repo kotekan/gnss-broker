@@ -984,6 +984,8 @@ class Config(unittest.TestCase):
         )
         s = rs.Sums(c)
         self.assertEqual(s.pos.shape, (64, 3))
+        # The original of the copy that gnss-rec-dirs.service makes (gnss_rec_dirs.Copy).
+        c["model_file"] = "/home/kvand/gnss/fixtures/cube_phase_ref/current.json"
         if not os.path.exists(c["model_file"]):
             self.skipTest("no element model here")
         for name in c["chains"]:

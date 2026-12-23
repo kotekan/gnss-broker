@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import unittest.mock
 import warnings
 
 import numpy as np
@@ -392,6 +393,40 @@ class File(Base):
         with open(self.path("f"), "rb") as f:
             self.assertEqual(f.read(), b"old")
         self.assertEqual(os.listdir(self.dir), ["f"])
+
+    def test_a_copy_of_the_element_model(self):
+        """A new file is copied whole; one that is gone or damaged leaves the last copy."""
+        src, to = self.path("model"), self.path("local/model.json")
+        said = []
+
+        def look(text=None):
+            if text is not None:
+                rd.write(src, text)
+            with unittest.mock.patch.object(rd, "_log", said.append):
+                c.look()
+            if not os.path.exists(to):
+                return None
+            with open(to, "rb") as f:
+                return f.read()
+
+        c = rd.Copy(src, to)
+        self.assertIsNone(look())
+        self.assertEqual(look(b'{"a": 1}'), b'{"a": 1}')
+        before = os.stat(to).st_ino
+        look()
+        self.assertEqual(os.stat(to).st_ino, before)  # not written again
+        self.assertEqual(look(b'{"a": 2'), b'{"a": 1}')
+        look()
+        self.assertEqual(look(b'{"a": 3}'), b'{"a": 3}')
+        os.unlink(src)
+        self.assertEqual(look(), b'{"a": 3}')
+        os.unlink(to)
+        self.assertEqual(look(b'{"a": 3}'), b'{"a": 3}')
+        self.assertEqual(
+            ["not copied" in s for s in said],
+            [True, False, True, False, True, False],
+            said,
+        )
 
     def test_the_configured_sources(self):
         site, grids = rd.sources()

@@ -13,8 +13,9 @@ Type=simple
 CPUAffinity=16-19 24-27 48-51 56-59
 Environment=OPENBLAS_NUM_THREADS=1
 # A table every 10 s, good for 5 min: a restart of this unit is not felt. One in 5 min is kept,
-# so that the direction of any stored row can be looked up later.
-ExecStart=/home/kvand/gnss/venv/bin/python -u /home/kvand/gnss/gnss-broker/python/scripts/gnss/gnss_rec_dirs.py --out /var/tmp/gnss-rec/dirs.bin --keep /var/tmp/gnss-rec/dirs
+# so that the direction of any stored row can be looked up later. The element model is copied from
+# the NFS home, which may hang, to where the receiver reads it.
+ExecStart=/home/kvand/gnss/venv/bin/python -u /home/kvand/gnss/gnss-broker/python/scripts/gnss/gnss_rec_dirs.py --out /var/tmp/gnss-rec/dirs.bin --keep /var/tmp/gnss-rec/dirs --copy /home/kvand/gnss/fixtures/cube_phase_ref/current.json /var/tmp/gnss-rec/model.json
 Restart=on-failure
 RestartSec=10
 Nice=5

@@ -5186,6 +5186,19 @@ def test_rec_sum_instance():
         and stage["left_out_inputs"] == sorted(g.gnss_arraymap.manual_bad_inputs()),
         "the dish positions are the nodes', and the inputs out for hardware reasons are left out",
     )
+    # The beam cube's spool, on the same disk, is the more important one.
+    sys.path.insert(0, os.path.join(ROOT, "scripts", "gnss", "site"))
+    import cube_spool
+
+    check(
+        stage["min_free_gb"] >= cube_spool.DISK_FLOOR_GB + 200,
+        "it stops writing before the cube's spool has to shrink (%d GB free; the spool's is %d)"
+        % (stage["min_free_gb"], cube_spool.DISK_FLOOR_GB),
+    )
+    check(
+        all(stage[k].startswith("/var/tmp/gnss-rec/") for k in ("base_dir", "dirs_file", "model_file")),
+        "what it reads and writes while it runs is on this host's disk",
+    )
     # The isolated cpus belong to the gather, the aggregator and the site's receiver.
     busy = {5, 34, 35, 37, *range(8, 16), *range(20, 24), *range(52, 56)}
     check(

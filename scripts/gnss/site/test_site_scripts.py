@@ -1378,8 +1378,22 @@ def test_record_stream_units():
         and rec[rec.index("-c") + 1] == production + "config/gnss_rec_sum.yaml",
         "the receiver's REST is on this host only, on the config's port",
     )
+    copy = dirs.index("--copy")
+    check(
+        dirs[copy + 2] == stage["model_file"] and dirs[copy + 1].startswith("/home/"),
+        "the element model is copied to where the receiver reads it (%s)" % dirs[copy + 1 : copy + 3],
+    )
     with open(os.path.join(HERE, "systemd", "gnss-rec-sum.service")) as f:
-        room = int(re.search(r"^MemoryMax=(\d+)G$", f.read(), re.M).group(1)) * 1e9
+        unit = f.read()
+    head = unit[: unit.index("[Service]")]
+    # A failed start takes a second and is tried again after RestartSec (10 s).
+    limit = {k: int(v) for k, v in re.findall(r"^StartLimit(\w+)=(\d+)$", head, re.M)}
+    check(
+        set(limit) == {"IntervalSec", "Burst"} and 12 * limit["Burst"] < limit["IntervalSec"],
+        "a receiver that cannot start is not tried for ever (%s)" % limit,
+    )
+    check(re.search(r"^CPUQuota=[1-4]00%$", unit, re.M), "it can use a few cores and no more")
+    room = int(re.search(r"^MemoryMax=(\d+)G$", unit, re.M).group(1)) * 1e9
     size = cfg["rec_buf"]["num_frames"] * cfg["rec_buf"]["frame_size"]
     check(size < 0.6 * room, "its buffer, %.1f GB, fits its memory limit" % (size / 1e9))
 

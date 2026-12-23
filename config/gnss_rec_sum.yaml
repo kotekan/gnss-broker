@@ -87,8 +87,8 @@ gnss_rec_sum:
   left_out_inputs:
   - 16
   - 80
-  min_free_gb: 1000
-  model_file: /home/kvand/gnss/fixtures/cube_phase_ref/current.json
+  min_free_gb: 1500
+  model_file: /var/tmp/gnss-rec/model.json
   positions_file: /home/kvand/gnss/gnss-broker/config/elem_positions_taua_20261024_by_dish_gh20261215.json
 log_level: info
 rec_buf:

@@ -260,9 +260,15 @@ REC_SUM_REST_PORT = 12149
 # (28-31, 60-63), as the other units have it. No thread is pinned to one of them: all are busy.
 REC_SUM_CORES = [*range(16, 20), *range(24, 28), *range(48, 52), *range(56, 60)]
 REC_SUM_DIR = "/var/tmp/gnss-rec"
-# The checkout the services run from, and the element model of the cube fold's phase stage.
+# The checkout the services run from.
 PRODUCTION = "/home/kvand/gnss/gnss-broker"
-REC_SUM_MODEL = "/home/kvand/gnss/fixtures/cube_phase_ref/current.json"
+# The element model of the cube fold's phase stage: gnss-rec-dirs.service copies it here from the
+# NFS home, whose hanging must not stop the sums.
+REC_SUM_MODEL = REC_SUM_DIR + "/model.json"
+# GB free on cx40's disk below which the receiver stops writing. The beam cube's spool shares the
+# disk and deletes its own files, or sends them to cs00, to keep cube_spool.DISK_FLOOR_GB (1200)
+# free: this stage gives way before that.
+REC_SUM_MIN_FREE_GB = 1500
 # Its chains: name -> (on, the chain's key in REC_SUM_MODEL, its other settings). Symbols shorter
 # than a record (needs_signs) keep a record without the node's signs out of the complex sums. High
 # satellites get one row in 12 windows.
@@ -4750,9 +4756,7 @@ def build_rec_sum_instance(args, port):
             "left_out_inputs": sorted(manual_bad_input_set(args)),
             "close_after_s": 120,
             "file_s": 3600,
-            # Above the 800 GB that the cube archiver on the same disk needs to start, so that
-            # this stage gives way first.
-            "min_free_gb": 1000,
+            "min_free_gb": REC_SUM_MIN_FREE_GB,
             "check_clock": True,
         },
     }
