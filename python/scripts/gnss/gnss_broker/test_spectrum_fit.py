@@ -31,7 +31,9 @@ class SpectrumFit(unittest.TestCase):
         for tau in (-1.2, -0.3, 0.0, 0.4, 1.0):
             t, peak, floor, n, n_inst = fleet.fit_spectrum_delay(points(rng, tau, 20.0), CHIP, WIDTH)
             self.assertAlmostEqual(t, tau, delta=0.03)
-            self.assertGreater(peak, 2 * floor)
+            # at zero delay a sender's phases are equal, so the shuffled null folds like the data
+            if tau:
+                self.assertGreater(peak, 2 * floor)
             self.assertEqual((n, n_inst), (112, 16))
 
     def test_the_cached_ramps_change_nothing(self):
