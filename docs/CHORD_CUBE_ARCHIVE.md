@@ -276,7 +276,8 @@ the comb and GuoWang sat at 0.05-0.06, and the other 24 between 0.19 and 0.43.
 Phase stage (`format = gnss_cube_phase`, `gnss_cube_phase.py`, written by `compact` itself when
 `--phase-model` is given, off otherwise): per (F-engine epoch, block, prn) row and flush —
 `blk` (= window idx // 12, the rung-12 block), `prn`, `fe_utc0`, `utc0_ms`, `nwin`, `nodir`,
-`orbit_src`, `provisional`, `ref_id`, `wmask`, `csum[bin, element]`, `aband[bin, pol]`, `wsum[bin]`. Each 1-s window is steered to
+`orbit_src`, `provisional`, `ref_id`, `wmask`, `csum[bin, element]`, `aband[bin, pol]`, `wsum[bin]`,
+`asum[bin, 12]`, `phi0[12]`, `esum[bin]`, `nx[12]`, `nre[12]`. Each 1-s window is steered to
 its satellite (direction at the window centre), every element is put on the phase of the steered
 X-pol array sum of its own bin, and the windows of a block are added. Against `cohref` (windows
 added unsteered against one input) the gain in noise is small when the rung's blocks are whole
@@ -301,6 +302,41 @@ time). In the staging loop the stage is switched on by the environment: `PHASE_M
 `PHASE_POSITIONS`, `PHASE_EL_MIN` (`cube_staging_loop.sh`); directions come from
 `gnss_geom_archive.py` (env `GEOM_PIN`: its cache of finished days). Cost, measured on a
 replay of real L0: about 0.26 ms of the fold's main thread per (sender, window) frame.
+
+`csum` is blind to the phase that all inputs share; `asum` keeps it (tool_version 2, 2026-12-23).
+`asum[bin, k]` is the steered X-pol array sum of window `idx = 12 blk + k`, one value per window
+and not a sum over the block, because a window's coherent sums are in the frame of the sender's
+carrier NCO, whose phase restarts at a fresh acquisition and steps at a re-pin. `phi0[k]` is that
+NCO phase at the window's first record, as the frame ships it; `asum[:, k] * exp(+i phi0[k])` is
+the array sum in the replica's own reference at that record (kotekan `gnssRecord.hpp`,
+`REC_PHI0`), which is common to all senders. Setting it against another receiver's carrier also
+needs the tracker's commanded carrier, from the tracking rows. The phase centre of the sum is the
+origin of `ref/<ref_id>/positions_enu_m`. `esum[bin]` is the replica energy summed over the
+row's windows: a bin's values are in units of 1/energy of its replica, so bins are combined
+with it. `nx[k]` counts the X-pol inputs whose coherent sum is not zero in window k (on the live
+array it reads 64 everywhere, because a dark input ships noise and not zeros: it is the mark
+that a window has its array sum, not a count of working dishes), and
+`nre[k]` the fresh acquisitions inside it (the frame's `n_reanchor`): `phi0` is the phase at the
+window's FIRST record, so where `nre` is not zero the window's `asum` mixes two references and
+should be left out. A re-pin is carried through by the node and is not counted. Columns of
+windows whose `wmask` bit is clear are zero, so these columns add like the others. A window
+has its array sum where `nx` is not zero: a file begun by tool_version 1 gets the columns when
+rows are next appended, zero for the rows it held, and its attribute `asum_from_row` is their
+count (0 in a file begun by version 2). The five columns add about 10 % to a row.
+
+On real frames (two raw files of 2026-12-23 15:1x UT, 339 senders, 45,415 windows): the row sum
+of `|asum|` equals `wsum` to 2e-7. In the NCO frame the sum's phase runs smoothly from window to
+window, about 19 deg a window on a strong BeiDou satellite, while `phi0` jumps by any amount
+between windows (the node re-pins its replica all the time and carries the phase through). So a
+sum over the block would have lost the signal, and a re-pin does not break `asum`. Times
+`exp(+i phi0)` the values of different senders agree to about 10 deg in the same bin, as they
+should in a reference common to all senders, but they jump from window to window with the
+replica's pin, which is why the commanded carrier is needed to go further.
+
+`aband` is each bin's array sum against the sum over the sender's bins taken WITHOUT weights.
+The bins are in units of 1/energy of their replica, so that reference leans on the bins at the
+edge of a signal, where the energy is small and the values are large and noisy. With `asum` and
+`esum` a reader can form the weighted reference instead.
 
 ## 7. Changing the cube frame (archiver FIRST, then nodes)
 

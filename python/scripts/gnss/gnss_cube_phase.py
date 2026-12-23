@@ -23,9 +23,34 @@ Rows of a file (one per (F-engine epoch, block, satellite) and flush):
   csum [bin, element] SUM over windows of the steered element against the X-pol array sum of its bin
   aband [bin, pol]    SUM of the array sum of each bin against the X-pol sum over this sender's bins
   wsum [bin]          SUM of |X-pol array sum|
+  asum [bin, 12]      the steered X-pol array sum itself, one value per window: column k is
+                      window idx = 12 blk + k (zero where the wmask bit is clear)
+  phi0 [12]           the sender's NCO phase at each window's first record (rad, as shipped;
+                      zero where the wmask bit is clear)
+  esum [bin]          SUM of the replica energy of the bin (the frame's `energy`)
+  nx [12]             X-pol inputs with a nonzero coherent sum in each window (on the live
+                      array all 64: a dark input ships noise, not zeros)
+  nre [12]            fresh acquisitions inside each window (the frame's n_reanchor)
 A block that straddles a flush or a day is written as two rows with the same key. Every column
 but utc0_ms, orbit_src, provisional and wmask is a plain sum, so a reader adds rows with equal
 (fe_utc0, blk, prn, ref_id) and ORs their wmask.
+
+csum is blind to the phase all inputs share; asum keeps it. A window's coherent sums are in the
+frame of the sender's carrier NCO (kotekan gnssRecordChain: every record is rotated by
+exp(-i phi), and phi restarts at a fresh acquisition and steps at a re-pin), so windows do not
+add: each has its own column. asum[:, k] * exp(+i phi0[k]) is the array sum in the replica's
+own reference at the window's first record (gnssRecord.hpp REC_PHI0), which is common to all
+senders; that instant is exactly fe_utc0 + (12 blk + k) * win_samples / sample_rate, because a
+window that starts off the grid is not added. Setting it against another receiver's carrier
+also needs the tracker's commanded carrier, which is in the tracking rows, not here. The sum's
+phase centre is the origin of ref/<ref_id>/positions_enu_m. A bin's values are in units of
+1/energy of its replica (A = G / E_c in the frame), so bins are combined with esum.
+phi0 is the phase at a window's FIRST record: where nre is not zero the NCO restarted inside
+the window and its asum mixes two references, so leave that window out. (A re-pin is carried
+through by the node and is not counted.)
+A window has its array sum where nx is not zero. Rows written before these columns existed
+have zeros in them: a file begun by version 1 gets the columns at its next append, and its
+attribute asum_from_row is the number of rows it held then.
 
 The array sum is formed with one fixed phasor per element (an element model's): without it the
 instrument phases add at random and the reference is no better than one element. The phasors and
@@ -49,7 +74,7 @@ import numpy as np
 
 C_M_S = 299792458.0
 BLOCK_WINDOWS = 12
-VERSION = 1
+VERSION = 2  # 2: asum, phi0, esum, nx
 SYSTEMS = {"gps": "G", "gal": "E", "bds": "C", "glo": "R", "qzss": "J"}
 ROWS = (
     ("blk", np.int64, ()),
@@ -65,6 +90,11 @@ ROWS = (
     ("csum", np.complex64, ("b", "e")),
     ("aband", np.complex64, ("b", 2)),
     ("wsum", np.float32, ("b",)),
+    ("asum", np.complex64, ("b", BLOCK_WINDOWS)),
+    ("phi0", np.float64, (BLOCK_WINDOWS,)),
+    ("esum", np.float32, ("b",)),
+    ("nx", np.int16, (BLOCK_WINDOWS,)),
+    ("nre", np.int16, (BLOCK_WINDOWS,)),
 )
 
 
@@ -257,7 +287,8 @@ class PhaseStage:
                 sample_rate=h["sample_rate"],
             )
         blk = int(h["idx"]) // BLOCK_WINDOWS
-        bit = 1 << (int(h["idx"]) - blk * BLOCK_WINDOWS)
+        kw = int(h["idx"]) - blk * BLOCK_WINDOWS
+        bit = 1 << kw
         fe = float(h.get("utc0") or 0.0)
         c = None
         if ok.any():
@@ -265,6 +296,10 @@ class PhaseStage:
             c = a["coh_re"][g].astype(np.float32) + 1j * a["coh_im"][g].astype(
                 np.float32
             )
+            nx = int(np.count_nonzero(np.any(c[:, :, :nd], axis=(0, 1))))
+            p0 = np.asarray(a["phi0"], float)[g]
+            en = np.asarray(a["energy"], np.float32)[g]
+            nr = np.asarray(a["n_reanchor"])[g]
             # one phasor per (slot, bin, dish): both polarisations of a dish share it
             turns = fhz[None, :, None] * (u[ok] @ self.pos.T / C_M_S)[:, None, :]
             ph = np.exp(2j * np.pi * (turns - np.floor(turns)).astype(np.float32))
@@ -281,6 +316,8 @@ class PhaseStage:
             r = rows.get((fe, blk, prn[i]))
             if r is None:
                 r = rows[(fe, blk, prn[i])] = [utc, 0, 0, 0, None, None, None, 0, 0]
+                r += [None, np.zeros(BLOCK_WINDOWS), None, np.zeros(BLOCK_WINDOWS, int)]
+                r.append(np.zeros(BLOCK_WINDOWS, int))
             r[7] = max(r[7], prov)
             r[0] = min(r[0], utc)
             r[3] = max(r[3], int(src[i]))
@@ -290,10 +327,17 @@ class PhaseStage:
                 continue
             if r[4] is None:
                 r[4], r[5], r[6] = c[j].copy(), ab[j].astype(np.complex64), wa[j].copy()
+                r[9] = np.zeros((rx.shape[1], BLOCK_WINDOWS), np.complex64)
+                r[11] = en[j].copy()
             else:
                 r[4] += c[j]
                 r[5] += ab[j]
                 r[6] += wa[j]
+                r[11] += en[j]
+            r[9][:, kw] += rx[j]
+            r[10][kw] += p0[j]
+            r[12][kw] += nx
+            r[13][kw] += int(nr[j])
             r[1] += 1
             r[8] |= bit
             j += 1
@@ -321,9 +365,8 @@ class PhaseStage:
             return f
         path = os.path.join(self.out, "phase12", fk[0], fk[1], fk[2] + ".h5")
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        new = not os.path.exists(path)
         f = self.files[fk] = self.h5py.File(path, "a")
-        if new:
+        if "format" not in f.attrs:  # a new file
             f.attrs.update(
                 format="gnss_cube_phase",
                 tool_version=VERSION,
@@ -339,24 +382,44 @@ class PhaseStage:
                 sample_rate=m["sample_rate"],
                 el_min_deg=self.el_min_deg,
                 created=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                units="csum, aband, wsum: linear sums over a block's windows, float32 "
-                "as shipped; rows with equal (fe_utc0, blk, prn, ref_id) add",
+                units="csum, aband, wsum, esum: linear sums over a block's windows, "
+                "float32 as shipped; asum, phi0, nx, nre: one value per window; rows with equal "
+                "(fe_utc0, blk, prn, ref_id) add",
             )
-            f.create_dataset("freq_hz", data=m["freq_hz"])
-            f.create_group("ref")
-            g = f.create_group("rows")
-            dims = {"b": m["n_bin"], "e": m["n_elem"]}
-            for name, dt, inner in ROWS:
-                sh = tuple(dims.get(x, x) for x in inner)
-                per = max(1, int(np.prod(sh)) * np.dtype(dt).itemsize)
-                g.create_dataset(
-                    name,
-                    shape=(0,) + sh,
-                    maxshape=(None,) + sh,
-                    dtype=dt,
-                    chunks=(max(1, min(4096, (1 << 20) // per)),) + sh,
-                )
+        self._columns(f, m)
         return f
+
+    @staticmethod
+    def _columns(f, m):
+        """Every column of ROWS present and as long as the longest. A new file gets them empty.
+        A file begun by version 1, one whose upgrade or creation was cut short, or one a
+        version-1 fold appended to afterwards gets the missing columns and the missing rows
+        as zeros, so that a flush always appends to columns of one length."""
+        if "freq_hz" not in f:
+            f.create_dataset("freq_hz", data=m["freq_hz"])
+        f.require_group("ref")
+        g = f.require_group("rows")
+        n = max([g[name].shape[0] for name, _, _ in ROWS if name in g], default=0)
+        dims = {"b": m["n_bin"], "e": m["n_elem"]}
+        for name, dt, inner in ROWS:
+            if name in g:
+                if g[name].shape[0] < n:
+                    g[name].resize(n, axis=0)
+                continue
+            sh = tuple(dims.get(x, x) for x in inner)
+            per = max(1, int(np.prod(sh)) * np.dtype(dt).itemsize)
+            g.create_dataset(
+                name,
+                shape=(n,) + sh,
+                maxshape=(None,) + sh,
+                dtype=dt,
+                chunks=(max(1, min(4096, (1 << 20) // per)),) + sh,
+            )
+        if (
+            "asum_from_row" not in f.attrs
+        ):  # written last: its absence means "not done yet"
+            f.attrs["asum_from_row"] = n
+            f.attrs["tool_version"] = VERSION
 
     def _flush(self):
         t_start = time.time()
@@ -388,6 +451,11 @@ class PhaseStage:
                 csum=[rows[k][4] for k in keys],
                 aband=[rows[k][5] for k in keys],
                 wsum=[rows[k][6] for k in keys],
+                asum=[rows[k][9] for k in keys],
+                phi0=[rows[k][10] for k in keys],
+                esum=[rows[k][11] for k in keys],
+                nx=[rows[k][12] for k in keys],
+                nre=[rows[k][13] for k in keys],
             )
             for name, dt, _ in ROWS:
                 ds = f["rows"][name]

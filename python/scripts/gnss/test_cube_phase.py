@@ -56,6 +56,26 @@ def geometry(day, sy, prn, t):
     return u, src
 
 
+NEW = ("asum", "phi0", "esum", "nx", "nre")  # the columns tool_version 2 added
+ENERGY = np.array(
+    [2.0, 3.0], dtype=np.float32
+)  # replica energy of the two bins, per window
+
+
+def phi0_of(idx, prns):
+    """The NCO phase a frame ships for each PRN (rad): any value, different per window and PRN."""
+    return (
+        np.remainder(0.37 * idx + 0.1 * np.asarray(prns, float) + np.pi, 2 * np.pi)
+        - np.pi
+    )
+
+
+def common_phase(idx, j, seed=None):
+    """The phase frame() gives every element of its j-th PRN in window idx."""
+    rng = np.random.default_rng(idx if seed is None else seed)
+    return [rng.uniform(0, 2 * np.pi) for _ in range(j + 1)][j]
+
+
 def frame(idx, prns=(3, 7), chain=CHAIN, seed=None):
     """One window, dated T0 + idx s, in which every listed PRN is live."""
     rng = np.random.default_rng(idx if seed is None else seed)
@@ -87,14 +107,14 @@ def frame(idx, prns=(3, 7), chain=CHAIN, seed=None):
         wave = np.exp(-2j * np.pi * fhz[:, None] * delay[None, :])
         coh[i] = MODEL * wave * np.exp(1j * rng.uniform(0, 2 * np.pi))
     a = dict(
-        phi0=np.zeros(n),
+        phi0=phi0_of(idx, prns),
         freq_id_lo=FREQ_ID,
         freq_id_hi=FREQ_ID,
         prn=np.array(prns, dtype=np.int32),
         n_rec=np.full(n, 8, dtype=np.int32),
         n_reanchor=np.zeros(n, dtype=np.int32),
         w=np.ones((n, N_BIN), dtype=np.float32),
-        energy=np.ones((n, N_BIN), dtype=np.float32),
+        energy=np.tile(ENERGY, (n, 1)),
         coh_re=coh.real.astype(np.float32),
         coh_im=coh.imag.astype(np.float32),
         incoh=np.ones((n, N_BIN, N_ELEM), dtype=np.float32),
@@ -134,7 +154,19 @@ class StageCase(unittest.TestCase):
         for i in range(len(r["blk"])):
             k = (int(r["blk"][i]), int(r["prn"][i]))
             o = out.setdefault(k, dict(nwin=0, nodir=0, csum=0, aband=0, wsum=0, n=0))
-            for c in ("nwin", "nodir", "csum", "aband", "wsum"):
+            o.update({c: o.get(c, 0) for c in NEW})
+            for c in (
+                "nwin",
+                "nodir",
+                "csum",
+                "aband",
+                "wsum",
+                "asum",
+                "phi0",
+                "esum",
+                "nx",
+                "nre",
+            ):
                 o[c] = o[c] + r[c][i]
             self.assertEqual(
                 o.get("wmask", 0) & int(r["wmask"][i]), 0
@@ -186,6 +218,190 @@ class TestSums(StageCase):
         h, a = frame(24)
         raw = (a["coh_re"] + 1j * a["coh_im"])[0]
         self.assertGreater(np.abs(raw / MODEL - (raw / MODEL)[0, 0]).max(), 0.5)
+
+
+class TestArraySum(StageCase):
+    """asum, phi0, esum, nx: the array sum itself, window by window."""
+
+    def expect(self, idxs, j, blk):
+        """asum [bin, 12] and phi0 [12] of block blk for the j-th PRN of frame()'s default."""
+        a = np.zeros((N_BIN, gp.BLOCK_WINDOWS), complex)
+        p = np.zeros(gp.BLOCK_WINDOWS)
+        for i in idxs:
+            if i // gp.BLOCK_WINDOWS == blk:
+                a[:, i % gp.BLOCK_WINDOWS] = N_DISH * np.exp(1j * common_phase(i, j))
+                p[i % gp.BLOCK_WINDOWS] = phi0_of(i, (3, 7))[j]
+        return a, p
+
+    def test_each_window_keeps_its_own_array_sum(self):
+        st = self.stage()
+        self.feed(st, range(24, 48))
+        st.flush()
+        rows = self.rows(st)
+        for (blk, prn), r in rows.items():
+            a, p = self.expect(range(24, 48), (3, 7).index(prn), blk)
+            np.testing.assert_allclose(r["asum"], a, atol=2e-4)
+            np.testing.assert_allclose(r["phi0"], p, atol=1e-12)
+            np.testing.assert_allclose(r["esum"], 12 * ENERGY, rtol=1e-6)
+            np.testing.assert_array_equal(r["nx"], np.full(12, N_DISH))
+            # the windows differ in phase, so their plain sum is not the block's amplitude
+            self.assertLess(np.abs(r["asum"].sum(1)).max(), 0.9 * 12 * N_DISH)
+
+    def test_windows_not_seen_are_zero(self):
+        st = self.stage()
+        idxs = [24, 25, 29, 35]
+        self.feed(st, idxs)
+        st.flush()
+        r = self.rows(st)[(2, 7)]
+        a, p = self.expect(idxs, 1, 2)
+        np.testing.assert_allclose(r["asum"], a, atol=2e-4)
+        np.testing.assert_allclose(r["phi0"], p, atol=1e-12)
+        gone = [k for k in range(12) if not (r["wmask"] >> k) & 1]
+        self.assertEqual(len(gone), 8)
+        self.assertEqual(np.abs(r["asum"][:, gone]).max(), 0.0)
+        np.testing.assert_array_equal(r["nx"][gone], 0)
+        np.testing.assert_allclose(r["esum"], 4 * ENERGY, rtol=1e-6)
+
+    def test_a_block_split_by_a_flush_adds_up(self):
+        st = self.stage()
+        self.feed(st, range(24, 31))
+        st.flush()
+        self.feed(st, range(31, 36))
+        st.flush()
+        r = self.rows(st)[(2, 3)]
+        a, p = self.expect(range(24, 36), 0, 2)
+        self.assertEqual(r["n"], 2)
+        np.testing.assert_allclose(r["asum"], a, atol=2e-4)
+        np.testing.assert_allclose(r["phi0"], p, atol=1e-12)
+
+    def test_an_input_without_data_is_not_counted(self):
+        st = self.stage()
+        for i in range(24, 36):
+            h, a = frame(i)
+            if i == 30:
+                a["coh_re"][:, :, 1] = 0.0  # X input of dish 1: nothing in this window
+                a["coh_im"][:, :, 1] = 0.0
+            st.add(h, a, T0 + i, "p0", cc.sender_name(h["chain"]), DAY)
+        st.flush()
+        r = self.rows(st)[(2, 3)]
+        want = np.full(12, N_DISH)
+        want[6] = N_DISH - 1
+        np.testing.assert_array_equal(r["nx"], want)
+
+    def test_a_file_begun_without_the_columns_gets_them(self):
+        st = self.stage()
+        self.feed(st, range(24, 36))
+        st.flush()
+        st.close()
+        (p,) = glob.glob(os.path.join(self.d, "phase12", "**", "*.h5"), recursive=True)
+        with h5py.File(p, "a") as f:  # as version 1 left it
+            n_old = f["rows/blk"].shape[0]
+            for c in NEW:
+                del f["rows"][c]
+            del f.attrs["asum_from_row"]
+            f.attrs["tool_version"] = 1
+        st = self.stage()
+        self.feed(st, range(36, 48))
+        self.assertEqual(st.flush(), 2)
+        st.close()
+        self.assertEqual(st.stats["errors"], 0)
+        with h5py.File(p, "r") as f:
+            n = f["rows/blk"].shape[0]
+            self.assertEqual({f["rows"][c].shape[0] for c in f["rows"]}, {n})
+            self.assertEqual((n_old, n, int(f.attrs["asum_from_row"])), (2, 4, 2))
+            self.assertEqual(int(f.attrs["tool_version"]), gp.VERSION)
+            self.assertEqual(np.abs(f["rows/asum"][:n_old]).max(), 0.0)
+            new = np.flatnonzero(f["rows/blk"][:] == 3)
+            np.testing.assert_allclose(
+                np.abs(f["rows/asum"][:][new]), N_DISH, atol=2e-4
+            )
+            self.assertEqual(f["rows/csum"].shape[0], n)
+
+    def one_block_file(self):
+        st = self.stage()
+        self.feed(st, range(24, 36))
+        st.flush()
+        st.close()
+        (p,) = glob.glob(os.path.join(self.d, "phase12", "**", "*.h5"), recursive=True)
+        return p
+
+    def append_block_3(self):
+        st = self.stage()
+        self.feed(st, range(36, 48))
+        n = st.flush()
+        st.close()
+        self.assertEqual((n, st.stats["errors"]), (2, 0))
+
+    def check_aligned(self, p, n_rows, n_without):
+        with h5py.File(p, "r") as f:
+            self.assertEqual({f["rows"][c].shape[0] for c in f["rows"]}, {n_rows})
+            self.assertEqual(sorted(f["rows"]), sorted(c for c, _, _ in gp.ROWS))
+            has = f["rows/nx"][:].sum(1) > 0
+            self.assertEqual(int((~has).sum()), n_without)
+            new = np.flatnonzero(f["rows/blk"][:] == 3)
+            self.assertTrue(has[new].all())
+            np.testing.assert_allclose(
+                np.abs(f["rows/asum"][:][new]), N_DISH, atol=2e-4
+            )
+            return dict(f.attrs)
+
+    def test_an_upgrade_cut_short_is_finished_at_the_next_open(self):
+        p = self.one_block_file()
+        with h5py.File(
+            p, "a"
+        ) as f:  # version 1; the fold died after the first new column
+            for c in NEW[1:]:
+                del f["rows"][c]
+            del f.attrs["asum_from_row"]
+            f.attrs["tool_version"] = 1
+            f["rows/asum"][:] = 0
+        self.append_block_3()
+        at = self.check_aligned(p, 4, 2)
+        self.assertEqual((int(at["asum_from_row"]), int(at["tool_version"])), (2, 2))
+
+    def test_rows_appended_by_version_1_afterwards_stay_aligned(self):
+        p = self.one_block_file()
+        with h5py.File(
+            p, "a"
+        ) as f:  # a fold of the old version adds a row, old columns only
+            for name, _, _ in gp.ROWS:
+                if name not in NEW:
+                    ds = f["rows"][name]
+                    ds.resize(ds.shape[0] + 1, axis=0)
+                    ds[-1] = ds[0]
+            f["rows/blk"][-1] = 9
+        self.append_block_3()
+        at = self.check_aligned(p, 5, 1)
+        self.assertEqual(int(at["asum_from_row"]), 0)
+
+    def test_a_file_whose_creation_was_cut_short(self):
+        p = self.one_block_file()
+        with h5py.File(p, "a") as f:  # only the attributes and one empty column made it
+            for c in list(f["rows"]):
+                if c != "blk":
+                    del f["rows"][c]
+            f["rows/blk"].resize(0, axis=0)
+            del f["freq_hz"], f["ref"], f.attrs["asum_from_row"]
+        self.append_block_3()
+        at = self.check_aligned(p, 2, 0)
+        self.assertEqual(int(at["asum_from_row"]), 0)
+        with h5py.File(p, "r") as f:
+            self.assertIn("freq_hz", f)
+            self.assertEqual(len(f["ref"]), 1)
+
+    def test_a_fresh_acquisition_inside_a_window_is_marked(self):
+        st = self.stage()
+        for i in range(24, 36):
+            h, a = frame(i)
+            if i == 27:
+                a["n_reanchor"][1] = 1  # PRN 7 restarted in this window
+            st.add(h, a, T0 + i, "p0", cc.sender_name(h["chain"]), DAY)
+        st.flush()
+        rows = self.rows(st)
+        want = np.zeros(12, int)
+        want[3] = 1
+        np.testing.assert_array_equal(rows[(2, 7)]["nre"], want)
+        np.testing.assert_array_equal(rows[(2, 3)]["nre"], np.zeros(12, int))
 
 
 class TestWindowMask(StageCase):
@@ -324,8 +540,9 @@ class TestInTheFold(unittest.TestCase):
             readers=1,
         )
         vars(args).update(kw)
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(
-            io.StringIO()
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
         ):
             cc.cmd_compact(args)
         return args.out
