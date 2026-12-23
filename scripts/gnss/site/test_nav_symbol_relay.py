@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""nav_symbol_relay: the record format, the age of a symbol, target discovery, and one record
-from the sender's socket to a node endpoint."""
+"""nav_symbol_relay: the record format, the age of a symbol, target discovery, the posting loop
+(order, the bounded queue, failures and back-off, a dead node beside live ones, partial writes),
+and one record from the sender's socket to a node endpoint."""
 
-import http.client
 import http.server
 import json
 import os
@@ -297,42 +297,266 @@ class Confidence(unittest.TestCase):
         )
 
 
-class KeepAlive(unittest.TestCase):
-    def test_batches_share_one_connection(self):
-        peers = []
+class Response(unittest.TestCase):
+    def test_content_length_across_reads(self):
+        head = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 3\r\n\r\n"
+        self.assertIsNone(R.response(head[:20], False))
+        self.assertIsNone(R.response(head + b"ab", False))
+        self.assertEqual(R.response(head + b"abc", False), (200, False))
+        self.assertEqual(R.response(head + b"abcd", False), (200, True))  # bytes unasked for
+
+    def test_connection_close(self):
+        r = b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+        self.assertEqual(R.response(r, False), (200, True))
+
+    def test_http10_body_ends_at_the_close(self):
+        r = b"HTTP/1.0 200 OK\r\nServer: x\r\n\r\n"
+        self.assertIsNone(R.response(r, False))
+        self.assertEqual(R.response(r, True), (200, True))
+        r = b"HTTP/1.0 200 OK\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n"
+        self.assertEqual(R.response(r, False), (200, False))
+
+    def test_errors(self):
+        r = b"HTTP/1.1 400 Bad Request\r\nContent-Length: 40\r\n\r\n{"
+        self.assertEqual(R.response(r, False), (400, True))
+        with self.assertRaises(ConnectionError):
+            R.response(b"HTTP/1.1 200 OK\r\nContent-Le", True)
+        with self.assertRaises(ConnectionError):
+            R.response(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{", True)
+        with self.assertRaises(ValueError):
+            R.response(b"HTTP/1.1 2x0 OK\r\n\r\n", False)
+
+
+class Node:
+    """A node's REST server on 127.0.0.1, answering like kotekan's (HTTP/1.1, Content-Length),
+    with got = [(monotonic arrival, client port, body), ...]. hang: never answers; close:
+    answers with Connection: close; status(body): the status to answer; idle_s: closes a
+    connection idle that long; delay_s: before each answer; read_after_s: before reading a
+    body; rcvbuf: its sockets' receive buffer."""
+
+    def __init__(self, hang=False, close=False, status=None, idle_s=None, delay_s=0.0,
+                 read_after_s=0.0, rcvbuf=None):
+        self.got = []
+        node = self
 
         class H(http.server.BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
+            timeout = idle_s
 
             def do_POST(self):
-                self.rfile.read(int(self.headers["Content-Length"]))
-                peers.append(self.client_address)
-                self.send_response(200)
+                time.sleep(read_after_s)
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                node.got.append((time.monotonic(), self.client_address[1], body))
+                if hang:
+                    time.sleep(30.0)
+                    return
+                time.sleep(delay_s)
+                self.send_response(status(body) if status else 200)
+                if close:
+                    self.send_header("Connection", "close")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
 
             def log_message(self, *a):
                 pass
 
-        node = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
-        threading.Thread(target=node.serve_forever, daemon=True).start()
-        t = R.Target(
-            "http://127.0.0.1:%d/gnss0_bds_b2b_inject/set_nav_symbols"
-            % node.server_port,
-            1.0,
-        )
-        t.start()
-        try:
-            for _ in range(3):
-                t.offer(b"[]")
-            t0 = time.time()
-            while t.sent + t.failed < 3 and time.time() - t0 < 2.0:
-                time.sleep(0.01)
-        finally:
-            node.shutdown()
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H, False)
+        if rcvbuf:
+            self.srv.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
+        self.srv.server_bind()
+        self.srv.server_activate()
+        self.port = self.srv.server_port
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def url(self, path="/gnss0_x_inject/set_nav_symbols"):
+        return "http://127.0.0.1:%d%s" % (self.port, path)
+
+    def bodies(self):
+        return [b for _, _, b in self.got]
+
+    def stop(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()  # nothing listens there now
+    return port
+
+
+def drive(p, ts, secs, offer=None, until=None, period=0.02):
+    """Run p for up to secs s as Relay.dispatch does, calling offer() every period, until
+    until() holds."""
+    t_end = time.monotonic() + secs
+    t_next = time.monotonic()
+    while not (until and until()):
+        now = time.monotonic()
+        if now >= t_end:
+            break
+        if now >= t_next:
+            t_next += period
+            if t_next <= now:
+                t_next = now + period
+            p.expire(ts, now)
+            if offer:
+                offer()
+        p.poll(max(0.0, min(t_next, t_end) - time.monotonic()))
+
+
+class Posting(unittest.TestCase):
+    def setUp(self):
+        self.nodes, self.posters = [], []
+
+    def tearDown(self):
+        for p in self.posters:
+            for t in list(p.fds.values()):
+                p.close(t)
+            p.ep.close()
+        for n in self.nodes:
+            n.stop()
+
+    def node(self, **kw):
+        n = Node(**kw)
+        self.nodes.append(n)
+        return n
+
+    def poster(self):
+        p = R.Poster()
+        self.posters.append(p)
+        return p
+
+    def test_batches_share_one_connection(self):
+        n = self.node()
+        t = R.Target(n.url("/gnss0_bds_b2b_inject/set_nav_symbols"), 1.0)
+        p = self.poster()
+        for k in range(3):
+            p.offer(t, b"[%d]" % k)
+        drive(p, [t], 2.0, until=lambda: t.sent + t.failed >= 3)
         self.assertEqual((t.sent, t.failed), (3, 0))
-        self.assertEqual(len(set(peers)), 1)
+        self.assertEqual(n.bodies(), [b"[0]", b"[1]", b"[2]"])
+        self.assertEqual(len({port for _, port, _ in n.got}), 1)
         self.assertEqual(t.name, "127.0.0.1/gnss0_bds_b2b")
+
+    def test_order_and_the_bounded_queue(self):
+        # One in flight and QUEUE_MAX queued behind it; the rest are dropped, counted.
+        n = self.node(delay_s=0.002)
+        t = R.Target(n.url(), 1.0)
+        p = self.poster()
+        bodies = [b"[%d]" % k for k in range(60)]
+        for b in bodies:
+            p.offer(t, b)
+        drive(p, [t], 5.0, until=lambda: t.sent + t.failed >= 51)
+        self.assertEqual(n.bodies(), bodies[:51])
+        self.assertEqual((t.sent, t.dropped, t.failed), (51, 9, 0))
+
+    def test_a_dead_target_does_not_delay_the_others(self):
+        # A node that takes the request and never answers, and one that refuses connections,
+        # beside a healthy one: every body reaches the healthy one, in order and on time.
+        ok, hung = self.node(), self.node(hang=True)
+        t_ok, t_hung = R.Target(ok.url(), 0.3), R.Target(hung.url(), 0.3)
+        t_down = R.Target("http://127.0.0.1:%d/gnss0_x_inject/set_nav_symbols" % free_port(), 0.3)
+        ts = [t_ok, t_hung, t_down]
+        p = self.poster()
+        offered = []
+
+        def offer():
+            b = b"[%.6f]" % time.monotonic()
+            offered.append(b)
+            for t in ts:
+                p.offer(t, b)
+
+        drive(p, ts, 2.0, offer)
+        drive(p, ts, 1.0, until=lambda: t_ok.sent >= len(offered))
+        self.assertEqual(ok.bodies(), offered)
+        lag = max(t_arr - float(b[1:-1]) for t_arr, _, b in ok.got)
+        self.assertLess(lag, 0.1)
+        self.assertEqual((t_ok.failed, t_ok.dropped, t_ok.stale), (0, 0, 0))
+        # 0.3 s timeouts, then back-offs of 0.5 and 1 s: a few requests, not one per batch
+        self.assertGreaterEqual(t_hung.failed, 2)
+        self.assertLessEqual(len(hung.got), 4)
+        self.assertGreater(t_hung.stale + t_hung.dropped, 30)
+        self.assertLessEqual(t_down.failed, 5)
+        self.assertGreater(t_down.stale, 50)
+
+    def test_a_down_node_is_not_retried_at_the_batch_rate(self):
+        """A node that refuses connections (down or restarting) costs a few attempts, not
+        one per batch."""
+        t = R.Target("http://127.0.0.1:%d/gnss0_x_inject/set_nav_symbols" % free_port(), 0.5)
+        p = self.poster()
+        drive(p, [t], 2.0, lambda: p.offer(t, b"[]"))
+        # 2 at once, then waits of 0.5 and 1 s: 3 or 4 attempts against ~100 batches
+        self.assertLessEqual(t.failed, 5)
+        self.assertGreater(t.stale, 50)
+        self.assertEqual(t.dropped, 0)
+
+    def test_one_failure_retries_at_once(self):
+        n = self.node(status=lambda body: 500 if body == b"[1]" else 200)
+        t = R.Target(n.url(), 0.5)
+        p = self.poster()
+        p.offer(t, b"[1]")
+        p.offer(t, b"[2]")
+        drive(p, [t], 2.0, until=lambda: t.sent + t.failed >= 2)
+        self.assertEqual(n.bodies(), [b"[1]", b"[2]"])
+        self.assertEqual((t.sent, t.failed, t.resume), (1, 1, 0.0))
+        self.assertLess(n.got[1][0] - n.got[0][0], 0.1)
+        self.assertNotEqual(n.got[0][1], n.got[1][1])  # a failure closes the connection
+
+    def test_backoff_doubles_to_its_cap_and_ends_with_a_success(self):
+        t = R.Target("http://127.0.0.1:%d/gnss0_x_inject/set_nav_symbols" % free_port(), 0.5)
+        p = self.poster()
+        waits = []
+        for _ in range(7):
+            p.fail(t)
+            waits.append(t.wait)
+        self.assertEqual(waits, [0.0, 0.5, 1.0, 2.0, 4.0, 5.0, 5.0])
+        n = self.node()
+        t2 = R.Target(n.url(), 0.5)
+        t2.fails, t2.wait = 3, 2.0
+        p.offer(t2, b"[]")
+        drive(p, [t2], 2.0, until=lambda: t2.sent)
+        self.assertEqual((t2.sent, t2.fails, t2.wait), (1, 0, 0.0))
+
+    def test_reconnects_after_the_node_closes_an_idle_connection(self):
+        n = self.node(idle_s=0.1)
+        t = R.Target(n.url(), 0.5)
+        p = self.poster()
+        p.offer(t, b"[1]")
+        drive(p, [t], 2.0, until=lambda: t.sent)
+        drive(p, [t], 2.0, until=lambda: t.sock is None)  # the node's close, seen while idle
+        p.offer(t, b"[2]")
+        drive(p, [t], 2.0, until=lambda: t.sent >= 2)
+        self.assertEqual((t.sent, t.failed), (2, 0))
+        self.assertEqual(n.bodies(), [b"[1]", b"[2]"])
+        self.assertNotEqual(n.got[0][1], n.got[1][1])
+
+    def test_connection_close_answers(self):
+        n = self.node(close=True)
+        t = R.Target(n.url(), 0.5)
+        p = self.poster()
+        for k in range(3):
+            p.offer(t, b"[%d]" % k)
+        drive(p, [t], 2.0, until=lambda: t.sent + t.failed >= 3)
+        self.assertEqual((t.sent, t.failed), (3, 0))
+        self.assertEqual(len({port for _, port, _ in n.got}), 3)
+
+    def test_partial_writes(self):
+        # A body far past the socket buffers, to a node that reads it late: written in parts
+        # as the socket drains, while the loop keeps serving.
+        n = self.node(read_after_s=0.3, rcvbuf=65536)
+        t = R.Target(n.url(), 2.0)
+        p = self.poster()
+        body = bytes(range(256)) * (64 * 1024)  # 16 MB
+        p.offer(t, body)
+        drive(p, [t], 2.0, until=lambda: t.off)
+        self.assertLess(t.off, len(t.out))
+        self.assertTrue(t.mask & R.select.EPOLLOUT)
+        drive(p, [t], 5.0, until=lambda: t.sent + t.failed)
+        self.assertEqual((t.sent, t.failed), (1, 0))
+        self.assertEqual(n.bodies(), [body])
+        self.assertEqual(t.mask, R.select.EPOLLIN)
 
 
 class CaptureOffTheReceiveThread(unittest.TestCase):
@@ -379,57 +603,6 @@ class CaptureOffTheReceiveThread(unittest.TestCase):
             stall.set()
             relay.drain_capture(5.0)
             self.assertEqual(len(written), n)
-
-
-class TargetBackoff(unittest.TestCase):
-    def test_a_down_node_is_not_retried_at_the_batch_rate(self):
-        """A node that refuses connections (down or restarting) costs a few attempts, not
-        one per batch: retried every batch, the failing connects starved the receiver."""
-        s = socket.socket()
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-        s.close()  # nothing listens there now
-        t = R.Target("http://127.0.0.1:%d/gnss0_x_inject/set_nav_symbols" % port, 0.5)
-        t.start()
-        t_end = time.time() + 2.0
-        while time.time() < t_end:
-            t.offer(b"[]")
-            time.sleep(0.02)
-        # 2 at once, then waits of 0.5 and 1 s: 3 or 4 attempts against ~100 batches
-        self.assertLessEqual(t.failed, 5)
-        self.assertGreater(t.stale, 50)
-        self.assertEqual(t.dropped, 0)
-
-    def test_one_failure_retries_at_once(self):
-        got = []
-
-        class H(http.server.BaseHTTPRequestHandler):
-            def do_POST(self):
-                got.append(self.rfile.read(int(self.headers["Content-Length"])))
-                self.send_response(200)
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-
-            def log_message(self, *a):
-                pass
-
-        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        try:
-            url = "http://127.0.0.1:%d/gnss0_x_inject/set_nav_symbols" % srv.server_port
-            t = R.Target(url, 0.5)
-            # the first POST fails
-            t.conn = http.client.HTTPConnection("127.0.0.1", 1, timeout=0.5)
-            t.start()
-            t.offer(b"[1]")
-            t.offer(b"[2]")
-            t_end = time.time() + 2.0
-            while len(got) < 1 and time.time() < t_end:
-                time.sleep(0.01)
-        finally:
-            srv.shutdown()
-        self.assertEqual(t.failed, 1)
-        self.assertEqual(got, [b"[2]"])
 
 
 class EndToEnd(unittest.TestCase):
