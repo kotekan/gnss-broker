@@ -75,20 +75,34 @@ with cs00 away the files stay until the stage's own limit. For older data give `
 
 ## Reduction
 
-`scripts/gnss/site/rec_reduce.py` reduces every hour of rows to small pieces while its files are still on cx40,
-from cron on cx40, on the cpus kept for offline work (`reduce_run.sh`: 26, 27, 58, 59, low priority):
+`scripts/gnss/site/rec_reduce.py` reduces every hour of rows to pieces while its files are still on cx40, adds
+each day's pieces to one day file and takes that to cs00. It runs from cron on cx40, on the cpus kept for
+offline work (`reduce_run.sh`: 26, 27, 58, 59, low priority):
 
     */10 * * * * /home/kvand/gnss/gnss-broker/scripts/gnss/site/reduce_run.sh rec-reduce /home/kvand/gnss/venv/bin/python -B /home/kvand/gnss/gnss-broker/scripts/gnss/site/rec_reduce.py >> /var/tmp/gnss-logs/reduce_cron.log 2>&1
 
-An hour is ready 7 min after its end. The newest hour goes first, each product's program once per hour, and
-the pieces are `/var/tmp/gnss-reduce/<day>/<product>_<day>T<hh>.<ext>`. A second start while one runs is
-refused, which the cron log shows as "already loaded". A program that fails is tried three times; its last
-words are in `<piece>.failed`, and deleting that file tries again. `fleet_health` has a line `rec reduce`.
+- **Hours.** An hour is ready 7 min after its end. The newest hour goes first, each product's program once per
+  hour; the pieces are `/var/tmp/gnss-reduce/<day>/<product>[_<signal>]_<day>T<hh>.<ext>`. A program that fails
+  is tried three times; its last words are in `<piece>.failed`, and deleting that file tries again.
+- **Days.** When a day is over and none of its hours waits, the product's program adds the pieces to
+  `/var/tmp/gnss-reduce/days/`. The day file is copied once to
+  `/mnt/cs00/data/kvand/gnss_beam/v1/<pointing>/<product>/<signal>_<day>.<ext>` at 25 MB/s and read back, while
+  `rec_archive.py` waits (they share its lock). Two hours after the copy is proven, the day's pieces and the
+  local day file are deleted.
+- No program is started while the disk has less than 1600 GB free, so the pieces can never stop the receiver
+  (1500 GB); `rec_archive.py` frees space first (1700 GB).
+- A second start while one runs is refused, which the cron log shows as "already loaded". `fleet_health` has a
+  line `rec reduce`: no recent run, an hour waiting more than 6 h, a piece given up, or the disk floor.
 
-Products: `yield` (`python/scripts/gnss/gnss_rec_yield.py`): per half the windows and records that came and
-every silent stretch, per chain the rows by kind and by the source of their direction, and the voltage
-samples each node lost in the hour. To add one, give `rec_reduce.py`'s PRODUCTS a program that takes
-`--hour 2026-12-23T16 --out FILE REC_FILE...`.
+Products (`PRODUCTS` in `rec_reduce.py`), all in `python/scripts/gnss/`:
+
+| product | program | what |
+|---|---|---|
+| `yield` | `gnss_rec_yield.py` | per half the windows and records that came and every silent stretch; per chain the rows by kind and by the source of their direction; the voltage samples each node lost |
+| `cplx` (gw_1202, cs_1176) | `gnss_rec_cplx.py` | per satellite, nside-256 pixel, channel and input: the sums of D and Q and of the replica energy (the complex beam maps' input). Its header says how to read them |
+
+A product is a program that takes `[--signal S] --hour 2026-12-23T16 --out FILE REC_FILE...` and
+`--add --out DAYFILE PIECE...`. Channels of D and Q must be combined with the replica energy as weight.
 
 ## Known limits
 

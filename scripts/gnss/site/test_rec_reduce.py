@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Tests for rec_reduce.py: which hours are ready and which files they get, the order, a piece
-made once, a program that fails or writes nothing, giving up and trying again, the run's budget.
+made once, a program that fails or writes nothing, giving up and trying again, the run's budget,
+a low disk; the day file, its copy to cs00 and what is deleted then.
 
     python3 test_rec_reduce.py        (a few seconds)
 """
 import argparse
 import calendar
+import fcntl
 import json
 import os
 import shutil
@@ -24,7 +26,7 @@ import json, os, sys
 a = sys.argv[1:]
 out = a[a.index("--out") + 1]
 with open(os.environ["CALLS"], "a") as fh:
-    fh.write(a[a.index("--hour") + 1] + "\n")
+    fh.write((a[a.index("--hour") + 1] if "--hour" in a else "add") + "\n")
 how = open(os.environ["BEHAVE"]).read().strip()
 if how == "fail":
     sys.exit("no such satellite")
@@ -48,6 +50,10 @@ class TestReduce(unittest.TestCase):
         prog = os.path.join(self.d, "prog.py")
         with open(prog, "w") as fh:
             fh.write(PROGRAM)
+        self.pointings = os.path.join(self.d, "pointings.yaml")
+        self.root = os.path.join(self.d, "cs00", "beam", "v1")
+        os.makedirs(os.path.dirname(self.root))
+        self.prog = prog
         self.products = os.path.join(self.d, "products.json")
         with open(self.products, "w") as fh:
             json.dump(
@@ -72,6 +78,9 @@ class TestReduce(unittest.TestCase):
             fh.write(text)
 
     def run_at(self, when, **kw):
+        if not os.path.exists(self.pointings):
+            with open(self.pointings, "w") as fh:
+                fh.write("- id: p9_test\n  from: 2026-12-01T00:00:00Z\n  to:\n")
         a = argparse.Namespace(
             dir=self.dir,
             out=self.out,
@@ -79,6 +88,12 @@ class TestReduce(unittest.TestCase):
             hours=46,
             budget_s=3000.0,
             timeout_s=60.0,
+            root="",
+            lock=os.path.join(self.d, "archive.lock"),
+            pointings=self.pointings,
+            keep_h=2.0,
+            floor_gb=0.0,
+            mbps=0.0,
         )
         vars(a).update(kw)
         return rd.run(a, now=unix(when), clock=lambda: unix(when))
@@ -145,7 +160,7 @@ class TestReduce(unittest.TestCase):
             self.assertFalse(os.path.exists(self.piece("16") + ".tmp"))
         failed = json.load(open(self.piece("16") + ".failed"))
         self.assertEqual(failed["n"], 2)
-        self.assertIn("without a piece", failed["why"])
+        self.assertIn("without a file", failed["why"])
         self.how("fail")
         r = self.run_at("2026-12-23T17:30:00", hours=1)
         self.assertIn("no such satellite", r["failed"][0])
@@ -173,6 +188,126 @@ class TestReduce(unittest.TestCase):
         r = self.run_at("2026-12-23T17:10:00", budget_s=-1.0)
         self.assertEqual((r["made"], r["waiting"], self.called()), (0, 4, []))
         self.assertEqual(r["oldest_waiting_h"], round(3 + 10 / 60, 2))
+
+    def test_low_disk(self):
+        """Below the floor no program is started, and the hours wait."""
+        r = self.run_at("2026-12-23T17:10:00", floor_gb=1e9)
+        self.assertEqual(
+            (r["made"], r["waiting"], r["disk"], self.called()), (0, 4, True, [])
+        )
+
+    # -- days ----------------------------------------------------------------------------
+    def set_products(self, **more):
+        with open(self.products, "w") as fh:
+            json.dump(
+                [
+                    {
+                        "name": "p",
+                        "ext": "json",
+                        "argv": [sys.executable, self.prog],
+                        **more,
+                    }
+                ],
+                fh,
+            )
+
+    def day_file(self, stem="p"):
+        return os.path.join(self.out, "days", "%s_20261223.json" % stem)
+
+    def test_day_file(self):
+        """Made once the day is over and no hour waits, from the pieces in order; again when a
+        piece is newer."""
+        self.set_products(add=True)
+        self.run_at("2026-12-23T17:10:00")
+        self.assertFalse(os.path.exists(self.day_file()))
+        shutil.rmtree(self.dir)  # no more files; the pieces stay
+        # the day is over, but its last rows may still come
+        self.run_at("2026-12-24T00:06:00")
+        self.assertFalse(os.path.exists(self.day_file()))
+        r = self.run_at("2026-12-24T00:08:00", keep_h=1e6)
+        with open(self.day_file()) as fh:
+            args = json.load(fh)
+        self.assertEqual(args[:3], ["--add", "--out", self.day_file() + ".tmp"])
+        self.assertEqual(args[3:], [self.piece("%02d" % h) for h in (13, 14, 15, 16)])
+        self.assertEqual((r["made"], r["copied"]), (1, 0))
+        self.assertEqual(self.run_at("2026-12-24T00:20:00", keep_h=1e6)["made"], 0)
+        late = os.path.getmtime(self.day_file()) + 5
+        os.utime(self.piece("14"), (late, late))
+        self.assertEqual(self.run_at("2026-12-24T00:30:00", keep_h=1e6)["made"], 1)
+
+    def test_no_day_file_while_an_hour_waits(self):
+        self.set_products(add=True)
+        self.run_at("2026-12-23T17:10:00")
+        os.unlink(self.piece("15"))
+        os.unlink(os.path.join(self.dir, "20261223", "rec_20261223T170000Z.grd.part"))
+        self.how("fail")
+        r = self.run_at("2026-12-24T00:08:00")
+        self.assertEqual(r["waiting"], 1)
+        self.assertFalse(os.path.exists(self.day_file()))
+
+    def test_to_cs00_then_deleted_here(self):
+        """The day file goes to cs00 under the declared pointing; --keep-h later the pieces and
+        the day file are deleted here, not before."""
+        self.set_products(add=True, signal="gw_1202")
+        self.run_at("2026-12-23T17:10:00")
+        shutil.rmtree(self.dir)
+        with open(self.calls) as fh:
+            self.assertEqual(len(fh.read().split()), 4)
+        there = os.path.join(self.root, "p9_test", "p", "gw_1202_20261223.json")
+        r = self.run_at("2026-12-24T00:08:00", root=self.root)
+        self.assertEqual((r["made"], r["copied"], r["failed"]), (1, 1, []))
+        with open(there) as a, open(self.day_file("p_gw_1202")) as b:
+            self.assertEqual(a.read(), b.read())
+        day = os.path.join(self.out, "20261223")
+        self.assertEqual(len(os.listdir(day)), 4)
+        r = self.run_at("2026-12-24T02:07:00", root=self.root)
+        self.assertEqual((r["copied"], len(os.listdir(day))), (0, 4))
+        self.run_at("2026-12-24T02:09:00", root=self.root)
+        self.assertFalse(os.path.exists(day))
+        self.assertFalse(os.path.exists(self.day_file("p_gw_1202")))
+        self.assertTrue(os.path.exists(there))
+        with open(os.path.join(self.out, "days.json")) as fh:
+            self.assertEqual(json.load(fh)["p_gw_1202_20261223.json"]["root"], there)
+
+    def test_signal_goes_to_the_program(self):
+        self.set_products(signal="gw_1202")
+        self.run_at("2026-12-23T17:10:00", hours=1)
+        with open(
+            os.path.join(self.out, "20261223", "p_gw_1202_20261223T16.json")
+        ) as fh:
+            self.assertEqual(
+                json.load(fh)[:4], ["--signal", "gw_1202", "--hour", "2026-12-23T16"]
+            )
+
+    def test_cs00_busy_or_taken(self):
+        """While rec_archive.py copies nothing is copied; another file of the name is kept."""
+        self.set_products(add=True)
+        self.run_at("2026-12-23T17:10:00")
+        shutil.rmtree(self.dir)
+        with open(os.path.join(self.d, "archive.lock"), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            r = self.run_at("2026-12-24T00:08:00", root=self.root)
+            self.assertEqual((r["made"], r["copied"], r["failed"]), (1, 0, []))
+        there = os.path.join(self.root, "p9_test", "p", "all_20261223.json")
+        os.makedirs(os.path.dirname(there))
+        with open(there, "w") as fh:
+            fh.write("another day's file")
+        r = self.run_at("2026-12-24T03:00:00", root=self.root)
+        self.assertEqual(r["copied"], 0)
+        self.assertIn("another file", r["failed"][0])
+        self.assertEqual(len(os.listdir(os.path.join(self.out, "20261223"))), 4)
+        with open(there) as fh:
+            self.assertEqual(fh.read(), "another day's file")
+
+    def test_cs00_away(self):
+        self.set_products(add=True)
+        self.run_at("2026-12-23T17:10:00")
+        shutil.rmtree(self.dir)
+        r = self.run_at(
+            "2026-12-24T00:08:00", root=os.path.join(self.d, "gone", "beam", "v1")
+        )
+        self.assertIn("not mounted", r["failed"][0])
+        self.assertTrue(os.path.exists(self.day_file()))
 
 
 if __name__ == "__main__":

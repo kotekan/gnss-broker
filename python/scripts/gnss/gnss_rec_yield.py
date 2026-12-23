@@ -3,9 +3,11 @@
 kind of rows each chain got.
 
     gnss_rec_yield.py --hour 2026-12-23T16 --out FILE.json REC_FILE [REC_FILE ...]
+    gnss_rec_yield.py --add --out DAY.json HOUR.json [HOUR.json ...]
 
-rec_reduce.py runs it for every hour (docs/CHORD_REC_STREAM.md). The files are the ones that can
-hold rows of the hour; only rows that start inside it count.
+rec_reduce.py runs it for every hour, and with --add for every day: the day's file is the list of
+its hours (docs/CHORD_REC_STREAM.md). The files are the ones that can hold rows of the hour; only
+rows that start inside it count.
 
   halves  per node and half: the windows that came of those the hour has, the records of those
           expected, each stretch without a window (a silent half) as [start, seconds], the windows
@@ -167,11 +169,22 @@ def lost_samples(url, t0, t1):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--hour", required=True, help="the UTC hour, as 2026-12-23T16")
+    ap.add_argument("--hour", help="the UTC hour, as 2026-12-23T16")
+    ap.add_argument(
+        "--add", action="store_true", help="the files are hours: make their day"
+    )
     ap.add_argument("--out", required=True)
     ap.add_argument("--prometheus", default=PROMETHEUS, help="'' for none")
     ap.add_argument("files", nargs="+")
     a = ap.parse_args()
+    if a.add:
+        hours = []
+        for p in a.files:
+            with open(p) as fh:
+                hours.append(json.load(fh))
+        with open(a.out, "w") as fh:
+            json.dump({"hours": sorted(hours, key=lambda h: h["hour"])}, fh, indent=1)
+        return
     t0 = calendar.timegm(time.strptime(a.hour, "%Y-%m-%dT%H"))
     t1 = t0 + 3600
     files = rr.read(a.files)

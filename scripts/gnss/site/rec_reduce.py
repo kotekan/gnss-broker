@@ -1,53 +1,82 @@
 #!/usr/bin/env python3
-"""The hourly step of the reduction of the 10-ms record stream on cx40: every hour of rows is
-reduced to small pieces while its files are still on this host's disk.
+"""The reduction of the 10-ms record stream on cx40: every hour of rows is reduced to pieces while
+its files are still on this host's disk, and every day's pieces are added to one day file, which
+goes to cs00.
 
     rec_reduce.py            cron, every 10 min, through reduce_run.sh (the line is in
                              docs/CHORD_REC_STREAM.md)
 
-An hour (UTC) is ready gnss_rec_read.LATE_S after its end: a row reaches its file that long after
-its data at most, so the last ones are in the next file, which may still be open. For every ready
-hour of the last --hours that has files, the newest first, and every product that has no piece
-of it yet, the product's program runs once:
+HOURS. An hour (UTC) is ready gnss_rec_read.LATE_S after its end: a row reaches its file that long
+after its data at most, so the last ones are in the next file, which may still be open. For every
+ready hour of the last --hours that has files, the newest first, and every product that has no
+piece of it yet, the product's program runs once:
 
-    PROGRAM... --hour 2026-12-23T16 --out <out>/<day>/<name>_<day>T<hh>.<ext>.tmp FILE...
+    PROGRAM... [--signal SIGNAL] --hour 2026-12-23T16 --out PIECE.tmp FILE...
 
-with the files that can hold rows of the hour. Exit 0 with the file written makes the piece: it is
-renamed. Anything else is counted in <piece>.failed, with the end of what the program said, and
-the hour is tried again at the next run, MAX_TRIES times in all; delete the .failed file to try
-again. This program knows nothing of what a piece holds.
+with the files that can hold rows of the hour. Exit 0 with the file written makes the piece,
+<out>/<day>/<name>[_<signal>]_<day>T<hh>.<ext>: it is renamed. Anything else is counted in
+<piece>.failed, with the end of what the program said, and tried again at the next run, MAX_TRIES
+times in all; delete the .failed file to try again. No program is started while the disk has less
+than --floor-gb free: the receiver must not stop for pieces.
 
-The products are PRODUCTS below, or --products FILE: a JSON list of {"name", "ext", "argv"}, argv
-being the program and its fixed arguments. A run ends after --budget-s; cron starts the next.
-<out>/reduce.json has the last run, for fleet_health.py."""
+DAYS, for a product with "add". When a day is over and none of its hours waits:
+
+    PROGRAM... --add --out DAYFILE.tmp PIECE...
+
+makes <out>/days/<name>[_<signal>]_<day>.<ext>, again when a piece is newer than it. The day file
+is copied once to <root>/<pointing>/<name>/<signal or "all">_<day>.<ext>, at --mbps, and read back
+(rec_archive.archive); <pointing> is the declared pointing at the day's end
+(config/pointings.yaml). The copy holds rec_archive.py's lock, so that the two write to cs00 one
+after the other. --keep-h after its day file is proven on cs00, a day's pieces and the day file
+are deleted here; <out>/days.json records the copies.
+
+The products are PRODUCTS below, or --products FILE: a JSON list of {"name", "ext", "argv",
+"signal", "add"}, argv being the program and its fixed arguments. This program knows nothing of
+what a piece holds. A run ends after --budget-s; cron starts the next. <out>/reduce.json has the
+last run, for fleet_health.py."""
 import argparse
+import calendar
+import fcntl
+import glob
 import json
 import os
+import re
 import subprocess
 import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-GNSS = os.path.normpath(
-    os.path.join(HERE, "..", "..", "..", "python", "scripts", "gnss")
-)
+K = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
+GNSS = os.path.join(K, "python", "scripts", "gnss")
 sys.path.insert(0, HERE)
 sys.path.insert(0, GNSS)
+import gnss_cube_compact  # noqa: E402
 import gnss_rec_read  # noqa: E402
-from cube_spool import read_json, write_json  # noqa: E402
+import rec_archive  # noqa: E402
+from cube_spool import free_bytes, read_json, write_json  # noqa: E402
 
 DIR = "/var/tmp/gnss-rec/sums"
 OUT = "/var/tmp/gnss-reduce"
+ROOT = "/mnt/cs00/data/kvand/gnss_beam/v1"
+LOCK = "/var/tmp/gnss-rec/archive.lock"
+POINTINGS = os.path.join(K, "config", "pointings.yaml")
 HOURS = 46  # rec_archive.py keeps the files 48 h on this host
 MAX_TRIES = 3
 BUDGET_S = 3000.0
 TIMEOUT_S = 3000.0
+DAY_TIMEOUT_S = 14400.0
+KEEP_H = 2.0
+FLOOR_GB = 1600.0  # between rec_archive's floor (1700) and the receiver's stop (1500)
+CPLX = [sys.executable, "-B", os.path.join(GNSS, "gnss_rec_cplx.py")]
 PRODUCTS = [
     {
         "name": "yield",
         "ext": "json",
         "argv": [sys.executable, "-B", os.path.join(GNSS, "gnss_rec_yield.py")],
+        "add": True,
     },
+    {"name": "cplx", "signal": "gw_1202", "ext": "h5", "argv": CPLX, "add": True},
+    {"name": "cplx", "signal": "cs_1176", "ext": "h5", "argv": CPLX, "add": True},
 ]
 
 
@@ -61,27 +90,45 @@ def files_of(base, t):
     """The files that can hold rows of the hour at t. find() names every file opened up to an
     hour before; one last written before the hour began holds none of its rows."""
     return [
-        p
-        for p in gnss_rec_read.find(t, t + 3600, base)
-        if p.endswith(".part") or os.path.getmtime(p) >= t
+        p for p in gnss_rec_read.find(t, t + 3600, base) if os.path.getmtime(p) >= t
     ]
+
+
+def stem(product):
+    return product["name"] + ("_" + product["signal"] if product.get("signal") else "")
 
 
 def piece(out, product, t):
     g = time.gmtime(t)
-    name = "%s_%s.%s" % (product["name"], time.strftime("%Y%m%dT%H", g), product["ext"])
+    name = "%s_%s.%s" % (stem(product), time.strftime("%Y%m%dT%H", g), product["ext"])
     return os.path.join(out, time.strftime("%Y%m%d", g), name)
 
 
-def make(product, t, path, files, timeout):
-    """Run the product's program for the hour at t: "" with the piece at `path`, else why not."""
+def pieces(out, product, day):
+    """The pieces of a day that are there, in order."""
+    pat = "%s_%sT[0-9][0-9].%s" % (stem(product), day, product["ext"])
+    return sorted(glob.glob(os.path.join(out, day, pat)))
+
+
+def day_file(out, product, day):
+    return os.path.join(out, "days", "%s_%s.%s" % (stem(product), day, product["ext"]))
+
+
+def on_root(root, pointing, product, day):
+    name = "%s_%s.%s" % (product.get("signal") or "all", day, product["ext"])
+    return os.path.join(root, pointing, product["name"], name)
+
+
+def make(cmd, path, files, timeout):
+    """Run cmd --out <path>.tmp files: "" with the result at `path`, else why not."""
     tmp = path + ".tmp"
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    hour = time.strftime("%Y-%m-%dT%H", time.gmtime(t))
-    cmd = list(product["argv"]) + ["--hour", hour, "--out", tmp] + files
     try:
         p = subprocess.run(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout
+            cmd + ["--out", tmp] + files,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=timeout,
         )
         why = "" if p.returncode == 0 else "exit %d: " % p.returncode
         if why:
@@ -89,7 +136,7 @@ def make(product, t, path, files, timeout):
     except (OSError, subprocess.TimeoutExpired) as e:
         why = repr(e)[:400]
     if not why and not os.path.exists(tmp):
-        why = "exit 0 without a piece"
+        why = "exit 0 without a file"
     if why:
         if os.path.exists(tmp):
             os.unlink(tmp)
@@ -98,46 +145,137 @@ def make(product, t, path, files, timeout):
     return ""
 
 
+def attempt(cmd, path, files, timeout, a, res, clock):
+    """Make `path` with cmd unless it failed MAX_TRIES times: True when it is there now."""
+    tries = read_json(path + ".failed").get("n", 0)
+    if tries >= MAX_TRIES:
+        res["given_up"].append(os.path.basename(path))
+        return False
+    if clock() - res["at"] > a.budget_s:
+        return False
+    if free_bytes(a.out) < a.floor_gb * 1e9:
+        res["disk"] = True
+        return False
+    why = make(cmd, path, files, timeout)
+    if why:
+        write_json(path + ".failed", {"n": tries + 1, "at": clock(), "why": why})
+        res["failed"].append("%s: %s" % (os.path.basename(path), why))
+        return False
+    if tries:
+        os.unlink(path + ".failed")
+    res["made"] += 1
+    return True
+
+
+def hours(a, products, res, clock):
+    """Make the pieces that are due; the starts of the hours that still wait for one."""
+    waiting = []
+    for t in ready_hours(res["at"], a.hours):
+        files = files_of(a.dir, t)
+        if not files:
+            continue
+        hour = time.strftime("%Y-%m-%dT%H", time.gmtime(t))
+        for product in products:
+            path = piece(a.out, product, t)
+            if os.path.exists(path):
+                continue
+            cmd = list(product["argv"])
+            if product.get("signal"):
+                cmd += ["--signal", product["signal"]]
+            given_up = len(res["given_up"])
+            cmd += ["--hour", hour]
+            made = attempt(cmd, path, files, a.timeout_s, a, res, clock)
+            if not made and len(res["given_up"]) == given_up:
+                waiting.append(t)
+    return waiting
+
+
+def to_root(a, product, day, path, done, res, clock):
+    """Copy a day file to cs00 unless it is recorded there; True when it is proven there."""
+    st = os.stat(path)
+    name = os.path.basename(path)
+    if done.get(name, {}).get("key") == rec_archive.key(st):
+        return True
+    if clock() - res["at"] > a.budget_s:
+        return False
+    if not os.path.isdir(os.path.dirname(a.root)):
+        res["failed"].append(
+            "%s is not there: cs00 not mounted?" % os.path.dirname(a.root)
+        )
+        return False
+    end = calendar.timegm(time.strptime(day, "%Y%m%d")) + 86399
+    pointing = gnss_cube_compact.pointing_at(a.epochs, end)
+    dst = on_root(a.root, pointing, product, day)
+    with open(a.lock, "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False  # rec_archive.py is copying: the next run
+        try:
+            sha = rec_archive.archive(path, dst, st, a.mbps)
+        except OSError as e:
+            res["failed"].append("%s: %r" % (name, e))
+            return False
+    if sha is None:
+        res["failed"].append("%s: cs00 has another file at %s" % (name, dst))
+        return False
+    done[name] = {"key": rec_archive.key(st), "sha256": sha, "at": clock(), "root": dst}
+    write_json(os.path.join(a.out, "days.json"), done)
+    res["copied"] += 1
+    return True
+
+
+def days(a, products, waiting, res, clock):
+    """Make the day files that are due, copy them to cs00, and delete what is proven there."""
+    busy = {time.strftime("%Y%m%d", time.gmtime(t)) for t in waiting}
+    done = read_json(os.path.join(a.out, "days.json"))
+    for day in sorted(d for d in os.listdir(a.out) if re.fullmatch(r"\d{8}", d)):
+        over = calendar.timegm(time.strptime(day, "%Y%m%d")) + 86400
+        if res["at"] < over + gnss_rec_read.LATE_S or day in busy:
+            continue
+        for product in products:
+            if not product.get("add"):
+                continue
+            path, have = day_file(a.out, product, day), pieces(a.out, product, day)
+            name = os.path.basename(path)
+            new = [
+                p
+                for p in have
+                if not os.path.exists(path)
+                or os.path.getmtime(p) > os.path.getmtime(path)
+            ]
+            cmd = list(product["argv"]) + ["--add"]
+            if new and not attempt(cmd, path, have, DAY_TIMEOUT_S, a, res, clock):
+                continue
+            if not os.path.exists(path):
+                continue
+            if a.root and not to_root(a, product, day, path, done, res, clock):
+                continue
+            since = done[name]["at"] if a.root else os.path.getmtime(path)
+            if clock() - since < a.keep_h * 3600:
+                continue
+            for p in have + ([path] if a.root else []):
+                os.unlink(p)
+        if not os.listdir(os.path.join(a.out, day)):
+            os.rmdir(os.path.join(a.out, day))
+
+
 def run(a, now=None, clock=time.time):
     now = clock() if now is None else now
     products = PRODUCTS
     if a.products:
         with open(a.products) as fh:
             products = json.load(fh)
-    res = {"at": now, "made": 0, "failed": [], "given_up": []}
-    waiting = []
-    for t in ready_hours(now, a.hours):
-        files = files_of(a.dir, t)
-        if not files:
-            continue
-        for product in products:
-            path = piece(a.out, product, t)
-            if os.path.exists(path):
-                continue
-            tries = read_json(path + ".failed").get("n", 0)
-            if tries >= MAX_TRIES:
-                res["given_up"].append(os.path.basename(path))
-                continue
-            waiting.append(t)
-            if clock() - now > a.budget_s:
-                continue
-            why = make(product, t, path, files, a.timeout_s)
-            if why:
-                write_json(
-                    path + ".failed", {"n": tries + 1, "at": clock(), "why": why}
-                )
-                res["failed"].append("%s: %s" % (os.path.basename(path), why))
-                continue
-            if tries:
-                os.unlink(path + ".failed")
-            waiting.pop()
-            res["made"] += 1
+    a.epochs = gnss_cube_compact.load_pointings(a.pointings)
+    res = {"at": now, "made": 0, "copied": 0, "failed": [], "given_up": []}
+    os.makedirs(a.out, exist_ok=True)
+    waiting = hours(a, products, res, clock)
+    days(a, products, waiting, res, clock)
     res["waiting"] = len(waiting)
     res["oldest_waiting_h"] = (
         round((now - min(waiting)) / 3600 - 1, 2) if waiting else 0.0
     )
     res["ended"] = clock()
-    os.makedirs(a.out, exist_ok=True)
     write_json(os.path.join(a.out, "reduce.json"), res)
     return res
 
@@ -151,16 +289,29 @@ def main():
     )
     ap.add_argument("--out", default=OUT)
     ap.add_argument(
+        "--root", default=ROOT, help="where the day files go on cs00 ('' for nowhere)"
+    )
+    ap.add_argument("--lock", default=LOCK, help="rec_archive.py's lock")
+    ap.add_argument("--pointings", default=POINTINGS)
+    ap.add_argument(
         "--products", help="JSON list of products, in place of the built-in ones"
     )
     ap.add_argument("--hours", type=int, default=HOURS)
+    ap.add_argument("--keep-h", type=float, default=KEEP_H)
+    ap.add_argument("--floor-gb", type=float, default=FLOOR_GB)
+    ap.add_argument(
+        "--mbps",
+        type=float,
+        default=rec_archive.MBPS,
+        help="pace of the copy to cs00, MB/s",
+    )
     ap.add_argument("--budget-s", type=float, default=BUDGET_S)
     ap.add_argument(
         "--timeout-s", type=float, default=TIMEOUT_S, help="per program run"
     )
     a = ap.parse_args()
     r = run(a)
-    if r["made"] or r["failed"] or r["given_up"]:
+    if r["made"] or r["copied"] or r["failed"] or r["given_up"]:
         print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), r, flush=True)
     sys.exit(bool(r["failed"] or r["given_up"]))
 

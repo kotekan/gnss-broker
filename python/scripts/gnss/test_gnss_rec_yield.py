@@ -92,6 +92,12 @@ class Yield(Base):
             (y["hour"], y["files"], y["lost_samples"]), (hour, [["a.grd", ""]], None)
         )
         self.assertTrue(y["halves"] and y["chains"])
+        day = os.path.join(self.dir, "day.json")
+        subprocess.run(
+            [sys.executable, ry.__file__, "--add", "--out", day, out, out], check=True
+        )
+        with open(day) as fh:
+            self.assertEqual(json.load(fh), {"hours": [y, y]})
 
 
 if __name__ == "__main__":

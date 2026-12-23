@@ -409,6 +409,8 @@ def check_reduce(out, rec_dir, now, max_run_s=7200.0, max_wait_h=6.0):
         issues.append("%d pieces wait, the oldest %.0f h" % (last["waiting"], last["oldest_waiting_h"]))
     if last["given_up"]:
         issues.append("given up: %s" % ", ".join(last["given_up"][:3]))
+    if last.get("disk"):
+        issues.append("the disk is below rec_reduce.py's floor: no program is started")
     return {"bad": bool(issues), "issues": issues, "waiting": last["waiting"],
             "failed": len(last["failed"])}
 

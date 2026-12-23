@@ -94,6 +94,7 @@ def reduce():
               "a short wait and a failure that is tried again are not")
         check(look(waiting=9, oldest_waiting_h=7.0)["bad"], "a long wait is")
         check(look(given_up=["yield_20261223T01.json"])["bad"], "so is a piece given up")
+        check(look(disk=True)["bad"], "and a disk below the floor")
     finally:
         shutil.rmtree(d)
 
