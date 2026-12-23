@@ -202,10 +202,13 @@ gnss_component() {
         # --protect: the bright sources (protect_sources.py) go to the GPUs whose config has
         # lane_protect (none without the manifest's n2-project-lane-protect): inert elsewhere.
         # GNSS_LANE_MODEL: the emitters no chain tracks (model_sources.py) for lane_model GPUs.
+        # A GPU with lane_plan_buf gets no lanes, only the rest; GNSS_LANE_TO_PLANNED=1 (a
+        # drop-in) posts it the lanes too (--lanes-to-planned).
         GNSS_EXEC=("$GNSS_VENV/bin/python" -u "$GNSS_K/scripts/gnss/site/lane_relay.py" run
                    --status "$GNSS_OBS_OUT/lane_relay" --protect
                    ${GNSS_LANE_INST_PHASE:+--inst-phase "$GNSS_LANE_INST_PHASE"}
-                   ${GNSS_LANE_MODEL:+--model "$GNSS_LANE_MODEL"})
+                   ${GNSS_LANE_MODEL:+--model "$GNSS_LANE_MODEL"}
+                   ${GNSS_LANE_TO_PLANNED:+--lanes-to-planned})
         ;;
 
     navrelay)

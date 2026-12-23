@@ -45,6 +45,11 @@
        "model" (lane_model_measure_every) see them transmitting: those GPUs get every entry,
        decoys and "apply" included; the others get the group's satellites without the gate,
        as before. DIR/current.json's "gate" holds each gated satellite's state and score.
+       A GPU whose config has lane_plan_buf takes its lanes from the gather's lane plan
+       (docs/CHORD_FLEET_LANE_PLAN.md) and does not use the posted ones (GnssN2Project
+       fleet_on), so its set_lanes carries "lanes": [] and the rest as above, at the same
+       cadence. While every receiver takes the plan and no model group is gated, get_lanes is
+       not read. --lanes-to-planned posts the lanes to those GPUs too.
   show One cycle, printed: per GPU what it serves and what it would receive. Nothing posted.
 
 Under the fleet manifest's comb-worst-case (one node config for any comb) the node table's
@@ -223,6 +228,8 @@ class Gpu:
         self.name = "%s/%d" % (node, gpu)
         self.source = stage.get("source", "eigen") != "eigen"
         self.receiver = bool(stage.get("fleet_lanes", False))
+        # lane_plan_buf: its lanes come from the gather's lane plan, not set_lanes
+        self.plan = bool(stage.get("lane_plan_buf"))
         # lane_protect: its set_lanes carries the protected sources (--protect)
         self.protect = bool(stage.get("lane_protect", False))
         # lane_model: its set_lanes carries the modelled emitters (--model)
@@ -387,6 +394,7 @@ class Relay:
         # gated groups: the fleet's measurements this cycle, {name: (n, z2)}; per GPU the last
         # read and whether a model list has reached it since (the node then restarted its sums)
         self.model_stats, self.model_last, self.model_reset = {}, {}, {}
+        self.lanes_to_planned = bool(getattr(a, "lanes_to_planned", False))
         self.pool = concurrent.futures.ThreadPoolExecutor(max(4, 2 * len(self.units)))
         log(
             "lane relay: %d GPU(s), %d source(s), %d receiver(s); transfers %s"
@@ -401,6 +409,19 @@ class Relay:
                 or "(none: nothing will be posted)",
             )
         )
+        planned = [u.name for u in self.units if u.receiver and u.plan]
+        if planned:
+            log(
+                "lane relay: %s take the gather's lane plan: %s"
+                % (
+                    ", ".join(planned),
+                    (
+                        "lanes posted anyway (--lanes-to-planned)"
+                        if self.lanes_to_planned
+                        else "no lanes posted to them"
+                    ),
+                )
+            )
         if self.psrc is not None:
             log(
                 "lane relay: protecting %s above %.1f Jy apparent, to %s"
@@ -491,6 +512,21 @@ class Relay:
             if res != u.combs:
                 log("comb %s: %s -> %s" % (u.name, u.combs or "-", res))
                 u.set_combs(res)
+
+    def lanes_for(self, u):
+        """Whether u's set_lanes carries lanes: not when it takes the gather's lane plan,
+        unless --lanes-to-planned."""
+        return getattr(self, "lanes_to_planned", False) or not getattr(u, "plan", False)
+
+    def reads_lanes(self):
+        """Whether a cycle reads get_lanes: some receiver gets lanes, or a gated model group
+        needs the GPUs' measurements of it."""
+        if any(getattr(u, "receiver", False) and self.lanes_for(u) for u in self.units):
+            return True
+        return any(
+            "grp" in s and s["grp"].gate is not None
+            for s in getattr(self, "msrc", None) or []
+        )
 
     def collect(self):
         """Every source's lanes: {(chain, prn): (lane, source Gpu)}, the best coherence, and
@@ -585,11 +621,18 @@ class Relay:
             out.append("model")
         return out
 
+    def phase_key(self):
+        """The phase field as a string to compare with phase_sent, made once per table."""
+        if getattr(self, "_phase_of", None) is not self.phase:
+            self._phase_of = self.phase
+            self._phase_key = json.dumps(self.phase, sort_keys=True)
+        return self._phase_key
+
     def phase_due(self, u):
         """The phase field to send u this cycle, or None."""
         if self.phase is None:
             return None
-        key = json.dumps(self.phase, sort_keys=True)
+        key = self.phase_key()
         last = self.phase_sent.get(u.name)
         if last and last[0] == key and time.monotonic() - last[1] < PHASE_REPOST_S:
             return None
@@ -763,10 +806,15 @@ class Relay:
             body["model"] = model_for(u, model)
         return body
 
-    def cycle(self, post=True):
+    def cycle(self, post=True, t=None):
+        """One cycle; the protected and modelled sources are placed at unix time t (now)."""
         t0 = time.monotonic()
         self.refresh_combs(t0)
-        best, src_status, powers = self.collect()
+        lanes_read = self.reads_lanes()
+        if lanes_read:
+            best, src_status, powers = self.collect()
+        else:
+            best, src_status, powers = {}, {}, {}
         bright = bright_lanes(best, powers, self.bright_db) if self.bright else set()
         inst = None
         if time.monotonic() - self.inst_t >= self.a.inst_period:
@@ -793,9 +841,10 @@ class Relay:
                         % self.phase_why,
                         ERR_EVERY_S,
                     )
-        self.protect = self.make_protect()
-        self.gate_update()
-        self.model = self.make_model()
+        t = time.time() if t is None else t
+        self.protect = self.make_protect(t)
+        self.gate_update(t)
+        self.model = self.make_model(t)
         withheld = self.withhold()
         rx_status = {}
         if post:
@@ -805,7 +854,7 @@ class Relay:
                     u,
                     self.body_for(
                         u,
-                        best,
+                        best if self.lanes_for(u) else {},
                         inst,
                         bright,
                         self.phase_due(u),
@@ -821,10 +870,7 @@ class Relay:
                 body = next(b for v, b in jobs if v is u)
                 n_sent = len(body["lanes"])
                 if "error" not in r and "inst_phase" in body:
-                    self.phase_sent[u.name] = (
-                        json.dumps(body["inst_phase"], sort_keys=True),
-                        time.monotonic(),
-                    )
+                    self.phase_sent[u.name] = (self.phase_key(), time.monotonic())
                 if "error" in r:
                     rx_status[u.name] = {"error": r["error"], "sent": n_sent}
                     self.rl(
@@ -836,9 +882,12 @@ class Relay:
                     rx_status[u.name] = {"sent": n_sent, "ready": bool(r.get("ready"))}
                     if "model" in body:
                         self.model_reset[u.name] = True
+                if not self.lanes_for(u):
+                    rx_status[u.name]["plan"] = True
         status = {
             "t": time.time(),
             "cycle_s": round(time.monotonic() - t0, 3),
+            "lanes_read": lanes_read,
             "sources": src_status,
             "lanes": [
                 {
@@ -903,18 +952,27 @@ class Relay:
                 for v in status["receivers"].values()
                 if "error" not in v
             ]
-            self.rl(
-                "cycle",
-                "sources %d ok / %d, %d lane(s) in %d band(s); posted to %d/%d receiver(s)"
-                " (%s lanes each), inst delays from %d instance(s); %.2f s"
-                % (
+            if status["lanes_read"]:
+                read = "sources %d ok / %d, %d lane(s) in %d band(s)" % (
                     sum("error" not in v for v in status["sources"].values()),
                     len(status["sources"]),
                     len(status["lanes"]),
                     len({l["tag"] for l in status["lanes"]}),
+                )
+            else:
+                read = "get_lanes not read (every receiver takes the lane plan)"
+            protect = (status["protect"] or {}).get("sent")
+            self.rl(
+                "cycle",
+                "%s; posted to %d/%d receiver(s) (%s lanes each; protect %s, model %s),"
+                " inst delays from %d instance(s); %.2f s"
+                % (
+                    read,
                     len(sent),
                     len(status["receivers"]),
                     ("%d-%d" % (min(sent), max(sent))) if sent else "-",
+                    "-" if protect is None else len(protect),
+                    "-" if status["model"] is None else len(status["model"]),
                     self.inst_n,
                     status["cycle_s"],
                 ),
@@ -925,23 +983,23 @@ class Relay:
             time.sleep(max(0.05, self.a.period - (time.monotonic() - t0)))
 
     def show(self):
-        status = self.cycle(post=False)
-        best, _, powers = self.collect()
+        self.cycle(post=False)
+        best, sources, powers = self.collect()
         bright = bright_lanes(best, powers, self.bright_db) if self.bright else set()
         print("sources:")
-        for name, v in sorted(status["sources"].items()):
+        for name, v in sorted(sources.items()):
             print("  %-8s %s" % (name, v))
-        print("lanes (%d):" % len(status["lanes"]))
-        for l in status["lanes"]:
+        print("lanes (%d):" % len(best))
+        for (tag, prn), (L, src) in sorted(best.items()):
             print(
                 "  %-6s %3d  from %-8s coh %.3f  freq_id %d%s"
                 % (
-                    l["tag"],
-                    l["prn"],
-                    l["from"],
-                    l["coh"],
-                    l["freq_id"],
-                    "  BRIGHT" if l["bright"] else "",
+                    tag,
+                    prn,
+                    src.name,
+                    L["coh"],
+                    L["freq_id"],
+                    "  BRIGHT" if (tag, prn) in bright else "",
                 )
             )
         print("receivers:")
@@ -950,10 +1008,11 @@ class Relay:
                 continue
             body = self.body_for(u, best, None, bright, keep=self.nearest(best))
             print(
-                "  %-8s %2d lane(s): %s"
+                "  %-8s %2d lane(s)%s: %s"
                 % (
                     u.name,
                     len(body["lanes"]),
+                    "" if self.lanes_for(u) else " (takes the lane plan: not posted)",
                     ", ".join(l["id"].split("/")[-1] for l in body["lanes"]),
                 )
             )
@@ -1012,6 +1071,12 @@ def main():
         "--model",
         default="",
         help="JSON list of emitters no chain tracks (model_sources.py), posted to lane_model GPUs",
+    )
+    ap.add_argument(
+        "--lanes-to-planned",
+        action="store_true",
+        help="post lanes also to the GPUs that take the gather's lane plan (lane_plan_buf), "
+        "which do not use them",
     )
     ap.add_argument("--status", help="directory for current.json")
     ap.add_argument("--once", action="store_true", help="run: one cycle")
