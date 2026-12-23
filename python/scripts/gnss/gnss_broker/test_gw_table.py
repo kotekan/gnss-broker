@@ -46,6 +46,29 @@ def _rec(prn, name, t0, t1):
     )
 
 
+def _pass_rec(prn, name, t1=600.0):
+    """A satellite 1200 km up on a circular orbit, 400 km off the zenith of the site at T0 + 300 s."""
+    rx = ge._ecef_of_llh(LAT, LON, ALT)
+    r0 = math.sqrt(sum(x * x for x in rx))
+    u = [x / r0 for x in rx]
+    n = math.hypot(u[0], u[1])
+    e = [-u[1] / n, u[0] / n, 0.0]
+    c = [u[1] * e[2] - u[2] * e[1], u[2] * e[0] - u[0] * e[2], u[0] * e[1] - u[1] * e[0]]
+    R = r0 + 1.2e6
+    q = 400e3 / R
+    u = [math.cos(q) * a + math.sin(q) * b for a, b in zip(u, c)]
+    w = math.sqrt(3.986004418e14 / R**3)
+    rec = _rec(prn, name, 0.0, t1)
+    ang = [w * (k * 10.0 - 300.0) for k in range(len(rec["pos"]))]
+    rec["pos"] = [
+        [R * (math.cos(a) * x + math.sin(a) * y) for x, y in zip(u, e)] for a in ang
+    ]
+    rec["vel"] = [
+        [R * w * (math.cos(a) * y - math.sin(a) * x) for x, y in zip(u, e)] for a in ang
+    ]
+    return rec
+
+
 TABLE = [_rec(p, "DIGUI-%d" % p, 0.0, 300.0) for p in (11, 12, 13, 14)] + [
     _rec(11, "DIGUI-99", 600.0, 900.0)
 ]
@@ -162,6 +185,66 @@ class TestStore(unittest.TestCase):
         self.assertAlmostEqual(_sky(st, 700.0)[11][4], got[11][4], places=12)  # held
         st["held_by"] = {"chain": set()}
         self.assertAlmostEqual(_sky(st, 700.0)[11][4], got[11][4] + 2e-6, places=12)
+
+    def _tracked(self, first, *rest, t_s=300.0):
+        """PRN 11's (Doppler, clock) at T0 + t_s after each of the tables, tracked from the
+        first on."""
+        out = []
+        st = None
+        for k, rec in enumerate((first,) + rest):
+            _write(self.path, [rec], 1000.0 * (k + 1))
+            if st is None:
+                st = sky.gw_store(ge, self.path)
+                st["held_by"] = {"chain": {11}}
+            v = _sky(st, t_s)[11]
+            out.append((v[0], v[4]))
+        return out
+
+    def test_a_tracked_satellite_follows_the_standalones_terms(self):
+        # DIGUI-170, 2026-12-23: the first-lock term, then the fitted shifts of 06:09, 06:11 and
+        # 06:13. Near culmination the shift is worth ~2 m/s of range rate.
+        base = _pass_rec(11, "DIGUI-170")
+        first = dict(base, corr=dict(src="site-first-lock", along_dt_s=0.0, clk_s=0.0))
+        fits = [
+            dict(base, corr=dict(src="site-stream", along_dt_s=d, clk_s=1e-6))
+            for d in (0.074, 0.085, 0.097)
+        ]
+        got = self._tracked(first, *fits)
+        want = [self._tracked(r)[0] for r in [first] + fits]
+        self.assertEqual(got, want)
+        self.assertGreater(abs(got[3][0] - got[0][0]), 8.0)  # Hz: 2 m/s at 1202 MHz
+        self.assertFalse(any("keep their previous" in m for m in self.logs))
+
+    def test_a_fitted_term_is_not_given_up_for_a_first_lock_one(self):
+        base = _pass_rec(11, "DIGUI-170")
+        fit = dict(base, corr=dict(src="site-stream", along_dt_s=0.09, clk_s=1e-6))
+        first = dict(base, corr=dict(src="site-first-lock", along_dt_s=0.0, clk_s=2e-6))
+        newer = dict(base, corr=dict(src="site-stream", along_dt_s=0.095, clk_s=1e-6))
+        got = self._tracked(fit, first, newer)
+        self.assertEqual(got[1], got[0])
+        self.assertEqual(got[2], self._tracked(newer)[0])
+        # Another satellite's first lock on the same code holds nothing.
+        fit, first = dict(fit, catnum=1), dict(first, catnum=2)
+        self.assertEqual(self._tracked(fit, first)[1], self._tracked(first)[0])
+
+    def test_a_tracked_satellite_takes_an_arc_but_not_the_bare_elements(self):
+        base = _pass_rec(11, "DIGUI-170")
+        fit = dict(base, corr=dict(src="site-stream", along_dt_s=0.09, clk_s=1e-6))
+        got = self._tracked(fit, base)
+        self.assertEqual(got[1], got[0])
+        for source in ("nav", "own"):
+            arc = dict(base, source=source, clk_s=-3e-6)
+            got = self._tracked(fit, arc)
+            self.assertEqual(got[1], self._tracked(arc)[0])
+
+    def test_an_occasional_correction_is_still_held(self):
+        base = _pass_rec(11, "CENTISPACE")
+        old, new = (
+            dict(base, corr=dict(src="live", along_dt_s=d, clk_s=0.0))
+            for d in (0.0, 0.09)
+        )
+        got = self._tracked(old, new)
+        self.assertEqual(got[1], got[0])
 
     def test_tracked_is_seeded_and_showing_signal(self):
         gone = [(0.0, 4.0, PRESENT), (6.0, None, ABSENT), (12.0, None, ABSENT)]

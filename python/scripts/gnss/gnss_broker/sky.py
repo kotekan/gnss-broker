@@ -383,7 +383,7 @@ def gw_store(ge, path, sysc="W"):
 def gw_refresh(state, now, t_gpst=None):
     """Reload a gw_store's table when its file's mtime changes. A failed read keeps the last
     table, and a file that fails to load is not read again until it changes. A satellite a
-    chain is tracking keeps corrected records from before the reload while it shows signal
+    chain is tracking may keep its records from before the reload while it shows signal
     (_gw_hold)."""
     path = state["gw_path"]
     try:
@@ -419,28 +419,57 @@ def gw_refresh(state, now, t_gpst=None):
     _gw_hold(state, t_gpst)
 
 
-def _corrected_at(recs, t_gpst):
-    """True if a record of `recs` carries a correction ("corr") and covers t_gpst (to a minute;
-    any record when t_gpst is None). A code is shared by several satellites, each with its own
-    records, and only the one in the sky now counts."""
-    return any(
-        "corr" in r
-        and (t_gpst is None or r["t0_gpst"] - 60.0 <= t_gpst <= r["t1_gpst"] + 60.0)
+def _covering(recs, t_gpst):
+    """The records of `recs` that cover t_gpst (to a minute; all of them when t_gpst is None). A
+    code is shared by several satellites, each with its own records, and only the one in the sky
+    now counts."""
+    return [
+        r
         for r in recs
+        if t_gpst is None or r["t0_gpst"] - 60.0 <= t_gpst <= r["t1_gpst"] + 60.0
+    ]
+
+
+def _corr_src(r):
+    return str((r.get("corr") or {}).get("src", ""))
+
+
+def _holds(old, new, t_gpst):
+    """True if a tracked satellite keeps its records `old` when the table offers `new`
+    (_gw_hold)."""
+    old, new = _covering(old, t_gpst), _covering(new, t_gpst)
+    if not any("corr" in r for r in old + new):
+        return False
+    fitted = {r.get("catnum") for r in old if _corr_src(r) == "site-stream"}
+    if any(
+        _corr_src(r) == "site-first-lock" and r.get("catnum") in fitted for r in new
+    ):
+        return True
+    return not any(
+        r.get("source") in ("nav", "own") or _corr_src(r).startswith("site")
+        for r in new
     )
 
 
 def _gw_hold(state, t_gpst=None):
     """state["eph"] from the last table read (state["eph_file"]), except for the satellites a
     chain is tracking (state["held_by"]: chain -> PRNs seeded and showing signal, set by the
-    almanac stage each cycle, almanac.tracked_prns) whose records for the present time
-    (t_gpst) carry a correction ("corr") before or after the reload (_corrected_at): those
-    keep the records they had. The table is rewritten as
-    per-pass corrections arrive (kotekan scripts/gnss/site/cs_corr_apply.py), and a mid-pass
-    correction steps the model's Doppler by up to ~17 Hz; a satellite showing signal keeps its
-    model, and one that is not seeded or has lost its signal takes the newest correction at
-    once. Records with no correction are never held: a GuoWang satellite's decoded arc is good
-    for ten minutes and gw_nav_table.py writes the next one every five."""
+    almanac stage each cycle, almanac.tracked_prns) that keep the records they had. A satellite
+    that is not seeded or has lost its signal takes the newest records at once. For a tracked one,
+    by its records for the present time (t_gpst; _holds):
+
+    - No correction ("corr") before or after the reload: the new records.
+    - A correction made once in a while (kotekan scripts/gnss/site/cs_corr_apply.py), which steps
+      the model's Doppler by up to ~17 Hz in mid-pass: held.
+    - The standalone's terms (corr.src "site..."), refreshed every second or two and meant to be
+      followed: the new records. The first of a pass is a clock with no along-track shift
+      ("site-first-lock"); kept through the pass, its range rate goes wrong by the shift times the
+      range acceleration (2 m/s for 0.09 s). A fitted term ("site-stream") is not given up for a
+      first-lock one.
+    - A decoded arc or an own-orbit record (source "nav", "own"): the new records. An arc is good
+      for ten minutes, and gw_nav_table.py writes the next one every five.
+    - A corrected record that would go back to the elements alone (the standalone's terms
+      stopped): held."""
     new = state.get("eph_file")
     if new is None:
         return
@@ -452,7 +481,7 @@ def _gw_hold(state, t_gpst=None):
     for key, recs in state["eph"].items():
         if key[1] not in held or recs is new.get(key):
             continue
-        if _corrected_at(recs, t_gpst) or _corrected_at(new.get(key, ()), t_gpst):
+        if _holds(recs, new.get(key, ()), t_gpst):
             old[key] = recs
     eph = new
     if old:
