@@ -153,6 +153,27 @@ class SenderClock(unittest.TestCase):
         self.assertIsNone(c())
 
 
+class SiteChecksAlone(unittest.TestCase):
+    """--site-checks without --site-live: the sender checks reach a table that has no terms."""
+
+    def test_a_table_with_no_terms_is_corrected(self):
+        terms, checks, sats = T.site_checks(live([sat()]), None, NOW)
+        self.assertEqual((terms, checks), ([], []))
+        doc = T.build(dict(records=[own(G0, G0 + 600)]), [], terms, checks, 0.0, sats, NOW)
+        self.assertEqual(doc["records_corr"][0]["corr"]["src"], "site arc history")
+        self.assertEqual(doc["records"], [T.SENTINEL])
+
+    def test_the_stream_terms_are_kept(self):
+        t = [term(G0, G0 + 300)]
+        self.assertIs(T.site_checks(live([sat()]), t, NOW)[0], t)
+
+    def test_a_stale_file_gives_nothing(self):
+        terms, checks, sats = T.site_checks(
+            live([sat()], age_s=T.SITE_STALE_S + 1), None, NOW
+        )
+        self.assertEqual((terms, checks, sats), ([], [], {}))
+
+
 class SiteTerms(unittest.TestCase):
     def test_pass_term_beats_prior(self):
         r = rec(G0, G0 + 600)
