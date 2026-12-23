@@ -317,6 +317,10 @@ def check_cube(spool, max_fold_age, loop_log):
     }
 
 
+# What the rec check keeps in the status for its next look, and no line of the log needs.
+REC_MEMORY = ("sent", "records")
+
+
 def rose(now, was):
     """{name: how much each counter rose} since the last look, without those that did not. kotekan
     leaves out a counter that was never raised, so a missing one is 0; if any fell, the process
@@ -360,7 +364,7 @@ def check_senders(rec, sent, off):
         if node not in off and (short or (node in nodes and k not in on and r.get("off"))):
             issues.append("%s: %s" % (k, ", ".join("%s %d" % x for x in sorted(r.items()))))
     now = time.time()
-    sent = {k: t for k, t in {**sent, **{k: now for k in on}}.items() if k.split("/")[0] not in off}
+    sent = {k: t for k, t in {**sent, **{k: round(now) for k in on}}.items() if k.split("/")[0] not in off}
     return {"bad": bool(issues), "sending": len(on), "issues": issues, "sent": sent}
 
 
@@ -638,7 +642,7 @@ def main():
     for name in ("cube", "rec"):
         for part, r in st[name].items():
             bad_now[name + " " + part] = (
-                r["bad"], json.dumps({x: y for x, y in r.items() if x != "bad"}))
+                r["bad"], json.dumps({x: y for x, y in r.items() if x not in ("bad", *REC_MEMORY)}))
     was = prev.get("bad") or {}
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     with open(a.log, "a") as f:
