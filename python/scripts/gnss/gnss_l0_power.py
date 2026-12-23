@@ -41,13 +41,50 @@ def _unix(s):
     return calendar.timegm(time.strptime(s, "%Y-%m-%dT%H:%M:%SZ"))
 
 
-# (signal, from unix s, kind). The last entry at or before a row's time holds. A signal not listed is refused.
-KIND = {
-    "cs_1176": [(0, 0)],  # nothing shorter than a record to remove
-    # site data signs to the nodes from the relay of 12-12 01:25Z (53c29de0351); which satellites and records
-    # took them is not in L0
-    "gw_1202": [(0, 1), (_unix("2026-12-12T01:25:00Z"), 2)],
+# {signal: [(from unix s, kind)]}. The last entry at or before a row's time holds. A signal not listed is refused.
+# 0: the replica has no data symbols shorter than a record (a pilot, or symbols that long), nothing to remove.
+# 1: it has them and the node was sent none: the power reads low.
+# 2: NOT KNOWN per row: the nav-symbol relay sends this signal's symbols (scripts/gnss/site/nav_symbol_relay.py
+#    SIG_DESC, from the commit named), but which satellites and records took them is not in the cube's frames.
+# Dates of 2: when the relay's table gained the signal. PROVISIONAL: which chains are 0 and which 1 is taken from
+# the signal names (pilot components 0; L1 C/A, SBAS L1 1), to be checked against the chains' descriptors.
+_RELAY = {
+    "2026-12-09T04:05:00Z": (
+        "gps_l2c",
+        "qzss_l2c",
+        "bds_b2b",
+        "bds_b3i",
+        "glo_l2p",
+        "qzss_l6d",
+        "qzss_l6e",
+    ),
+    "2026-12-10T18:20:00Z": ("glo_l2of", "glo_l1of"),
+    "2026-12-12T01:25:00Z": ("gw_1202",),
+    "2026-12-12T02:06:00Z": ("sbas_l5",),
+    "2026-12-21T02:30:00Z": ("bds_b1i",),
 }
+KIND = {s_: [(0, 1), (_unix(t_), 2)] for t_, ss in _RELAY.items() for s_ in ss}
+KIND.update({s_: [(0, 1)] for s_ in ("gps_l1ca", "sbas_l1")})
+KIND.update(
+    {
+        s_: [(0, 0)]
+        for s_ in (
+            "cs_1176",
+            "gps_l5",
+            "gal_e5a",
+            "bds_b2a",
+            "gal_e5b",
+            "glo_l3oc",
+            "gal_e6",
+            "gps_l2pw",
+            "glo_l2oc",
+            "gal_e1c",
+            "bds_b1c",
+            "gps_l1c",
+            "qzss_l5",
+        )
+    }
+)
 
 
 def kind_at(signal, t):
@@ -123,8 +160,43 @@ def dirs_table(t0, t1, out, archive=ARCHIVE):
     return rd.Table(out), used
 
 
-def directions(tab, sysc, prn, t):
-    """u [row, 3], catnum, found (bool) for rows (prn, t): Table.at for arrays (the higher satellite of a code)."""
+def kept_tables(d, t0, t1):
+    """[(from, to, Table)] of the live direction tables kept under d/<day>/dirs_<unix ms>.bin that serve
+    t0..t1: each for the times from its making to the next one's (the first also for what is before it).
+    """
+    got = []
+    for day in sorted(
+        {time.strftime("%Y%m%d", time.gmtime(x)) for x in (t0 - 600, t1 + 600)}
+    ):
+        for p in glob.glob(os.path.join(d, day, "dirs_*.bin")):
+            got.append((int(os.path.basename(p)[5:-4]) / 1e3, p))
+    got.sort()
+    use = [g for g in got if t0 - 600 <= g[0] <= t1 + 300]
+    out = []
+    for i, (made, p) in enumerate(use):
+        try:
+            tab = rd.Table(p)
+        except (OSError, ValueError):
+            continue
+        end = use[i + 1][0] if i + 1 < len(use) else np.inf
+        out.append((-np.inf if not out else made, end, tab))
+    return out
+
+
+def directions(tabs, sysc, prn, t):
+    """u [row, 3], catnum, found for rows (prn, t) from [(from, to, Table)]: each table serves its own span."""
+    u = np.zeros((len(t), 3))
+    cat = np.zeros(len(t), np.int64)
+    found = np.zeros(len(t), bool)
+    for t_from, t_to, tab in tabs:
+        m = np.flatnonzero((t >= t_from) & (t < t_to))
+        if len(m):
+            u[m], cat[m], found[m] = directions_one(tab, sysc, prn[m], t[m])
+    return u, cat, found
+
+
+def directions_one(tab, sysc, prn, t):
+    """The same from one table: Table.at for arrays (the higher satellite of a code)."""
     u = np.zeros((len(t), 3))
     cat = np.zeros(len(t), np.int64)
     found = np.zeros(len(t), bool)
@@ -174,9 +246,62 @@ def _runs(m):
     return list(zip(lo.tolist(), hi.tolist()))
 
 
-def l0_halves(root, signal, t0, t1, tab, pace):
-    """The rows of [t0, t1) of every sender of one signal, as gnss_rec_power.reduce_halves takes them."""
+def half_of(signal, tt, d, tabs):
+    """Rows of one sender (tt = window starts; d: incoh, energy, w, prn) as reduce_halves takes them. The one
+    step from archive rows to the sums' input, whatever the rows come from."""
     sysc = rd.SYSTEMS[signal.split("_")[0]]
+    prn = np.asarray(d["prn"]).astype(np.int64)
+    u, cat, found = directions(tabs, sysc, prn, tt + 0.5 * T_WIN)
+    return dict(
+        t=tt,
+        win=np.full(len(tt), T_WIN),
+        power=np.asarray(d["incoh"], np.float64),
+        energy=np.asarray(d["energy"], np.float64),
+        n=np.rint(d["w"]).astype(np.int64),
+        prn=prn,
+        catnum=cat,
+        flags=np.where(found, 0, rr.NO_DIRECTION).astype(np.int64),
+        u=u,
+        kind=kind_at(signal, tt),
+        split=0,
+    )
+
+
+def add_half(out, k, e):
+    if (
+        k in out
+    ):  # more rows of a sender: a second file of the day, or another flush of the fold
+        o = out[k]
+        e = {q: (np.concatenate([o[q], e[q]]) if q != "split" else 0) for q in e}
+    out[k] = e
+
+
+def spool_halves(root, signal, label, t0, t1, tabs):
+    """The same from the fold's spool (gnss_cube_power.py): <root>/<YYYYmmddTHH>/<signal>/<sender>.*.npz."""
+    out, files, problems = {}, [], []
+    for p in sorted(glob.glob("%s/%s/%s/*.npz" % (root, label, signal))):
+        try:
+            with np.load(p) as z:
+                d = {q: z[q] for q in ("incoh", "energy", "w", "prn")}
+                t, fid = z["t"], z["freq_id"]
+                node, half = str(z["node"]), int(z["half"])
+        except (OSError, ValueError, KeyError) as e:
+            problems.append("%s: %s" % (p, e))
+            continue
+        m = (t >= t0) & (t < t1)
+        files.append(os.path.basename(p))
+        if m.any():
+            d = {q: v[m] for q, v in d.items()}
+            add_half(
+                out,
+                (node, half, tuple(int(x) for x in fid)),
+                half_of(signal, t[m], d, tabs),
+            )
+    return out, files, problems
+
+
+def l0_halves(root, signal, t0, t1, tabs, pace):
+    """The rows of [t0, t1) of every sender of one signal, as gnss_rec_power.reduce_halves takes them."""
     days = sorted({time.strftime("%Y%m%d", time.gmtime(x)) for x in (t0, t1 - 1e-3)})
     out, files, problems = {}, [], []
     for day in days:
@@ -214,31 +339,8 @@ def l0_halves(root, signal, t0, t1, tab, pace):
                 problems.append("%s: %s" % (p, e))
                 continue
             files.append(p[len(root) + 1 :])
-            tt = t[m]
-            prn = d["prn"].astype(np.int64)
-            u, cat, found = directions(tab, sysc, prn, tt + 0.5 * T_WIN)
-            e = dict(
-                t=tt,
-                win=np.full(len(tt), T_WIN),
-                power=np.asarray(d["incoh"], np.float64),
-                energy=np.asarray(d["energy"], np.float64),
-                n=np.rint(d["w"]).astype(np.int64),
-                prn=prn,
-                catnum=cat,
-                flags=np.where(found, 0, rr.NO_DIRECTION).astype(np.int64),
-                u=u,
-                kind=kind_at(signal, tt),
-                split=0,
-            )
             k = (node, half, tuple(int(x) for x in lo_f))
-            if (
-                k in out
-            ):  # a second file of the day for this sender (a change of geometry)
-                o = out[k]
-                e = {
-                    q: (np.concatenate([o[q], e[q]]) if q != "split" else 0) for q in e
-                }
-            out[k] = e
+            add_half(out, k, half_of(signal, t[m], d, tabs))
     return out, files, problems
 
 
@@ -246,15 +348,26 @@ def piece(a):
     t0 = calendar.timegm(time.strptime(a.hour, "%Y-%m-%dT%H"))
     t1 = t0 + 3600
     T = time.time()
-    with tempfile.TemporaryDirectory() as tmp:
-        tab, used = dirs_table(t0, t1, os.path.join(tmp, "dirs.bin"), a.archive)
+    if a.dirs_kept:
+        tabs = kept_tables(a.dirs_kept, t0, t1)
+        used = dict(kept=a.dirs_kept, tables=len(tabs))
+        if not tabs:
+            sys.exit(
+                "gnss_l0_power: %s: no kept direction table in %s"
+                % (a.hour, a.dirs_kept)
+            )
+    else:
+        with tempfile.TemporaryDirectory() as tmp:
+            tab, used = dirs_table(t0, t1, os.path.join(tmp, "dirs.bin"), a.archive)
+        tabs = [(-np.inf, np.inf, tab)]
+    label = time.strftime("%Y%m%dT%H", time.gmtime(t0))
     pace = Pace(a.mbps)
     pt = rp.pointing_at(t0)
     with h5py.File(a.out, "w") as h:
         files, problems, rows = [], [], {}
         for sig in a.signal:
             sysc = rd.SYSTEMS[sig.split("_")[0]]
-            if not np.any(tab.tracks["sys"] == sysc.encode()):
+            if not any(np.any(x[2].tracks["sys"] == sysc.encode()) for x in tabs):
                 # without it every row would count as a noise probe and the pedestal would hold signal
                 h.close()
                 os.remove(a.out)
@@ -262,7 +375,10 @@ def piece(a):
                     "gnss_l0_power: %s: the archive gives no orbit of system %s (%s)"
                     % (a.hour, sysc, used)
                 )
-            halves, f, pr = l0_halves(a.l0, sig, t0, t1, tab, pace)
+            if a.spool:
+                halves, f, pr = spool_halves(a.spool, sig, label, t0, t1, tabs)
+            else:
+                halves, f, pr = l0_halves(a.l0, sig, t0, t1, tabs, pace)
             files += f
             problems += pr
             rows[sig] = (
@@ -276,7 +392,7 @@ def piece(a):
             )
         h.attrs.update(
             product="rec_power",
-            source="l0",
+            source="fold" if a.spool else "l0",
             version=rp.VERSION,
             hour=a.hour,
             t0=t0,
@@ -306,6 +422,13 @@ if __name__ == "__main__":
     ap.add_argument("--signal", action="append")
     ap.add_argument("--l0", default=L0)
     ap.add_argument("--archive", default=ARCHIVE)
+    ap.add_argument(
+        "--spool", help="the fold's spool (gnss_cube_power.py) in place of the L0 files"
+    )
+    ap.add_argument(
+        "--dirs-kept",
+        help="the live direction tables kept by gnss_rec_dirs.py --keep, in place of the archive",
+    )
     ap.add_argument("--mbps", type=float, default=12.0)
     a = ap.parse_args()
     if a.dirs:

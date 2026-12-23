@@ -544,6 +544,22 @@ def phase_stage(args, h5py):
         return None
 
 
+def power_stage(args):
+    """The power stage (gnss_cube_power.py) when --power-spool names its directory, else None."""
+    root = getattr(args, "power_spool", None)
+    if not root:
+        return None
+    try:
+        import gnss_cube_power as gpw
+
+        return gpw.PowerSpool(
+            root, log=lambda m: print(m, file=sys.stderr, flush=True)
+        )
+    except Exception as e:  # noqa: BLE001  the fold runs without its side product
+        print(f"power stage OFF for this pass: {e!r}", file=sys.stderr, flush=True)
+        return None
+
+
 def cmd_compact(args):
     h5py = h5py_mod()
     epochs = load_pointings(args.pointings)
@@ -617,6 +633,7 @@ def cmd_compact(args):
     )
 
     stage = phase_stage(args, h5py)
+    power = power_stage(args)
     open_files = {}  # (pointing, sender, day, n_bin, n_elem) -> L0File
     claimed = {}  # plain L0 path -> (n_bin, n_elem) it holds
     stats = dict(frames=0, rows=0, files=0, refused=0, unread=0)
@@ -630,6 +647,8 @@ def cmd_compact(args):
         batch_sources.clear()
         if stage:
             stage.flush()
+        if power:
+            power.flush()
         return n
 
     file_days = set()  # the days the last folded file wrote
@@ -749,6 +768,8 @@ def cmd_compact(args):
             lf.add(h, a, utc)
             if stage:
                 stage.add(h, a, utc, pid, snd, day)
+            if power:
+                power.add(h, a, utc, pid, snd, day)
             stats["frames"] += 1
         if there:
             print(
@@ -812,6 +833,9 @@ def cmd_compact(args):
     if stage:
         stage.close()
         print(stage.summary())
+    if power:
+        power.close()
+        print(power.summary())
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1536,6 +1560,11 @@ def main():
         type=float,
         default=0.0,
         help="the phase stage leaves out windows of satellites below this elevation, deg",
+    )
+    p.add_argument(
+        "--power-spool",
+        help="a directory on this host: also keep each window's incoherent sums there for "
+        "the power maps (gnss_cube_power.py; gnss_l0_power.py --spool makes the pieces)",
     )
     p.set_defaults(fn=cmd_compact)
     p = sub.add_parser("ls", help="completeness of L0 files")
