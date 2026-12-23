@@ -68,6 +68,7 @@ DAY_TIMEOUT_S = 14400.0
 KEEP_H = 2.0
 FLOOR_GB = 1600.0  # between rec_archive's floor (1700) and the receiver's stop (1500)
 CPLX = [sys.executable, "-B", os.path.join(GNSS, "gnss_rec_cplx.py")]
+POWER = [sys.executable, "-B", os.path.join(GNSS, "gnss_rec_power.py")]
 PRODUCTS = [
     {
         "name": "yield",
@@ -77,6 +78,8 @@ PRODUCTS = [
     },
     {"name": "cplx", "signal": "gw_1202", "ext": "h5", "argv": CPLX, "add": True},
     {"name": "cplx", "signal": "cs_1176", "ext": "h5", "argv": CPLX, "add": True},
+    {"name": "power", "signal": "gw_1202", "ext": "h5", "argv": POWER, "add": True},
+    {"name": "power", "signal": "cs_1176", "ext": "h5", "argv": POWER, "add": True},
 ]
 
 

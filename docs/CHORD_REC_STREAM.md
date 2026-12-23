@@ -100,6 +100,7 @@ Products (`PRODUCTS` in `rec_reduce.py`), all in `python/scripts/gnss/`:
 |---|---|---|
 | `yield` | `gnss_rec_yield.py` | per half the windows and records that came and every silent stretch; per chain the rows by kind and by the source of their direction; the voltage samples each node lost |
 | `cplx` (gw_1202, cs_1176) | `gnss_rec_cplx.py` | per satellite, nside-256 pixel, channel and input: the sums of D and Q and of the replica energy (the complex beam maps' input). Its header says how to read them |
+| `power` (gw_1202, cs_1176) | `gnss_rec_power.py` | the noise per 5 min, channel and input from the dark probes; per satellite, pixel, channel and input the signal over that noise, rows whose symbols were not removed kept apart; the 1-s series of the signal summed over channels |
 
 A product is a program that takes `[--signal S] --hour 2026-12-23T16 --out FILE REC_FILE...` and
 `--add --out DAYFILE PIECE...`. Channels of D and Q must be combined with the replica energy as weight.
