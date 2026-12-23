@@ -7176,7 +7176,7 @@ def main():
             "# config/gnss_fleet_chord.yaml), of config/gnss_bad_inputs.json or of REC_SUM_* in the\n"
             "# generator, make it again and restart the service:\n"
             "#   config/gen_chord_gnss_config.py --base config/base/live_config_20260831.json \\\n"
-            "#       --node cx19 --rec-sum-instance --out config/gnss_rec_sum.yaml\n"
+            f"#       --node {args.node} --rec-sum-instance --out config/gnss_rec_sum.yaml\n"
             + yaml.safe_dump(out, default_flow_style=False, sort_keys=True)
         )
         if args.out:
