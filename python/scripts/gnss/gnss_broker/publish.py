@@ -199,6 +199,9 @@ class FleetPublisher:
                 if asked is None and len(segs) >= 2 and segs[-1] in _EPS:
                     asked = segs[-2]
                 unknown = None
+                # The answer is put together under the lock, which every chain needs to publish,
+                # and turned into text after it: the stores are replaced whole, and the two
+                # changed in place (_joint, _dark) are copied.
                 with pub._lock:
                     if (
                         asked is not None
@@ -212,40 +215,38 @@ class FleetPublisher:
                         # band, record length, ...; see register), so one viewer instance
                         # builds its table from what is actually running.
                         _w = pub.iface
-                        body = json.dumps(
-                            [
-                                (
-                                    pub._chains[c]["desc"]
-                                    if _w is None
-                                    else dict(
-                                        pub._chains[c]["desc"],
-                                        iface=_w.chain_summary(c),
-                                    )
+                        out = [
+                            (
+                                pub._chains[c]["desc"]
+                                if _w is None
+                                else dict(
+                                    pub._chains[c]["desc"],
+                                    iface=_w.chain_summary(c),
                                 )
-                                for c in pub._order
-                            ]
-                        ).encode()
+                            )
+                            for c in pub._order
+                        ]
                     elif p.endswith("get_iface"):
                         # Receiver-wide: the interface watcher's verdict on every origin
                         # (iface_watch.py), whatever the chain selector.
                         _w = pub.iface
-                        body = json.dumps(
+                        out = (
                             _w.snapshot()
                             if _w is not None
                             else {"mode": None, "error": "no interface watcher here"}
-                        ).encode()
+                        )
                     elif p.endswith("get_detections"):
-                        body = json.dumps(pub._collect(ids, "dets")).encode()
+                        out = pub._collect(ids, "dets")
                     elif p.endswith("get_elements"):
                         # One chain asked -> its table directly (the viewer's shape); no
                         # selector -> {chain: table}, so the merged form can never be
                         # mistaken for a single chain's (see the unknown-chain note above).
                         _et = {c: pub._chains[c].get("elem") or {} for c in ids}
-                        body = json.dumps(
+                        out = (
                             _et[ids[0]]
                             if (asked in pub._chains and len(ids) == 1)
                             else _et
-                        ).encode()
+                        )
                     elif p.endswith("get_sky"):
                         # Receiver-wide like get_rf: the sky is not a per-chain quantity, so
                         # the body ignores the chain selector. Shape:
@@ -254,28 +255,27 @@ class FleetPublisher:
                         # as stale rather than as a satellite standing still.
                         # Under pub._lock already (the dispatch holds it), so the
                         # lock-free body: sky_rows would take the same Lock again.
-                        body = json.dumps(pub._sky_rows_locked(time.time())).encode()
+                        out = pub._sky_rows_locked(time.time())
                     elif p.endswith("get_joint"):
                         # Receiver-wide: the shadow joint state (#191 step 2) and, per chain,
                         # what its feed offered, passed and why it held. The body ignores
                         # the chain selector.
-                        body = json.dumps(pub._joint).encode()
+                        out = dict(pub._joint, feed=dict(pub._joint["feed"]))
                     elif p.endswith("get_rf"):
                         # Receiver-wide, so the body ignores the chain selector. `dark` holds
                         # each chain's dark instances, keyed by the tap URLs of `instances`.
-                        body = json.dumps(dict(pub._rf, dark=pub._dark)).encode()
+                        out = dict(pub._rf, dark=dict(pub._dark))
                     elif p.endswith("get_status"):
-                        body = json.dumps(pub._collect(ids, "rows")).encode()
+                        out = pub._collect(ids, "rows")
                     else:
-                        body = json.dumps(pub._collect_meta(ids)).encode()
+                        out = pub._collect_meta(ids)
                 if unknown is not None:
-                    body = json.dumps(
-                        {
-                            "error": "unknown chain",
-                            "asked": unknown[0],
-                            "chains": unknown[1],
-                        }
-                    ).encode()
+                    out = {
+                        "error": "unknown chain",
+                        "asked": unknown[0],
+                        "chains": unknown[1],
+                    }
+                body = json.dumps(out).encode()
                 self.send_response(404 if unknown is not None else 200)
                 self.send_header("Content-Type", "application/json")
                 # The viewer is served from a different origin than this port, so every
