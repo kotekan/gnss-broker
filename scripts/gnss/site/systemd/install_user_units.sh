@@ -5,7 +5,7 @@
 #     sh install_user_units.sh <dir>    only write the units into <dir> (no log dir, no reload),
 #                                       to diff them against what is installed
 #
-# The .service and .target files beside this script are the units, installed as they are but
+# The .service, .target and .slice files beside this script are the units, installed as they are but
 # for one thing: /home/kvand/gnss/kotekan, the checkout they name, becomes the checkout this
 # script is in, so a checkout elsewhere installs units that run its own scripts. They are the
 # canonical form and where the settings are explained, so the installed copies are never
@@ -40,7 +40,7 @@ fi
 
 k=$(printf '%s\n' "$K" | sed 's/[\\&|]/\\&/g')    # a sed replacement
 mkdir -p "$DST"
-for f in "$SRC"/gnss-*.service "$SRC"/gnss-*.target; do
+for f in "$SRC"/gnss-*.service "$SRC"/gnss-*.target "$SRC"/gnss-*.slice; do
     sed "s|/home/kvand/gnss/kotekan/|$k/|g" "$f" > "$DST/$(basename "$f")"
 done
 if [ $# -gt 0 ]; then

@@ -17,7 +17,7 @@ PartOf=gnss-stack.target gnss-broker.service
 Type=simple
 # cx40's node 1 without its isolated cpus (20-23,52-55: only threads kotekan pins itself run
 # there) and without 28-31,60-63 (lent to the site standalone, which has node 0).
-CPUAffinity=16-19 24-27 48-51 56-59
+CPUAffinity=16-19 24-25 48-51 56-57
 # Must exceed the ExecStartPre deadline (GNSS_CHAINS_TIMEOUT_S, default 300 s), or systemd
 # kills the wait.
 TimeoutStartSec=360

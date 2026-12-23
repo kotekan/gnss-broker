@@ -18,7 +18,7 @@ Type=simple
 # which has node 0): the main thread and anything unpinned. The stages' own cpu_affinity in the
 # generated config overrides it per thread; the one-cpu stages there are on the isolated
 # 20-23,52-55.
-CPUAffinity=16-19 24-27 48-51 56-59
+CPUAffinity=16-19 24-25 48-51 56-57
 # GPU 1 (E1:00.0, node 1). In CUDA's default order device 0 is the site standalone's A40, and
 # nothing in the config picks a device.
 Environment=CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1

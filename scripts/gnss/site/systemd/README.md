@@ -1,8 +1,11 @@
 # systemd units for the GNSS infrastructure on `cx40.site.chord-observatory.ca`
 
-The stack ran on the `gnss` VM until 12-15; it runs on cx40's NUMA node 1 (CPUs 16-19, 24-27,
-48-51, 56-59 for the processes, the isolated 20-23 and 52-55 for the kotekan stages pinned one
+The stack ran on the `gnss` VM until 12-15; it runs on cx40's NUMA node 1 (CPUs 16-19, 24-25,
+48-51, 56-57 for the processes, the isolated 20-23 and 52-55 for the kotekan stages pinned one
 to a cpu, GPU 1), beside the site standalone on node 0.
+
+CPUs 26, 27, 58 and 59 (two physical cores) are for offline data reduction: start such a job
+with `../reduce_run.sh NAME COMMAND...`, and pin no unit of the stack there.
 
 **Installed on cx40 as systemd user units** by `install_user_units.sh`, which copies the files
 here into `~/.config/systemd/user` and reloads. The copies differ only in the checkout they

@@ -184,7 +184,7 @@ production directory):
 ```bash
 KOTEKAN_SRC=/home/kvand/gnss/kotekan /home/kvand/gnss/venv/bin/python config/gen_chord_gnss_config.py \
     --base config/base/live_config_20260831.json --node cx19 --cube-archive-instance \
-    --rest-port 12148 --cube-archive-cores 16,17,18,19,24,25,26,27,48,49,50,51,56,57,58,59 \
+    --rest-port 12148 --cube-archive-cores 16,17,18,19,24,25,48,49,50,51,56,57 \
     --cube-archive-dir /var/tmp/kvand-cube/raw --cube-archive-file-name gnss_cube_v2 \
     --out config/generated/chord_gnss_cubearch_vm.yaml
 ```

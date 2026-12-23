@@ -65,7 +65,7 @@ and after each node. All steps, with what to compare: `builds/rec-stream/NODE_DE
 The 10-ms records are never on a disk: the process on cx40 turns and sums them in memory, and its files are the
 products. `scripts/gnss/site/rec_archive.py` is the last step, from cron on cx40:
 
-    */10 * * * * flock -n /var/tmp/gnss-rec/cron.lock nice -n 15 taskset -c 16-19,24-27,48-51,56-59 /usr/bin/python3 /home/kvand/gnss/gnss-broker/scripts/gnss/site/rec_archive.py >> /var/tmp/gnss-logs/rec_archive.log 2>&1
+    */10 * * * * flock -n /var/tmp/gnss-rec/cron.lock nice -n 15 taskset -c 26,27,58,59 /usr/bin/python3 /home/kvand/gnss/gnss-broker/scripts/gnss/site/rec_archive.py >> /var/tmp/gnss-logs/rec_archive.log 2>&1
 
 It copies each finished file, and the direction tables that the rows name, to `/mnt/cs00/data/kvand/gnss_rec` at
 25 MB/s, reads the copy back and compares the SHA-256. Only then may the file on cx40 go: after 48 h, or sooner,

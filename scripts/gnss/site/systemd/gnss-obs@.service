@@ -15,7 +15,7 @@ Environment=GNSS_CHAIN=%i
 Type=simple
 # cx40's node 1 without its isolated cpus (20-23,52-55: only threads kotekan pins itself run
 # there) and without 28-31,60-63 (lent to the site standalone, which has node 0).
-CPUAffinity=16-19 24-27 48-51 56-59
+CPUAffinity=16-19 24-25 48-51 56-57
 # The writers and the broker must run the same code. They are separate processes: a broker
 # restarted with a new published field while the writers run older code publishes that field
 # into nothing. Restart gnss-stack.target, not one unit, to keep them in step.

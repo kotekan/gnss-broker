@@ -1,0 +1,11 @@
+# The offline data reduction on cx40 (reduce_run.sh): its share of the host, whatever runs in it.
+# cx40's user manager has the cpu and memory controllers, not cpuset, so the cpus (26,27,58,59)
+# are each unit's CPUAffinity, which reduce_run.sh sets.
+[Unit]
+Description=CHORD GNSS offline data reduction
+
+[Slice]
+# The realtime stack (weight 100) wins wherever the two meet.
+CPUWeight=20
+MemoryHigh=220G
+MemoryMax=256G

@@ -59,7 +59,7 @@ aggregator:
         aggregator-cores: "20,52"
         # The broker reads detections every 2 s.
         aggregator-pass-interval-s: 1.0
-        aggregator-pool-cores: "24,25,26,27,56,57,58,59"
+        aggregator-pool-cores: "24,25,56,57"
         # Searches beside the L5 one, on the same merged comb:
         # (12-20 KV: dropped GAL_E5A_Q, gal_e5a_search, read by gal_e5a under detectors-monitor
         # for #191 step 1 since 10-18: log-only, ~32% of the aggregator's CPU. Restore it, and

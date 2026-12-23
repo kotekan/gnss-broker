@@ -17,7 +17,7 @@ StartLimitBurst=5
 Type=simple
 # cx40's node 1 without its isolated cpus (20-23,52-55) and without 28-31,60-63 (lent to the site
 # standalone, which has node 0). The config gives its threads the same set.
-CPUAffinity=16-19 24-27 48-51 56-59
+CPUAffinity=16-19 24-25 48-51 56-57
 # No stage here uses a GPU; a binary built with CUDA opens GPU 1 (node 1), not the site
 # standalone's.
 Environment=CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1
