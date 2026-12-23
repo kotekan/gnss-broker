@@ -30,6 +30,57 @@ def last_pass(first, to, ref, **kw):
                 sigma_rate=0.16e-6 / 3600.0, **kw)
 
 
+NOW = 1798060000.0
+
+
+def own(t0, t1, catnum=62973, clk_s=-0.383e-6):
+    return dict(rec(t0, t1, catnum=catnum, prn=1234), clk_s=clk_s, clk_sigma_s=5e-8, source="own")
+
+
+def live(checks, age_s=10.0):
+    return dict(generated_unix=NOW - age_s, sat_checks=checks)
+
+
+def sat(catnum=62973, err_us=1.45, n=2, age_h=1.0):
+    return dict(catnum=catnum, prn=1234, arc_err_us=err_us, n_issues=n, t_unix=NOW - age_h * 3600.0)
+
+
+class SenderClock(unittest.TestCase):
+    """A sender whose broadcast clock the site measured off: DIGUI-13 (62973), 2026-12-23."""
+
+    def build(self, recs, nav=(), checks=(), sats=()):
+        return T.build(dict(records=recs), list(nav), [], list(checks), 0.0, T.site_sats(live(list(sats)), NOW), NOW)
+
+    def test_own_orbit_record_takes_the_measured_error(self):
+        r = self.build([own(G0, G0 + 600)], sats=[sat()])["records_corr"][0]
+        self.assertAlmostEqual(r["clk_s"] + r["corr"]["clk_s"], -0.383e-6 - 1.45e-6, places=12)
+        self.assertEqual((r["corr"]["src"], r["corr"]["n_issues"], r["corr"]["age_h"]), ("site arc history", 2, 1.0))
+        self.assertEqual(r["corr"]["arc_err_us"], 1.45)
+        self.assertEqual(r["clk_sigma_s"], T.SITE_ARC_SIGMA_S)
+
+    def test_only_that_sender_and_only_a_measurement_that_counts(self):
+        for sats in ([sat(catnum=1)], [sat(err_us=0.07)], [sat(n=1)], [sat(age_h=49.0)]):
+            doc = self.build([own(G0, G0 + 600)], sats=sats)
+            self.assertNotIn("corr", doc["records_corr"][0])
+            self.assertEqual(doc["site_corr"]["own"], 0)
+        self.assertEqual(T.site_sats(live([sat()], age_s=T.SITE_STALE_S + 1), NOW), {})
+
+    def test_tle_record_is_left_to_its_term(self):
+        doc = self.build([rec(G0, G0 + 600, catnum=62973)], sats=[sat()])
+        self.assertNotIn("corr", doc["records_corr"][0])
+
+    def test_arc_takes_its_own_check_then_the_history(self):
+        arc = dict(rec(G0, G0 + 700, catnum=62973, prn=1234), source="nav", clk_s=-0.4e-6)
+        chk = lambda e, n: dict(catnum=62973, toe_gpst=G0, n_rows=n, arc_err_us=e)
+        c = lambda **kw: self.build([], nav=[arc], **kw)["records_corr"][0].get("corr")
+        self.assertEqual(c(sats=[sat()])["src"], "site arc history")
+        self.assertEqual(c(sats=[sat()], checks=[chk(1.52, 50)])["src"], "site arc history")  # too few rows yet
+        own_check = c(sats=[sat()], checks=[chk(1.52, 300)])
+        self.assertEqual((own_check["src"], own_check["arc_err_us"]), ("site arc check", 1.52))
+        self.assertIsNone(c(sats=[sat()], checks=[chk(0.05, 300)]))  # this issue measured fine
+        self.assertIsNone(c())
+
+
 class SiteTerms(unittest.TestCase):
     def test_pass_term_beats_prior(self):
         r = rec(G0, G0 + 600)
