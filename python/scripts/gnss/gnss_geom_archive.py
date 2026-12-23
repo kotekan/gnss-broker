@@ -47,6 +47,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import gnss_beam_cube as bc  # noqa: E402
+from gnss_ephemeris import QZSS_L6E_OFFSET, QZSS_PRN_OFFSET  # noqa: E402
 
 GEOM_VERSION = 2
 ARCH = os.environ.get("ORBIT_ARCHIVE_ROOT", "/mnt/cs00/data/kvand/orbit_archive")
@@ -350,6 +351,9 @@ class DayTable:
         self.csep, self.cname = csep, cname
 
     def sat(self, sys_, prn):
+        # QZSS L6E numbers a satellite PRN + 10 (203..212); the orbit is under its own PRN
+        if sys_ == "J" and prn > QZSS_PRN_OFFSET + QZSS_L6E_OFFSET:
+            prn -= QZSS_L6E_OFFSET
         k = "%s%d" % (sys_, prn)
         return self.tab[self.keys.index(k)] if k in self.keys else None
 

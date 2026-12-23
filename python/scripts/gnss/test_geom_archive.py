@@ -54,6 +54,7 @@ def sky(calls=None, gap=(600, 660)):
                 unhealthy=True,
             ),
             ("E", 5): dict(el=-62.7, az=0.0, range_m=3.0e7, toe_age_s=1.0),
+            ("J", 194): dict(el=20.0, az=300.0, range_m=3.8e7, toe_age_s=2.0),
         }
         if not gap[0] <= minute < gap[1]:
             out[("G", 2)] = dict(el=45.0, az=200.0, range_m=2.1e7, toe_age_s=60.0)
@@ -138,6 +139,13 @@ class TestFinalDay(Base):
         g = self.rows("G", 99, [100.0, 700.0])
         self.assertTrue(np.isnan(g["el_deg"]).all())
         self.assertEqual(g["orbit_src"].tolist(), [0, 0])
+
+    def test_qzss_l6e_numbers_are_the_satellites_plus_ten(self):
+        for prn in (194, 204):
+            g = self.rows("J", prn, [100.0])
+            np.testing.assert_allclose(g["el_deg"], 20.0, atol=1e-9)
+        self.assertTrue(np.isnan(self.rows("J", 205, [100.0])["el_deg"]).all())
+        self.assertTrue(np.isnan(self.rows("G", 204, [100.0])["el_deg"]).all())
 
     def test_unhealthy_is_kept_and_marked(self):
         g = self.rows("R", 3, [100.0])

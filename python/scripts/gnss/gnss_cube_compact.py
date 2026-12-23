@@ -1073,8 +1073,8 @@ def rung_rows(ns, rows, ref):
     counts from: idx restarts there, so blocks of two epochs with the same idx // n are
     different blocks, hours apart. rows["utc"] (optional), each row's window UTC, gives
     out["utc0"], out["utc1"]: the first and last window of the rung row, and out["utc_mean"]:
-    the mean over the windows it holds (not (utc0 + utc1) / 2 when windows are missing; it
-    is the instant an unsteered sum has to be steered at)."""
+    the mean over the windows it holds (not (utc0 + utc1) / 2 when windows are missing). All
+    three are window STARTS: an unsteered sum has to be steered at utc_mean + half a window."""
     import scipy.sparse
 
     R = len(rows["idx"])
