@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""gnss_l0_power.py: the power product (gnss_rec_power.py) of a past day, from the cube's 1-s archive (L0).
+
+    gnss_l0_power.py --hour 2026-12-10T10 --signal gw_1202 --out PIECE.tmp [--l0 ROOT] [--mbps 12]
+    gnss_l0_power.py --dirs 2026-12-10T10 --out TABLE          only the direction table of that hour
+
+The sums are gnss_rec_power.reduce_halves, the same code as for the 10-ms stream; this file only reads L0 rows into
+the form that function takes. Pieces of a day are added with gnss_rec_power.py --add. Differences from a stream piece,
+all in the attributes (source = "l0"):
+  power       rows/incoh, the same sum of |correlation|^2 over the records of a 1.0066-s window; energy = rows/energy,
+              n = rows/w (records per channel). A row's time is its window's, by POSITION in the window table
+              (gnss_cube_read.l0_row_windows).
+  direction   from a table made by gnss_rec_dirs.py for that hour out of the ORBIT ARCHIVE: the day's (and the day
+              before's) final merged broadcast file, and the GuoWang and CentiSpace tables the broker had at the middle
+              of the hour. So catnum, shared codes and "no direction" follow the stream's rules. A row whose code has no
+              satellite in the table is a probe row (noise only), as are rows more than 5 deg below the horizon.
+  kind        L0 never recorded whether a row's data symbols were removed. kind comes from KIND below, per signal and
+              time: 0 = no symbols to remove, 1 = symbols certainly not removed (power reads low), 2 = NOT KNOWN (some
+              rows had them removed, some not). kind 2 is good for ratios between dishes, not for levels.
+Read only on the archive; --mbps paces the reads (the bytes of the row ranges read)."""
+import argparse, calendar, glob, os, subprocess, sys, tempfile, time
+import numpy as np, h5py
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import gnss_rec_power as rp  # noqa: E402
+import gnss_rec_read as rr  # noqa: E402
+import gnss_rec_dirs as rd  # noqa: E402
+from gnss_cube_read import l0_row_windows  # noqa: E402
+
+L0 = "/mnt/cs00/data/kvand/gnss_cube/l0/p5_taua_20261024"
+ARCHIVE = "/mnt/cs00/data/kvand/orbit_archive"
+ORBIT_ARCHIVE = os.path.join(
+    HERE, "..", "..", "..", "scripts", "gnss", "site", "orbit_archive.py"
+)
+T_WIN = rr.WINDOW * 2**25 / 3.2e9
+GAP_ROWS = 2048  # row runs closer than this are read as one range
+
+
+def _unix(s):
+    return calendar.timegm(time.strptime(s, "%Y-%m-%dT%H:%M:%SZ"))
+
+
+# (signal, from unix s, kind). The last entry at or before a row's time holds. A signal not listed is refused.
+KIND = {
+    "cs_1176": [(0, 0)],  # nothing shorter than a record to remove
+    # site data signs to the nodes from the relay of 12-12 01:25Z (53c29de0351); which satellites and records
+    # took them is not in L0
+    "gw_1202": [(0, 1), (_unix("2026-12-12T01:25:00Z"), 2)],
+}
+
+
+def kind_at(signal, t):
+    if signal not in KIND:
+        sys.exit("gnss_l0_power: no rule yet for the kind of %s rows" % signal)
+    k = np.zeros(len(t), np.int64)
+    for t_from, v in KIND[signal]:
+        k[t >= t_from] = v
+    return k
+
+
+def dirs_table(t0, t1, out, archive=ARCHIVE):
+    """A direction table for t0..t1 (unix s) from the archive's sources of that time; returns rd.Table."""
+    mid = 0.5 * (t0 + t1)
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(mid))
+    brdc = []
+    for off in (-86400, 0):
+        g = time.gmtime(mid + off)
+        f = sorted(
+            glob.glob(
+                "%s/brdc-daily/%d/%03d/BRDC00WRD_R_%d%03d0000_01D_MN__*.rnx.gz"
+                % (archive, g.tm_year, g.tm_yday, g.tm_year, g.tm_yday)
+            )
+        )
+        brdc += f[-1:]  # the last copy of a day's file is the whole day
+    tabs = {"gw": [], "cs": []}
+    with tempfile.TemporaryDirectory() as tmp:
+        # the tables are forecasts made every few minutes to an hour: the copies current at the start and at the
+        # middle of the hour, the broker's before the site's own (as the live table's order of preference)
+        for key, src, name in (
+            ("gw", "broker-gw", "gw_ephem.json"),
+            ("cs", "broker-cs", "cs_ephem.json"),
+            ("cs", "site-cs", "cs_ephem.json"),
+        ):
+            for i, when in enumerate((t0, mid)):
+                p = os.path.join(tmp, "%s_%d.json" % (src, i))
+                at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when))
+                r = subprocess.run(
+                    [
+                        sys.executable,
+                        ORBIT_ARCHIVE,
+                        "at",
+                        src,
+                        at,
+                        "--name",
+                        name,
+                        "-o",
+                        p,
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                if r.returncode == 0 and os.path.exists(p):
+                    tabs[key].append(p)
+        cmd = [sys.executable, os.path.join(HERE, "gnss_rec_dirs.py")]
+        cmd += ["--span", "%.3f" % (t0 - 60), "%.3f" % (t1 + 60), "--out", out]
+        cmd += [
+            "--brdc",
+            ",".join(brdc),
+            "--gw",
+            ",".join(tabs["gw"]),
+            "--cs",
+            ",".join(tabs["cs"]),
+        ]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode:
+            sys.exit("gnss_l0_power: no direction table: " + r.stderr[-400:])
+    used = dict(
+        brdc=[os.path.basename(b) for b in brdc],
+        at=stamp,
+        **{k: len(v) for k, v in tabs.items()},
+    )
+    return rd.Table(out), used
+
+
+def directions(tab, sysc, prn, t):
+    """u [row, 3], catnum, found (bool) for rows (prn, t): Table.at for arrays (the higher satellite of a code)."""
+    u = np.zeros((len(t), 3))
+    cat = np.zeros(len(t), np.int64)
+    found = np.zeros(len(t), bool)
+    tr = tab.tracks
+    for i in np.flatnonzero(tr["sys"] == sysc.encode()):
+        k = tr[i]
+        m = np.flatnonzero(prn == k["prn"])
+        if not len(m):
+            continue
+        x = (t[m] - k["t0"]) / k["dt"]
+        ok = (x >= 0.0) & (x <= k["n"] - 1)
+        m, x = m[ok], x[ok]
+        if not len(m):
+            continue
+        j = np.minimum(x.astype(np.int64), int(k["n"]) - 2)
+        pts = tab.points[int(k["first"]) : int(k["first"]) + int(k["n"])]["u"].astype(
+            float
+        )
+        f = (x - j)[:, None]
+        v = (1.0 - f) * pts[j] + f * pts[j + 1]
+        v /= np.linalg.norm(v, axis=1)[:, None]
+        better = ~found[m] | (v[:, 2] > u[m, 2])
+        u[m[better]] = v[better]
+        cat[m[better]] = int(k["catnum"])
+        found[m[better]] = True
+    return u, cat, found
+
+
+class Pace:
+    def __init__(self, mbps):
+        self.rate, self.t0, self.n = mbps * 1e6, time.time(), 0
+
+    def add(self, nbytes):
+        self.n += nbytes
+        if self.rate > 0:
+            time.sleep(max(0.0, self.n / self.rate - (time.time() - self.t0)))
+
+
+def _runs(m):
+    """Row index ranges [(lo, hi)] covering the sorted indices m, runs closer than GAP_ROWS joined."""
+    cut = np.flatnonzero(np.diff(m) > GAP_ROWS)
+    lo = np.r_[m[0], m[cut + 1]]
+    hi = np.r_[m[cut], m[-1]] + 1
+    return list(zip(lo.tolist(), hi.tolist()))
+
+
+def l0_halves(root, signal, t0, t1, tab, pace):
+    """The rows of [t0, t1) of every sender of one signal, as gnss_rec_power.reduce_halves takes them."""
+    sysc = rd.SYSTEMS[signal.split("_")[0]]
+    days = sorted({time.strftime("%Y%m%d", time.gmtime(x)) for x in (t0, t1 - 1e-3)})
+    out, files, problems = {}, [], []
+    for day in days:
+        for p in sorted(glob.glob("%s/*_%s_n2assemble/%s*.h5" % (root, signal, day))):
+            sender = os.path.basename(os.path.dirname(p))
+            node, half = sender.split("_")[0], int(sender.split("_")[1][-1])
+            try:
+                with h5py.File(p, "r", locking=False) as f:
+                    if f.attrs.get("format") != "gnss_cube_l0":
+                        raise ValueError("not L0")
+                    w = f["win"]
+                    pos = l0_row_windows(
+                        w["idx"][:],
+                        w["n_live"][:] if "n_live" in w else None,
+                        f["rows/idx"][:],
+                        p,
+                    )
+                    t = w["utc"][:][pos]
+                    m = np.flatnonzero((t >= t0) & (t < t1))
+                    if not len(m):
+                        continue
+                    lo_f, hi_f = w["freq_id_lo"][0], w["freq_id_hi"][0]
+                    if not np.array_equal(lo_f, hi_f):
+                        raise ValueError("bins of more than one channel")
+                    r = f["rows"]
+                    got = {q: [] for q in ("incoh", "energy", "w", "prn")}
+                    for lo, hi in _runs(m):
+                        sel = m[(m >= lo) & (m < hi)] - lo
+                        for q in got:
+                            a = r[q][lo:hi]
+                            pace.add(a.nbytes)
+                            got[q].append(a[sel])
+                    d = {q: np.concatenate(v) for q, v in got.items()}
+            except (OSError, ValueError, KeyError) as e:
+                problems.append("%s: %s" % (p, e))
+                continue
+            files.append(p[len(root) + 1 :])
+            tt = t[m]
+            prn = d["prn"].astype(np.int64)
+            u, cat, found = directions(tab, sysc, prn, tt + 0.5 * T_WIN)
+            e = dict(
+                t=tt,
+                win=np.full(len(tt), T_WIN),
+                power=np.asarray(d["incoh"], np.float64),
+                energy=np.asarray(d["energy"], np.float64),
+                n=np.rint(d["w"]).astype(np.int64),
+                prn=prn,
+                catnum=cat,
+                flags=np.where(found, 0, rr.NO_DIRECTION).astype(np.int64),
+                u=u,
+                kind=kind_at(signal, tt),
+                split=0,
+            )
+            k = (node, half, tuple(int(x) for x in lo_f))
+            if (
+                k in out
+            ):  # a second file of the day for this sender (a change of geometry)
+                o = out[k]
+                e = {
+                    q: (np.concatenate([o[q], e[q]]) if q != "split" else 0) for q in e
+                }
+            out[k] = e
+    return out, files, problems
+
+
+def piece(a):
+    t0 = calendar.timegm(time.strptime(a.hour, "%Y-%m-%dT%H"))
+    t1 = t0 + 3600
+    T = time.time()
+    with tempfile.TemporaryDirectory() as tmp:
+        tab, used = dirs_table(t0, t1, os.path.join(tmp, "dirs.bin"), a.archive)
+    pace = Pace(a.mbps)
+    pt = rp.pointing_at(t0)
+    with h5py.File(a.out, "w") as h:
+        files, problems, rows = [], [], {}
+        for sig in a.signal:
+            halves, f, pr = l0_halves(a.l0, sig, t0, t1, tab, pace)
+            files += f
+            problems += pr
+            rows[sig] = (
+                rp.reduce_halves(halves, t0, t1, h.create_group(sig)) if halves else 0
+            )
+            del halves
+            print(
+                "%s %s: %d rows, %.0f s, %.2f GB read"
+                % (a.hour, sig, rows[sig], time.time() - T, pace.n / 1e9),
+                flush=True,
+            )
+        h.attrs.update(
+            product="rec_power",
+            source="l0",
+            version=rp.VERSION,
+            hour=a.hour,
+            t0=t0,
+            t1=t1,
+            files=files or ["none"],
+            problems=problems or ["none"],
+            nside=rp.NSIDE,
+            el_min=rp.EL_MIN,
+            floor_min=rp.FLOOR_MIN,
+            bin_s=rp.BIN_S,
+            probe_min=rp.PROBE_MIN,
+            pointing_az=np.nan if pt is None else pt[0],
+            pointing_el=np.nan if pt is None else pt[1],
+            directions=repr(used),
+            kind_rule=repr({s: KIND.get(s) for s in a.signal}),
+            note=__doc__ + "\n\n" + rp.__doc__,
+        )
+    for p in problems:
+        print("PROBLEM " + p, flush=True)
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--hour")
+    ap.add_argument("--dirs")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--signal", action="append")
+    ap.add_argument("--l0", default=L0)
+    ap.add_argument("--archive", default=ARCHIVE)
+    ap.add_argument("--mbps", type=float, default=12.0)
+    a = ap.parse_args()
+    if a.dirs:
+        t0 = calendar.timegm(time.strptime(a.dirs, "%Y-%m-%dT%H"))
+        print(dirs_table(t0, t0 + 3600, a.out, a.archive)[1])
+    else:
+        piece(a)

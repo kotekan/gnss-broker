@@ -7,11 +7,12 @@
 A piece holds, per signal (group /<signal>):
   pedestal/   (a channel is a freq_id on one node and half: freq_id, node, half name it, here and in map/)
               the noise per 5-min bin, channel and input: probe (median of P over the rows of the dark probes: codes no
-              satellite sends, catnum 0, no direction), all (median over every row of the half in the bin), used (probe
+              satellite sends, catnum 0, no direction, and rows of a satellite more than 5 deg below the horizon), all (median over every row of the half in the bin), used (probe
               where the bin has PROBE_MIN probe rows, else all), n_all, n_probe (rows), freq_id, node, half.
               The probes are the reference because the all-row median holds signal: in gw_1202's strong channels most
               slots carry a satellite well above the noise (12-23 10Z: probe / all median 0.95, 0.40 at the 5th percentile).
-  map/        entries (catnum, nside-256 NESTED pixel, kind): wsum, xsum [entry, channel, input], esum [entry, channel], with
+  map/        entries (catnum, prn, nside-256 NESTED pixel, kind; catnum is 0 for the systems whose satellites have
+              a code each): wsum, xsum [entry, channel, input], esum [entry, channel], with
               P = (power / n) (energy / n), s = (P - N) / N with N = pedestal/used of the row's bin, w = n (records) where s
               exists: xsum = SUM w s, wsum = SUM w, esum = SUM n (energy / n).
               WHY P: the node scales its correlations so that a signal has the same amplitude in every channel; the noise in
@@ -38,7 +39,9 @@ import numpy as np, h5py, healpy as hp
 
 import gnss_rec_read as rr
 
-NSIDE, EL_MIN, FLOOR_MIN, BIN_S, VERSION, PROBE_MIN = 256, 5.0, 0.2, 300.0, 4, 30
+NSIDE, EL_MIN, FLOOR_MIN, BIN_S, VERSION, PROBE_MIN = 256, 5.0, 0.2, 300.0, 5, 30
+PROBE_EL = -5.0  # deg: a satellite this far below the horizon is dark, its rows count as probe rows
+ADDS = (5,)  # piece versions --add takes together: a day is of one version
 Z = dict(compression="gzip", compression_opts=1, shuffle=True)
 
 
@@ -104,7 +107,13 @@ def half_rows(files, chain, t0, t1):
 
 
 def reduce_signal(files, chain, t0, t1, g):
-    halves = half_rows(files, chain, t0, t1)
+    return reduce_halves(half_rows(files, chain, t0, t1), t0, t1, g)
+
+
+def reduce_halves(halves, t0, t1, g):
+    """The sums of one signal into group g, from any source. halves: {(node, half, freq_ids): dict} with one row
+    per (window, satellite): t (window start, unix s), win (s), power [row, channel, 128], energy and n [row, channel],
+    prn, catnum, flags (rr's), u [row, 3], kind. Returns the number of rows."""
     if not halves:
         return 0
     band = sorted({(f, k[0], k[1]) for k in halves for f in k[2]})
@@ -134,7 +143,9 @@ def reduce_signal(files, chain, t0, t1, g):
                 np.nan,
             ).astype(np.float32)
         tb = np.clip(np.floor(e["t"] / BIN_S).astype(int) - b0, 0, nb - 1)
-        probe = (e["catnum"] == 0) & (e["flags"] & rr.NO_DIRECTION != 0)
+        el = np.degrees(np.arcsin(np.clip(e["u"][:, 2], -1, 1)))
+        nodir = e["flags"] & rr.NO_DIRECTION != 0
+        probe = ((e["catnum"] == 0) & nodir) | (~nodir & (el < PROBE_EL))
         N = np.full_like(P, np.nan)
         for b in np.unique(tb):
             m = tb == b
@@ -153,10 +164,9 @@ def reduce_signal(files, chain, t0, t1, g):
             s = (P - N) / N
             s[~(N > FLOOR_MIN * med[None])] = np.nan
         del P, N
-        el = np.degrees(np.arcsin(np.clip(e["u"][:, 2], -1, 1)))
         az = np.degrees(np.arctan2(e["u"][:, 0], e["u"][:, 1])) % 360
         keep = np.flatnonzero(
-            (e["catnum"] > 0) & (e["flags"] & rr.NO_DIRECTION == 0) & (el > EL_MIN)
+            ~nodir & (el > EL_MIN)
         )
         if not len(keep):
             continue
@@ -171,7 +181,12 @@ def reduce_signal(files, chain, t0, t1, g):
         nrec = e["n"][keep].max(1)
         pix = hp.ang2pix(NSIDE, np.radians(90 - el), np.radians(az), nest=True)
         key = np.stack(
-            [e["catnum"][keep].astype(np.int64), pix.astype(np.int64), e["kind"][keep]],
+            [
+                e["catnum"][keep].astype(np.int64),
+                e["prn"][keep].astype(np.int64),
+                pix.astype(np.int64),
+                e["kind"][keep],
+            ],
             1,
         )
         u, inv = np.unique(key, axis=0, return_inverse=True)
@@ -190,7 +205,6 @@ def reduce_signal(files, chain, t0, t1, g):
                 nrec=red(nrec.astype(np.int64)),
                 tsum=red(tm),
                 usum=red(e["u"][keep]),
-                prn=e["prn"][keep][o][st],
             )
         )
         S.append(
@@ -235,7 +249,6 @@ def reduce_signal(files, chain, t0, t1, g):
             ("nrow", np.int32),
             ("nrec", np.int64),
             ("tsum", np.float64),
-            ("prn", np.int32),
         )
     }
     us = np.zeros((len(U), 3))
@@ -248,14 +261,14 @@ def reduce_signal(files, chain, t0, t1, g):
         for q in ("nrow", "nrec", "tsum"):
             sc[q][i] += m[q]
         us[i] += m["usum"]
-        sc["prn"][i] = m["prn"]
         nh[i] += 1
         es[np.ix_(i, m["c"])] += m["en"]
     mg = g.create_group("map")
     n = min(256, len(U))
     mg["catnum"] = U[:, 0].astype(np.int32)
-    mg["pix"] = U[:, 1].astype(np.int32)
-    mg["kind"] = U[:, 2].astype(np.int8)
+    mg["prn"] = U[:, 1].astype(np.int32)
+    mg["pix"] = U[:, 2].astype(np.int32)
+    mg["kind"] = U[:, 3].astype(np.int8)
     mg["usum"] = us
     mg["nhalf_rows"] = nh
     mg.create_dataset("esum", data=es, **Z)
@@ -351,7 +364,7 @@ def add(a):
         P = [h5py.File(p, "r") for p in a.files]
         same = lambda p: (
             int(p.attrs["nside"]),
-            int(p.attrs["version"]),
+            int(p.attrs["version"]) in ADDS,
             "%.4f %.4f"
             % (float(p.attrs["pointing_az"]), float(p.attrs["pointing_el"])),
         )  # noqa: E731
@@ -367,9 +380,10 @@ def add(a):
             {
                 k: v
                 for k, v in P[0].attrs.items()
-                if k not in ("hour", "t0", "t1", "files", "problems")
+                if k not in ("hour", "t0", "t1", "files", "problems", "version")
             }
         )
+        o.attrs["version"] = VERSION
         o.attrs["pieces"] = [str(p.attrs["hour"]) for p in P]
         for sig in sorted({k for p in P for k in p}):
             Q = [p[sig] for p in P if sig in p]
@@ -418,7 +432,13 @@ def add(a):
                 continue
             K = [
                 np.stack(
-                    [q["map/catnum"][:], q["map/pix"][:], q["map/kind"][:]], 1
+                    [
+                        q["map/catnum"][:],
+                        q["map/prn"][:],
+                        q["map/pix"][:],
+                        q["map/kind"][:],
+                    ],
+                    1,
                 ).astype(np.int64)
                 for q in Qm
             ]
@@ -428,8 +448,9 @@ def add(a):
             mg = g.create_group("map")
             n = min(256, len(U))
             mg["catnum"] = U[:, 0].astype(np.int32)
-            mg["pix"] = U[:, 1].astype(np.int32)
-            mg["kind"] = U[:, 2].astype(np.int8)
+            mg["prn"] = U[:, 1].astype(np.int32)
+            mg["pix"] = U[:, 2].astype(np.int32)
+            mg["kind"] = U[:, 3].astype(np.int8)
             mg.attrs.update(nside=NSIDE, ordering="NESTED")
             for k_, v_ in bid.items():
                 mg[k_] = v_
@@ -439,10 +460,6 @@ def add(a):
                 for q, i in zip(Qm, I):
                     np.add.at(d, i, q["map/" + name][:])
                 mg[name] = d
-            d = np.zeros(len(U), np.int32)
-            for q, i in zip(Qm, I):
-                d[i] = q["map/prn"][:]
-            mg["prn"] = d
             for name in ("wsum", "xsum", "esum"):
                 d = np.zeros(
                     (len(U), len(band)) + Qm[0]["map/" + name].shape[2:],
