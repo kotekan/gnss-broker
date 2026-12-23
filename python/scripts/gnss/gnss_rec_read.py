@@ -37,7 +37,8 @@ own count: n_wiped records had their data symbols removed, n_unwiped did not; on
 
 What a user must know:
   - LOST VOLTAGE PACKETS ARE INVISIBLE HERE. They look like weaker signal in P, D and Q; neither
-    `n` nor `energy` shows them. See the node's kotekan_dpdk_lost_samples_total for that time.
+    `n` nor `energy` shows them. See the node's kotekan_processpacketmask_lost_samples_total
+    for that time (gnss_rec_yield.py reads it for every hour).
     Lost frames do show: fewer records, and half_rows() says how many of 96 came and why.
   - The phase of gw_1202 has an open half cycle: whether all symbols of a stretch were removed
     with the right sign is not known here (sign_state is 0). It can turn inside a pass.
@@ -632,40 +633,24 @@ def flag_text(flags):
     return ", ".join(t for b, t in FLAG_NAMES if flags & b) or "complex"
 
 
-def show(path):
+def summary(path):
+    """What a file holds, as plain values: the file's state, its element models, per half the
+    records that came of those expected, and per chain the rows by kind (flag_text)."""
     f = RecFile(path)
     h = f.head
-    print(
-        "%s: opened %s, code %s, positions %08x"
-        % (path, _utc(h["t_open"]), h["code"].decode(), h["pos_id"])
-    )
-    print("  %s" % (f.problem or "whole"))
-    for i, (key, g) in sorted(f.refs.items()):
-        print("  model %08x: %s, %d X inputs" % (i, key, np.count_nonzero(g[:64])))
-    epochs = utc0_of(f.sources)
-    if len(epochs) > 1:
-        print(
-            "  %d DIFFERENT START TIMES: %s"
-            % (len(epochs), ", ".join("%.6f" % t for t in epochs))
-        )
+    halves = []
     for (node, half, start, utc0), r in half_rows([f]).items():
-        d = [(c, int(r[c][-1] - r[c][0])) for c in COUNTERS]
-        print(
-            "  %s/%d from %s: %d of %d records in %d windows%s; %s"
-            % (
-                node,
-                half,
-                _utc(utc0 + r["start"][0] / float(f.sources[0]["sample_rate"])),
-                r["n_received"].sum(),
-                r["n_expected"].sum(),
-                len(r),
-                (
-                    ", TIME DOUBTFUL in %d" % (r["flags"] & 1).sum()
-                    if (r["flags"] & 1).any()
-                    else ""
-                ),
-                ", ".join("%s %d" % (c[2:], n) for c, n in d if n),
-            )
+        halves.append(
+            {
+                "node": node,
+                "half": half,
+                "from": utc0 + r["start"][0] / float(f.sources[0]["sample_rate"]),
+                "received": int(r["n_received"].sum()),
+                "expected": int(r["n_expected"].sum()),
+                "windows": len(r),
+                "doubtful": int((r["flags"] & 1).sum()),
+                "counters": {c[2:]: int(r[c][-1] - r[c][0]) for c in COUNTERS},
+            }
         )
     kinds = {}
     for src, parts, rows in f.blocks:
@@ -677,10 +662,72 @@ def show(path):
             c[1] |= set(zip(r["prn"].tolist(), r["catnum"].tolist()))
             c[2] += int(r["n_wiped"].sum())
             c[3] += int(r["n_unwiped"].sum())
-    for (chain, fl), (n, sats, wiped, not_wiped) in sorted(kinds.items()):
+    return {
+        "file": path,
+        "opened": float(h["t_open"]),
+        "code": h["code"].decode(),
+        "pos_id": int(h["pos_id"]),
+        "problem": f.problem,
+        "models": [
+            [int(i), str(key), int(np.count_nonzero(g[:64]))]
+            for i, (key, g) in sorted(f.refs.items())
+        ],
+        "start_times": [float(t) for t in utc0_of(f.sources)],
+        "halves": halves,
+        "kinds": [
+            {
+                "chain": chain,
+                "flags": fl,
+                "kind": flag_text(fl),
+                "rows": n,
+                "satellites": len(sats),
+                "wiped": wiped,
+                "unwiped": not_wiped,
+            }
+            for (chain, fl), (n, sats, wiped, not_wiped) in sorted(kinds.items())
+        ],
+    }
+
+
+def show(path):
+    s = summary(path)
+    print(
+        "%s: opened %s, code %s, positions %08x"
+        % (path, _utc(s["opened"]), s["code"], s["pos_id"])
+    )
+    print("  %s" % (s["problem"] or "whole"))
+    for i, key, n_x in s["models"]:
+        print("  model %08x: %s, %d X inputs" % (i, key, n_x))
+    if len(s["start_times"]) > 1:
+        print(
+            "  %d DIFFERENT START TIMES: %s"
+            % (len(s["start_times"]), ", ".join("%.6f" % t for t in s["start_times"]))
+        )
+    for h in s["halves"]:
+        print(
+            "  %s/%d from %s: %d of %d records in %d windows%s; %s"
+            % (
+                h["node"],
+                h["half"],
+                _utc(h["from"]),
+                h["received"],
+                h["expected"],
+                h["windows"],
+                ", TIME DOUBTFUL in %d" % h["doubtful"] if h["doubtful"] else "",
+                ", ".join("%s %d" % (c, n) for c, n in h["counters"].items() if n),
+            )
+        )
+    for k in s["kinds"]:
         print(
             "  %-9s %-28s %7d rows, %3d satellites, %d records with symbols removed, %d without"
-            % (chain, flag_text(fl), n, len(sats), wiped, not_wiped)
+            % (
+                k["chain"],
+                k["kind"],
+                k["rows"],
+                k["satellites"],
+                k["wiped"],
+                k["unwiped"],
+            )
         )
 
 

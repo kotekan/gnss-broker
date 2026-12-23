@@ -73,12 +73,29 @@ oldest first, while the disk has less than 1700 GB free. A file that is not prov
 with cs00 away the files stay until the stage's own limit. For older data give `gnss_rec_read.find()` the base
 `/mnt/cs00/data/kvand/gnss_rec/sums`. `fleet_health` has a line `rec archive`.
 
+## Reduction
+
+`scripts/gnss/site/rec_reduce.py` reduces every hour of rows to small pieces while its files are still on cx40,
+from cron on cx40, on the cpus kept for offline work (`reduce_run.sh`: 26, 27, 58, 59, low priority):
+
+    */10 * * * * /home/kvand/gnss/gnss-broker/scripts/gnss/site/reduce_run.sh rec-reduce /home/kvand/gnss/venv/bin/python -B /home/kvand/gnss/gnss-broker/scripts/gnss/site/rec_reduce.py >> /var/tmp/gnss-logs/reduce_cron.log 2>&1
+
+An hour is ready 7 min after its end. The newest hour goes first, each product's program once per hour, and
+the pieces are `/var/tmp/gnss-reduce/<day>/<product>_<day>T<hh>.<ext>`. A second start while one runs is
+refused, which the cron log shows as "already loaded". A program that fails is tried three times; its last
+words are in `<piece>.failed`, and deleting that file tries again. `fleet_health` has a line `rec reduce`.
+
+Products: `yield` (`python/scripts/gnss/gnss_rec_yield.py`): per half the windows and records that came and
+every silent stretch, per chain the rows by kind and by the source of their direction, and the voltage
+samples each node lost in the hour. To add one, give `rec_reduce.py`'s PRODUCTS a program that takes
+`--hour 2026-12-23T16 --out FILE REC_FILE...`.
+
 ## Known limits
 
 - **The stored phase** is the satellite's MINUS the array sum's own, arg(b); and it differs over the channels by
   the replica's code error. For the carrier's phase fit a line over the channels. See `Series.phase()`.
 - **Lost voltage packets are invisible.** They look like weaker signal in power, D and Q. Compare with the
-  node's `kotekan_dpdk_lost_samples_total`.
+  node's `kotekan_processpacketmask_lost_samples_total` (in every hour's yield piece).
 - **GuoWang's half cycle is open**: whether the symbols of a stretch were taken out with the right sign is
   not known here (`sign_state` is always 0). The kept signs (`scripts/gnss/site/nav_signs.py`) tell.
 - **Records whose symbols the node did not remove** give only power for gw_1202, in rows of their own. This is

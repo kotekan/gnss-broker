@@ -956,6 +956,24 @@ class Adding(Base):
         ):
             self.assertIn(text, out.getvalue())
 
+    def test_summary(self):
+        """The numbers show() prints, as values that json can write."""
+        p = os.path.join(self.dir, "a.grd")
+        pack_file(p, self.sums(rs.example(2.0)))
+        s = json.loads(json.dumps(rr.summary(p)))
+        self.assertEqual(s["problem"], "")
+        self.assertEqual(
+            {(h["node"], h["half"]) for h in s["halves"]}, {("cx19", 0), ("cx19", 1)}
+        )
+        for h in s["halves"]:
+            self.assertTrue(0 < h["received"] <= h["expected"])
+        f = rr.RecFile(p)
+        rows = sum(len(r) for _, _, r in f.blocks)
+        self.assertEqual(sum(k["rows"] for k in s["kinds"]), rows)
+        self.assertIn(
+            ("gw_1202", "complex"), {(k["chain"], k["kind"]) for k in s["kinds"]}
+        )
+
 
 class Config(unittest.TestCase):
     def test_the_receivers_config(self):

@@ -39,7 +39,8 @@ persistently bad, --persist-flag lists them (the file sessions read at pickup). 
           while their units are not enabled and no node sends): the table's age, whether the
           receiver answers and makes complex sums, for every GPU that sends that its frames arrive
           and reach a file, and that every GPU that has sent goes on (--rec-off: nodes switched
-          off on purpose) and packs its frames.
+          off on purpose) and packs its frames. Also rec_archive.py (check_archive) and
+          rec_reduce.py (check_reduce): a recent run, nothing waiting long, no piece given up.
 
 --nodes defaults to the fleet (config/gnss_fleet.py hosts).
 """
@@ -390,6 +391,28 @@ def check_archive(rec_dir, now, max_run_s=7200.0, max_wait_h=6.0):
             "free_gb": last["free_gb"]}
 
 
+def check_reduce(out, rec_dir, now, max_run_s=7200.0, max_wait_h=6.0):
+    """The verdict on rec_reduce.py, which reduces every hour of the sums to pieces: its last run
+    is recent, no hour has waited long and no piece was given up. None while there is no finished
+    file."""
+    done = [p for p in glob.glob(os.path.join(rec_dir, "sums", "*", "rec_*.grd"))
+            if now - os.path.getmtime(p) > max_run_s]
+    try:
+        with open(os.path.join(out, "reduce.json")) as fh:
+            last = json.load(fh)
+    except (OSError, ValueError):
+        return {"bad": True, "issue": "rec_reduce.py has never run (cron)"} if done else None
+    age, issues = now - last["ended"], []
+    if age > max_run_s:
+        issues.append("no run ended for %.1f h (cron)" % (age / 3600))
+    if last["oldest_waiting_h"] > max_wait_h:
+        issues.append("%d pieces wait, the oldest %.0f h" % (last["waiting"], last["oldest_waiting_h"]))
+    if last["given_up"]:
+        issues.append("given up: %s" % ", ".join(last["given_up"][:3]))
+    return {"bad": bool(issues), "issues": issues, "waiting": last["waiting"],
+            "failed": len(last["failed"])}
+
+
 def check_rec(rec, prev, off, rec_dir, units, url, max_table_s, max_frame_s, max_file_s):
     """{part: verdict} of the record stream on this host (docs/CHORD_REC_STREAM.md). `rec` is
     rec_rose() of the nodes, `prev` this check's last result. A unit is watched while it is enabled
@@ -596,6 +619,8 @@ def main():
                     help="rec: nodes whose stream was switched off on purpose (comma list)")
     ap.add_argument("--rec-dir", default="/var/tmp/gnss-rec",
                     help="rec: where the direction table and the sums are")
+    ap.add_argument("--rec-reduce-dir", default="/var/tmp/gnss-reduce",
+                    help="rec: where rec_reduce.py writes its pieces and reduce.json")
     ap.add_argument("--rec-units", default=os.path.expanduser("~/.config/systemd/user"))
     ap.add_argument("--rec-url", default="http://127.0.0.1:12149",
                     help="rec: the receiver's REST (gnss-rec-sum.service)")
@@ -650,6 +675,9 @@ def main():
                               prev.get("rec") or {}, set(a.rec_off.split(",")), a.rec_dir,
                               a.rec_units, a.rec_url, a.max_dirs_age_s, a.max_rec_age_s,
                               a.max_rec_file_age_s)
+        reduce = check_reduce(a.rec_reduce_dir, a.rec_dir, time.time())
+        if reduce:
+            st["rec"]["reduce"] = reduce
     except Exception as e:
         st["rec"] = {"check": {"bad": True, "error": repr(e)[:120]}}
     if isinstance(st.get("pin"), tuple):

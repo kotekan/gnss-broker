@@ -11,6 +11,8 @@ set -eu
 [ $# -ge 2 ] || { sed -n '2,10s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 case $(hostname -s) in cx40) ;; *) echo "reduce_run: for cx40, this is $(hostname -s)" >&2; exit 2 ;; esac
 name=$1; shift
+# cron has no session: the user manager's socket is still where it always is
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 log=/var/tmp/gnss-logs/reduce_$name.log
 exec systemd-run --user --collect --unit "gnss-reduce-$name" --slice gnss-reduce.slice \
     -p CPUAffinity="26 27 58 59" -p Nice=15 -p IOSchedulingClass=idle -p WorkingDirectory="$PWD" \
