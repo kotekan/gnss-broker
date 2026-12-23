@@ -8,6 +8,7 @@ keeps the last table when a read fails, the empty sky between passes is not brid
 collapse, dead reckoning takes the almanac's table, and the model-owned seeds drop between
 passes, when the dead-reckon stage does not run.
 """
+
 import json
 import math
 import os
@@ -53,7 +54,11 @@ def _pass_rec(prn, name, t1=600.0):
     u = [x / r0 for x in rx]
     n = math.hypot(u[0], u[1])
     e = [-u[1] / n, u[0] / n, 0.0]
-    c = [u[1] * e[2] - u[2] * e[1], u[2] * e[0] - u[0] * e[2], u[0] * e[1] - u[1] * e[0]]
+    c = [
+        u[1] * e[2] - u[2] * e[1],
+        u[2] * e[0] - u[0] * e[2],
+        u[0] * e[1] - u[1] * e[0],
+    ]
     R = r0 + 1.2e6
     q = 400e3 / R
     u = [math.cos(q) * a + math.sin(q) * b for a, b in zip(u, c)]
