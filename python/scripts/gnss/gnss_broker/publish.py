@@ -256,8 +256,13 @@ class FleetPublisher:
                 self.end_headers()
                 self.wfile.write(body)
 
+        class Server(ThreadingHTTPServer):
+            # Every chain's recorder polls at the start of the same second. A connection beyond
+            # the queue waits 1 s or more for TCP to retry; http.server's default is 5.
+            request_queue_size = 128
+
         self._log = log
-        self._srv = ThreadingHTTPServer(("0.0.0.0", port), H)
+        self._srv = Server(("0.0.0.0", port), H)
         threading.Thread(target=self._srv.serve_forever, daemon=True).start()
         log(
             "fleet publisher on :%d (GET /get_status -- fleet-merged per-PRN state)"
