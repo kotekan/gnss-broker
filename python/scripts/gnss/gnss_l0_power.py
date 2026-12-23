@@ -160,7 +160,10 @@ class Pace:
     def add(self, nbytes):
         self.n += nbytes
         if self.rate > 0:
-            time.sleep(max(0.0, self.n / self.rate - (time.time() - self.t0)))
+            late = (time.time() - self.t0) - self.n / self.rate
+            if late > 5.0:  # held up (a slow mount, a stop): no burst to catch up
+                self.t0 += late - 5.0
+            time.sleep(max(0.0, -late))
 
 
 def _runs(m):
@@ -250,6 +253,15 @@ def piece(a):
     with h5py.File(a.out, "w") as h:
         files, problems, rows = [], [], {}
         for sig in a.signal:
+            sysc = rd.SYSTEMS[sig.split("_")[0]]
+            if not np.any(tab.tracks["sys"] == sysc.encode()):
+                # without it every row would count as a noise probe and the pedestal would hold signal
+                h.close()
+                os.remove(a.out)
+                sys.exit(
+                    "gnss_l0_power: %s: the archive gives no orbit of system %s (%s)"
+                    % (a.hour, sysc, used)
+                )
             halves, f, pr = l0_halves(a.l0, sig, t0, t1, tab, pace)
             files += f
             problems += pr

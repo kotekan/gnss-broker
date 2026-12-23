@@ -68,9 +68,13 @@ def write_json(path, d):
 
 def one(a, day, signal, epochs):
     d0 = calendar.timegm(time.strptime(day, "%Y%m%d"))
+    pointing = gnss_cube_compact.pointing_at(epochs, d0 + 86399)
+    if gnss_cube_compact.pointing_at(epochs, d0) != pointing:
+        say("%s %s: the pointing changes inside the day, day left" % (day, signal))
+        return False
     dst = os.path.join(
         a.root,
-        gnss_cube_compact.pointing_at(epochs, d0 + 86399),
+        pointing,
         "power",
         "%s_%s.h5" % (signal, day),
     )
@@ -171,13 +175,14 @@ def main():
     epochs = gnss_cube_compact.load_pointings(a.pointings)
     t = calendar.timegm(time.strptime(a.days[0], "%Y%m%d"))
     t1 = calendar.timegm(time.strptime(a.days[1], "%Y%m%d"))
-    bad = 0
+    bad = []
     while t <= t1:
         day = time.strftime("%Y%m%d", time.gmtime(t))
         for s in a.signals:
-            bad += not one(a, day, s, epochs)
+            if not one(a, day, s, epochs):
+                bad.append("%s %s" % (day, s))
         t += 86400
-    say("END, %d (day, signal) left undone" % bad)
+    say("END, days left: %s" % (", ".join(bad) or "none"))
     return 1 if bad else 0
 
 
