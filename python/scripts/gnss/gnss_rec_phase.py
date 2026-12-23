@@ -469,15 +469,14 @@ def clock_add(clk, key, got, hb, nh, turn, fc):
     if got["mode"] != TE_MODE or abs(got["tau"]) > TE_SLOPE:
         return
     K = len(got["rk"])
-    e = clk.setdefault(key, dict(z=np.zeros(K, complex), w=np.zeros(K), n=np.zeros(K, np.int16), zh=np.zeros((nh, K), complex), turn=turn, fc=fc))
+    e = clk.setdefault(key, dict(z=np.zeros(K, complex), w=np.zeros(K), n=np.zeros(K, np.int16), sats=[], turn=turn, fc=fc))
     w = got["snr"] ** 2
     ok = got["rw"] > 0.5 * got["rw"].max()
-    e["z"] += np.where(ok, w * got["rk"] / np.maximum(got["rw"], 1e-300), 0)
+    zk = np.where(ok, got["rk"] / np.maximum(got["rw"], 1e-300), 0)
+    e["z"] += w * zk
     e["w"] += np.where(ok, w, 0)
     e["n"] += ok
-    tot = max(got["rwh"].sum() / K, 1e-300)
-    for j, row in enumerate(got["main"]):
-        e["zh"][hb[row]] += w * got["rkh"][j] / tot
+    e["sats"].append((w, ok, np.angle(zk) / (2 * np.pi)))  # each satellite's own value, for the scatter between them
 
 
 def clock_table(clk, names):
@@ -492,7 +491,7 @@ def clock_table(clk, names):
     n = len(keys)
     out = dict(first=np.zeros(n, np.int64), utc0=np.zeros(n), fs=np.zeros(n), rec=np.zeros(n, np.int64), fc=np.zeros(n),
                resid_ps=np.full((n, K), np.nan, np.float32), model_ps=np.zeros((n, K), np.float32), nsat=np.zeros((n, K), np.int16),
-               weight=np.zeros((n, K), np.float32), half_ps=np.full((n, K, len(names)), np.nan, np.float32))
+               weight=np.zeros((n, K), np.float32), err_ps=np.full((n, K), np.nan, np.float32))
     for i, k in enumerate(keys):
         e = clk[k]
         kk = k[2]
@@ -502,7 +501,18 @@ def clock_table(clk, names):
         if e["turn"] is not None:
             out["model_ps"][i, :kk] = np.angle(e["turn"]) / (2 * np.pi) / e["fc"] * 1e12
         out["nsat"][i, :kk], out["weight"][i, :kk] = e["n"], e["w"]
-        out["half_ps"][i, :kk] = np.where(np.abs(e["zh"]) > 0, -np.angle(e["zh"]) / (2 * np.pi) / e["fc"] * 1e12, np.nan).T
+        # the error of the mean from the scatter BETWEEN the satellites (their own phase noise is most of it, and it is
+        # the same in every GPU half, so the halves' scatter would not show it): weighted, with the count's correction
+        mean = np.angle(e["z"]) / (2 * np.pi)
+        sw, sw2, ss = np.zeros(kk), np.zeros(kk), np.zeros(kk)
+        for w, okk, ph in e["sats"]:
+            d = np.where(okk, (ph - mean + 0.5) % 1.0 - 0.5, 0.0)
+            sw += np.where(okk, w, 0); sw2 += np.where(okk, w * w, 0); ss += w * d * d
+        nn = e["n"].astype(float)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            var = ss / sw * nn / np.maximum(nn - 1, 1)  # of one satellite
+            err = np.sqrt(var * sw2) / sw               # of the weighted mean
+        out["err_ps"][i, :kk] = np.where(nn >= 2, err / e["fc"] * 1e12, np.nan)
     return out
 
 
@@ -522,8 +532,9 @@ UTC is utc0 + (first + k * rec) / fs (form it in parts: a float64 unix time is g
   resid_ps   what the model leaves, picoseconds, from the satellites: minus (the phase common to them) / carrier.
   The delay of the time base at the record is model_ps + resid_ps. Use resid_ps alone to judge the model.
   nsat, weight   satellites in the mean and the sum of their weights (window amplitude / error, squared).
-  half_ps    resid_ps from each GPU half alone (the attribute `halves` names them). All halves process the same
-             samples, so these differ by noise only; they are kept as a check.
+  err_ps     the error of resid_ps, from the scatter BETWEEN the satellites of the record (NaN with one satellite).
+             The time base is one for all GPU halves (they process the same samples), so no value per half is kept;
+             and the halves' scatter would not show the error, most of which is each satellite's own phase noise.
 WHAT IT IS NOT. Every satellite's records are taken against that satellite's own quadratic over the window, so resid_ps
 has no mean, no slope and no curvature within a window: it holds what is faster than about a second. Slower changes of
 the time base are in the windows' own phases (group series) together with the orbits and the satellites' clocks.
@@ -621,21 +632,13 @@ def add(a):
                     refs[int(rid)] = (s["ref"][rid].attrs["model_key"], s["ref"][rid]["g"][:])
             write_series(g, {x: v[od] for x, v in col.items()}, zc[od], vc[od], band, refs, names)
             T = [s.parent["time_error"] for s in [x_["series"] for x_ in S] if "time_error" in s.parent]
-            if T:  # the time-error rows: one after the other, the halves in the day's list of names
+            if T:  # the time-error rows: one after the other
                 K_ = max(t_["resid_ps"].shape[1] for t_ in T)
                 ck = {}
                 for x in ("first", "utc0", "fs", "rec", "fc"):
                     ck[x] = np.concatenate([t_[x][:] for t_ in T])
-                for x, fill in (("resid_ps", np.nan), ("model_ps", 0.0), ("nsat", 0), ("weight", 0.0)):
+                for x, fill in (("resid_ps", np.nan), ("err_ps", np.nan), ("model_ps", 0.0), ("nsat", 0), ("weight", 0.0)):
                     ck[x] = np.concatenate([np.pad(t_[x][:].astype(float), ((0, 0), (0, K_ - t_[x].shape[1])), constant_values=fill) for t_ in T]).astype(T[0][x].dtype)
-                hp = np.full((len(ck["first"]), K_, len(names)), np.nan, np.float32)
-                at = 0
-                for t_ in T:
-                    old = [names.index(str(x)) for x in t_.attrs["halves"]]
-                    m_ = len(t_["first"])
-                    hp[at: at + m_, : t_["half_ps"].shape[1], old] = t_["half_ps"][:]
-                    at += m_
-                ck["half_ps"] = hp
                 ot = np.argsort(ck["utc0"] + ck["first"] / ck["fs"], kind="stable")
                 write_clock(g, {x: v[ot] for x, v in ck.items()}, names)
             print("%s: %d windows from %d pieces" % (sig, n, len(S)), flush=True)

@@ -229,8 +229,15 @@ class Phase(Base):
                 self.assertTrue(0.0 < slope < 0.34, (name, slope))
             if scale == 1.0:
                 self.assertLess(np.abs(tab["resid_ps"][0] - pat * 1e12).std(), 1.0)  # ps
-                for h in range(J):
-                    self.assertLess(np.abs(tab["half_ps"][0, :, h] - pat * 1e12).std(), 1.5)
+                # the stated error is the size of what is left: the pull has unit scatter, within a factor
+                # (robust: with three satellites the error itself is known from two differences, and the pull has long tails)
+                pull = (tab["resid_ps"][0] - pat * 1e12) / tab["err_ps"][0]
+                rob = 1.4826 * np.median(np.abs(pull - np.median(pull)))
+                self.assertTrue(0.6 < rob < 1.7, rob)
+            else:
+                # one satellite off by itself: the error must grow with it (it is the scatter between satellites)
+                big = np.abs(pat) > 30e-12
+                self.assertGreater(np.median(tab["err_ps"][0][big]), 3 * np.median(tab["err_ps"][0][np.abs(pat) < 5e-12]))
 
     def test_the_time_code_phasors_are_the_brokers(self):
         """irig_turn() gives the broker's model for each record's own span, also across a UTC second."""
