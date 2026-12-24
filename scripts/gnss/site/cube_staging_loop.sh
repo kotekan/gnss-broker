@@ -39,7 +39,8 @@
 # cache of finished days' satellite tables. With a path it cannot read the stage is off for
 # the pass and the fold runs as without it.
 # The power stage (gnss_cube_power.py: each window's incoherent sums to this host's disk, for the
-# hourly power maps) is on when POWER_SPOOL names its directory.
+# hourly power maps) is on when POWER_SPOOL names its directory. POWER_SPOOL_SKIP names signals it leaves out
+# (comma separated): those whose power maps come from the 10-ms stream.
 set -u
 PY=$1; TOOL=$2; STAGE=$3; ROOT=$4; BACKLOG=${5:-100}; PAUSE=${6:-30}; READERS=${7:-4}
 BATCH=${8:-12}; MBPS=${9:-0}; RUNG_MBPS=${10:-0}; BACKLOG_DIR=${11:-$ROOT/raw}; SPOOL=${12:-}
@@ -51,6 +52,7 @@ if [ -n "${PHASE_MODEL:-}" ]; then
            --phase-el-min "${PHASE_EL_MIN:-0}")
 fi
 [ -z "${POWER_SPOOL:-}" ] || PHASE+=(--power-spool "$POWER_SPOOL")
+[ -z "${POWER_SPOOL:-}" ] || [ -z "${POWER_SPOOL_SKIP:-}" ] || PHASE+=(--power-spool-skip "$POWER_SPOOL_SKIP")
 STAGE_MBPS=$MBPS
 [ -z "$SPOOL" ] || STAGE_MBPS=0
 stopping=0

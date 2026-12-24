@@ -552,8 +552,9 @@ def power_stage(args):
     try:
         import gnss_cube_power as gpw
 
+        skip = [x for x in (getattr(args, "power_spool_skip", None) or "").split(",") if x]
         return gpw.PowerSpool(
-            root, log=lambda m: print(m, file=sys.stderr, flush=True)
+            root, log=lambda m: print(m, file=sys.stderr, flush=True), skip=skip
         )
     except Exception as e:  # noqa: BLE001  the fold runs without its side product
         print(f"power stage OFF for this pass: {e!r}", file=sys.stderr, flush=True)
@@ -1565,6 +1566,10 @@ def main():
         "--power-spool",
         help="a directory on this host: also keep each window's incoherent sums there for "
         "the power maps (gnss_cube_power.py; gnss_l0_power.py --spool makes the pieces)",
+    )
+    p.add_argument(
+        "--power-spool-skip",
+        help="signals the power stage leaves out, comma separated (those of the 10-ms stream)",
     )
     p.set_defaults(fn=cmd_compact)
     p = sub.add_parser("ls", help="completeness of L0 files")

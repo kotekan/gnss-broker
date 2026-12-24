@@ -162,6 +162,20 @@ class TestSpool(unittest.TestCase):
         self.assertEqual((out["a"]["split"], out["b"]["split"]), (0, 1))
         self.assertEqual(out["b"]["t"].tolist(), [9])
 
+    def test_skipped_signals_are_not_spooled(self):
+        rng = np.random.default_rng(4)
+        with tempfile.TemporaryDirectory() as d:
+            sp = gp.PowerSpool(d, log=lambda m: None, floor_gb=0, skip=("gw_1202",))
+            for sig in ("gw_1202", "gps_l5"):
+                snd = "cx19_gnss0_%s_n2assemble" % sig
+                h = {"chain": snd.replace("_", "//", 1)}
+                sp.add(h, frame(rng, [3]), T0, "p5", snd, "20261223")
+            sp.close()
+            self.assertEqual(os.listdir(os.path.join(d, "20261223T10")), ["gps_l5"])
+            self.assertEqual(sp.stats["skipped"], 1)
+            self.assertEqual(sp.stats["frames"], 1)
+            self.assertEqual(sp.stats["errors"], 0)
+
     def test_nothing_is_spooled_below_the_disk_floor(self):
         rng = np.random.default_rng(3)
         with tempfile.TemporaryDirectory() as d:

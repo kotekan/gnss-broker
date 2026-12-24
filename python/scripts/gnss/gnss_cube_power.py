@@ -15,6 +15,9 @@ summed here: gnss_l0_power.py --spool makes the hour's piece from these files wi
 directory. So the archive on cs00 is never read back for the power maps, and the fold holds one flush
 interval of rows.
 
+Signals named in `skip` (the fold's --power-spool-skip) are not spooled: those of the 10-ms stream, whose power
+maps are made from the stream.
+
 A failure inside the stage never reaches the fold: add() and flush() catch, count and report it. Like the
 phase stage it has no manifest of its own: a raw file folded twice (compact --redo) is spooled twice.
 """
@@ -42,12 +45,16 @@ def node_half(chain):
 
 
 class PowerSpool:
-    def __init__(self, root=SPOOL, log=print, floor_gb=FLOOR_GB):
+    def __init__(self, root=SPOOL, log=print, floor_gb=FLOOR_GB, skip=()):
         self.root, self.log, self.floor = root, log, floor_gb * 1e9
+        # signals not to spool: those whose power maps come from the 10-ms stream (nothing would read their files)
+        self.skip = frozenset(skip)
         self.acc = (
             {}
         )  # (hour label, signal, sender) -> [list of frame tuples, freq_id, node, half]
-        self.stats = dict(frames=0, rows=0, files=0, errors=0, bytes=0, unspooled=0)
+        self.stats = dict(
+            frames=0, rows=0, files=0, errors=0, bytes=0, unspooled=0, skipped=0
+        )
         self.seconds = 0.0
         self.n = 0
 
@@ -59,8 +66,12 @@ class PowerSpool:
                 lo, hi = np.asarray(a["freq_id_lo"]), np.asarray(a["freq_id_hi"])
                 if not np.array_equal(lo, hi):
                     raise ValueError("bins of more than one channel")
+                sig = chain_signal(h["chain"])
+                if sig in self.skip:
+                    self.stats["skipped"] += 1
+                    return
                 hour = time.strftime("%Y%m%dT%H", time.gmtime(utc))
-                k = (hour, chain_signal(h["chain"]), sender)
+                k = (hour, sig, sender)
                 if k not in self.acc:
                     self.acc[k] = [[], lo.astype(np.int32), *node_half(h["chain"])]
                 self.acc[k][0].append(
@@ -138,10 +149,11 @@ class PowerSpool:
     def summary(self):
         s = self.stats
         return (
-            "power stage: %d frames, %d rows (%d not spooled: disk floor), %d spool files, "
-            "%.2f GB, %d errors, %.0f s"
+            "power stage: %d frames (%d more of skipped signals), %d rows (%d not spooled: "
+            "disk floor), %d spool files, %.2f GB, %d errors, %.0f s"
             % (
                 s["frames"],
+                s["skipped"],
                 s["rows"],
                 s["unspooled"],
                 s["files"],
