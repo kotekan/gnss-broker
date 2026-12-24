@@ -1,0 +1,13 @@
+{
+ "samples": 6559,
+ "arcs": 17,
+ "satellites": 8,
+ "sigma0_mm": 10.3,
+ "dENU_m": [
+  0.0919,
+  -0.5052,
+  0.4258
+ ],
+ "hp_entries": 1443,
+ "doc": "reference of scripts/gnss/site/absrows_e2e_check.sh: gnss_absrows_day.py, gps_l5, 2026-12-24 04-06 UT (inputs cut by abs_e2e_fixture.py)"
+}

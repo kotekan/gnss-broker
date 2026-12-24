@@ -116,6 +116,17 @@ It runs `gnss_abs_day.py` of the checkout it is in (or of `$ABS_E2E_REPO`) on tw
 `config/abs/e2e_ref_20261224.json`. The unit tests (`test_gnss_abs_day.py`) do not run the model scripts: on
 2026-12-24 a change of the nav module passed them and broke the product.
 
+**The `abs` product of the chains the trackers follow** (`gnss_absrows_day.py --day D --signal CHAIN --out F.h5`;
+`gw_1202` has `gnss_abs_day.py`, from the stream) is made from the two receivers' tracking rows, not from this
+stream: CHORD's steered sum against the standalone antenna for one chain and one whole UTC day, by the steps of
+the settled nightly (extract, element pol-0 share, the standalone's clock and its phase breaks once a day for all
+chains, the transit-freeze windows, the solve, the record with its sums per HEALPix pixel). It reads the rows
+from the local mirror on cx40 (`obs_mirror.py`, the RAM disk `/mnt/gnss-ram/obs`) when a file there has the size of its
+source, at full speed, and from the NFS home at 10 MB/s otherwise. Nine chains: GPS L5 and L2C, Galileo E5a, E5b and E6, BeiDou B2a, B2b and B3I, GLONASS L3OC (QZSS has too few
+satellites up for a clock per epoch; the standalone's GLONASS L2 phase does not hold). A day file is 0.3-1 MB. The record is the
+array beam's phase along each track up to one constant per arc: a map needs arcs levelled over days. Check before
+a change: `scripts/gnss/site/absrows_e2e_check.sh` (GPS L5 on two real hours, under a minute).
+
 ## Known limits
 
 - **The stored phase** is the satellite's MINUS the array sum's own, arg(b); and it differs over the channels by
