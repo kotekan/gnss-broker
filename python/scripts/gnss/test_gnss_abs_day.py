@@ -125,6 +125,13 @@ class Solve(unittest.TestCase):
             run("gnss_abs_h5.py", d + "/sol0.npz", d + "/day0.h5", "20261223", ad.PRIOR)
             with h5py.File(d + "/day0.h5", "r") as h:
                 self.assertEqual(h.attrs["solve_cells"], "none"); self.assertNotIn("cell_m", h["gw_1202"])
+                # the sky-binned copy: every sample is in exactly one entry, and the sums are the samples'
+                g = h["gw_1202"]; hpg = g["hp"]; lev = g["level"][:]; zeta = g["zeta"][:].astype(complex)
+                self.assertEqual(int(hpg["n1"][:].sum()), int((lev == 1).sum()))
+                self.assertEqual(int(hpg["n0"][:].sum()), int((lev == 0).sum()))
+                self.assertLess(abs(hpg["zsum"][:].sum() - zeta[lev == 1].sum()), 1e-3 * max(1, (lev == 1).sum()))
+                self.assertEqual(hpg.attrs["nside"], 256); self.assertEqual(hpg.attrs["ordering"], "NESTED")
+                self.assertEqual(len(np.unique(np.column_stack([hpg["catnum"][:], hpg["prn"][:], hpg["pix"][:]]), axis=0)), len(hpg["pix"]))
 
 
 if __name__ == "__main__":
