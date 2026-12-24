@@ -478,6 +478,11 @@ def main(argv=None):
     )
     ap.add_argument("--hours", type=float, default=3.0, help="window from now")
     ap.add_argument(
+        "--now",
+        type=float,
+        help="unix s to take as now: a table for a past time, from the elements given",
+    )
+    ap.add_argument(
         "--sep-deg", type=float, default=25.0, help="pass radius about boresight"
     )
     ap.add_argument(
@@ -571,7 +576,7 @@ def main(argv=None):
             implied = {n: v for n, v in load_sweep(a.sweep).items() if n not in db}
         except Exception as e:
             print("%s: unreadable (%s); no sweep" % (a.sweep, e))
-    now = time.time()
+    now = time.time() if a.now is None else a.now
     # The extra elements are optional: an unreadable file costs its satellites, not the table.
     extra = []
     if a.extra_elements:

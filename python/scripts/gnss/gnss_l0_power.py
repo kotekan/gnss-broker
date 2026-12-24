@@ -155,6 +155,31 @@ def dirs_table(t0, t1, out, archive=ARCHIVE):
                 )
                 if r.returncode == 0 and os.path.exists(p):
                     tabs[key].append(p)
+        # last preference for GuoWang: a table from the elements (TLE) archived at that time and the code
+        # library of that time, as the live gw_ephem_tle.json is made (0.005 to 0.04 deg, src 4)
+        el = os.path.join(tmp, "gp.csv")
+        lib = os.path.join(tmp, "lib.json")
+        tle = os.path.join(tmp, "gw_tle.json")
+        tool = os.path.join(os.path.dirname(ORBIT_ARCHIVE), "gw_ephem_table.py")
+        span = [
+            "--now",
+            "%.0f" % (t0 - 300),
+            "--hours",
+            "%.3f" % ((t1 - t0 + 600) / 3600.0),
+        ]
+        steps = (
+            [sys.executable, ORBIT_ARCHIVE, "at", "tle-guowang", stamp, "-o", el],
+            [sys.executable, ORBIT_ARCHIVE, "library-at", stamp, "-o", lib],
+            [sys.executable, tool, "--elements", el, "--db", lib, "--out", tle]
+            + span
+            + ["--sep-deg", "118", "--el-min", "0"],
+        )
+        elements = all(
+            subprocess.run(c, capture_output=True, text=True).returncode == 0
+            for c in steps
+        ) and os.path.exists(tle)
+        if elements:
+            tabs["gw"].append(tle)
         cmd = [sys.executable, os.path.join(HERE, "gnss_rec_dirs.py")]
         cmd += ["--span", "%.3f" % (t0 - 60), "%.3f" % (t1 + 60), "--out", out]
         cmd += [
@@ -171,6 +196,7 @@ def dirs_table(t0, t1, out, archive=ARCHIVE):
     used = dict(
         brdc=[os.path.basename(b) for b in brdc],
         at=stamp,
+        gw_elements=bool(elements),
         **{k: len(v) for k, v in tabs.items()},
     )
     return rd.Table(out), used
