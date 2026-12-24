@@ -74,6 +74,14 @@ class Mirror(unittest.TestCase):
         self.cycle()
         self.assertEqual(get(d), b"new\n")
 
+    def test_a_source_rewritten_and_grown_past_its_copy_is_copied_again(self):
+        s, d = self.src + "/obs/a_20261224.jsonl", self.out + "/chord/a_20261224.jsonl"
+        put(s, b"one\ntwo\n")
+        self.cycle()
+        put(s, b"ONE\nTWO\nTHREE\nFOUR\n", "wb")  # another file under the name, longer
+        self.cycle()
+        self.assertEqual(get(d), get(s))
+
     def test_today_and_yesterday_stay_older_days_go_undated_files_stay(self):
         for day in ("20261222", "20261223", "20261224"):
             put(self.src + "/obs/a_%s.jsonl" % day, b"x\n")

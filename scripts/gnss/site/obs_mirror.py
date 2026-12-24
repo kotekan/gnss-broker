@@ -10,7 +10,8 @@ computing. This keeps the same files on cx40's own disk instead, a few minutes b
 
 Each cycle (--every) every listed file of today and yesterday gains the bytes its source gained since
 the last cycle: only those are read (about 1 MB/s in all), never a whole file again. A source that
-has become shorter than its copy was rewritten: the copy starts over. A copy whose day is before
+has become shorter than its copy, or whose first 4 kB are no longer the copy's, was rewritten: the
+copy starts over. A copy whose day is before
 yesterday is deleted. Files without a day in their name (the GuoWang decoder's log) are kept whole.
 
 Nothing is copied while the disk has less than --floor-gb free after it (the floor rec_archive.py,
@@ -65,6 +66,7 @@ SOURCES = [
 OUT = "/var/tmp/gnss-stage/obs"
 FLOOR_GB = 1700.0  # rec_archive.py's
 BLOCK = 8 << 20
+HEAD = 4096  # bytes of a file's start compared each cycle, to notice a rewritten source
 
 
 class Pace:
@@ -90,16 +92,23 @@ def behind(src, dst):
     return n if n < m else n - m
 
 
+def same_start(src, dst, m):
+    """The first bytes of the two files agree (HEAD of them at most, over the copy's length m)."""
+    with open(src, "rb") as i, open(dst, "rb") as o:
+        return i.read(min(HEAD, m)) == o.read(min(HEAD, m))
+
+
 def sync(src, dst, pace=lambda n: None):
     """Append to dst what src has gained, up to src's last complete line. Returns the bytes written.
-    A source shorter than its copy has been rewritten: the copy starts again from nothing.
+    A source shorter than its copy, or one that no longer starts as the copy does, has been
+    rewritten: the copy starts again from nothing.
     """
     try:
         n = os.path.getsize(src)
     except OSError:
         return 0
     m = os.path.getsize(dst) if os.path.exists(dst) else 0
-    if n < m:
+    if m and (n < m or not same_start(src, dst, m)):
         os.remove(dst)
         m = 0
     if n == m:
