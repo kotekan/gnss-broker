@@ -11,7 +11,7 @@ while hi - lo > 1 << 20:                      # rows are in time order: seek
     m = (lo + hi) // 2; fh.seek(m); fh.readline(); l = fh.readline()
     if not l or json.loads(l)["t"] >= t0: hi = m
     else: lo = m
-fh.seek(lo); fh.readline(); G = {}; R = {}; fhz = 0
+fh.seek(lo); fh.readline(); G = {}; R = {}; fhz = 0; SEG = {}
 import time as _t
 _t0 = _t.time(); _n = 0
 for l in fh:
@@ -22,7 +22,11 @@ for l in fh:
     if r.get("t", 0) > T1: break
     if r.get("t", 0) < t0 or r.get("noise_probe") or r.get("carr_resid_src") != "fadr" or r.get("el") is None: continue
     if r.get("adr_loop_lock") is not None and r["adr_loop_lock"] < 0.5: continue
-    k = (r["prn"], r["fadr_arc"]); fhz = r["carrier_hz"]; R.setdefault(k, []).append((r["fadr_hop"], r["t"], r["el"], r["az"]))
+    # the receiver numbers its arcs from 1 again after a restart (12-23 16:45Z: code 288 had arc 1 before and after), so the
+    # same (code, arc) can be two arcs with two constants: a gap of over 60 s in a (code, arc) starts a new one here
+    k0 = (r["prn"], r["fadr_arc"]); sg = SEG.get(k0, (0, r["t"]))
+    SEG[k0] = (sg[0] + (r["t"] - sg[1] > 60), r["t"])
+    k = (r["prn"], r["fadr_arc"] + 100000 * SEG[k0][0]); fhz = r["carrier_hz"]; R.setdefault(k, []).append((r["fadr_hop"], r["t"], r["el"], r["az"]))
     for e in r.get("fadr_g_hist") or []:
         if e[0] % (1920000 * STEP) == 0 and e[1] is not None: G.setdefault(k, {})[e[0]] = e[1]
 rows = []
