@@ -8,14 +8,18 @@ computing. This keeps the same files on cx40's own disk instead, a few minutes b
 
     <out>/<to>/<name>      one file per source file, the same bytes up to its last complete line
 
+<out> is /mnt/gnss-ram/obs, cx40's RAM disk, when that is mounted (the copy can always be made again
+from the NFS home, so a reboot costs one catch-up), else /var/tmp/gnss-stage/obs on the disk.
+
 Each cycle (--every) every listed file of today and yesterday gains the bytes its source gained since
 the last cycle: only those are read (about 1 MB/s in all), never a whole file again. A source that
 has become shorter than its copy, or whose first 4 kB are no longer the copy's, was rewritten: the
 copy starts over. A copy whose day is before
 yesterday is deleted. Files without a day in their name (the GuoWang decoder's log) are kept whole.
 
-Nothing is copied while the disk has less than --floor-gb free after it (the floor rec_archive.py,
-the fold's power spool and the projection night share), so the copy never squeezes them; deleting
+Nothing is copied while the file system would have less than --floor-gb free after it (on the disk
+the floor rec_archive.py and the fold's power spool keep; on the RAM disk 20 GB, where the projection
+night's scratch also lives), so the copy never squeezes the others; deleting
 old days goes on. The NFS home stays the durable copy: a reader may always fall back to it.
 
     <out>/mirror.json      {at, files, bytes, behind_bytes, copied_bytes, free_gb, held_for_floor}
@@ -63,8 +67,10 @@ SOURCES = [
         "names": ["decoded.jsonl"],
     },
 ]
-OUT = "/var/tmp/gnss-stage/obs"
-FLOOR_GB = 1700.0  # rec_archive.py's
+RAM = "/mnt/gnss-ram"  # cx40's RAM disk for buffers that can be made again (KV 12-24)
+RAM_FLOOR_GB = 20.0  # of its 350 GB: the projection night's scratch lives there too
+OUT = "/var/tmp/gnss-stage/obs"  # cx40's disk, when the RAM disk is not mounted (after a reboot)
+FLOOR_GB = 1700.0  # rec_archive.py's, for the disk
 BLOCK = 8 << 20
 HEAD = 4096  # bytes of a file's start compared each cycle, to notice a rewritten source
 
@@ -160,6 +166,18 @@ def expire(sources, out, now):
     return n
 
 
+def place(out=None, floor_gb=None):
+    """(directory, floor in GB): the RAM disk when it is mounted, else cx40's disk; each has its own
+    floor. An --out or --floor-gb that was given is kept."""
+    ram = (
+        os.path.ismount(RAM)
+        if out is None
+        else os.path.abspath(out).startswith(RAM + "/")
+    )
+    out = out or (RAM + "/obs" if ram else OUT)
+    return out, (RAM_FLOOR_GB if ram else FLOOR_GB) if floor_gb is None else floor_gb
+
+
 def free_gb(path):
     s = os.statvfs(path)
     return s.f_bavail * s.f_frsize / 1e9
@@ -191,16 +209,24 @@ def cycle(sources, out, floor_gb, pace, now=None, free=free_gb):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--out", default=OUT)
+    ap.add_argument(
+        "--out",
+        help="default: %s/obs when that RAM disk is mounted, else %s" % (RAM, OUT),
+    )
     ap.add_argument("--config", help="JSON list like SOURCES")
     ap.add_argument("--every", type=float, default=300.0, help="seconds between cycles")
     ap.add_argument(
         "--mbps", type=float, default=25.0, help="pace of the reads (the first cycle)"
     )
-    ap.add_argument("--floor-gb", type=float, default=FLOOR_GB)
+    ap.add_argument(
+        "--floor-gb",
+        type=float,
+        help="default: %g on the RAM disk, %g on the disk" % (RAM_FLOOR_GB, FLOOR_GB),
+    )
     ap.add_argument("--once", action="store_true")
     a = ap.parse_args()
     sources = json.load(open(a.config)) if a.config else SOURCES
+    a.out, a.floor_gb = place(a.out, a.floor_gb)
     os.makedirs(a.out, exist_ok=True)
     lock = open(os.path.join(a.out, "mirror.lock"), "w")
     try:

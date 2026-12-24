@@ -113,6 +113,19 @@ class Mirror(unittest.TestCase):
         st = self.cycle()
         self.assertEqual((st["held_for_floor"], st["behind_bytes"]), (False, 0))
 
+    def test_the_ram_disk_when_it_is_mounted_else_the_disk_each_with_its_floor(self):
+        real = os.path.ismount
+        try:
+            os.path.ismount = lambda p: p == om.RAM
+            self.assertEqual(om.place(), (om.RAM + "/obs", om.RAM_FLOOR_GB))
+            os.path.ismount = lambda p: False
+            self.assertEqual(om.place(), (om.OUT, om.FLOOR_GB))
+        finally:
+            os.path.ismount = real
+        self.assertEqual(om.place(om.RAM + "/x"), (om.RAM + "/x", om.RAM_FLOOR_GB))
+        self.assertEqual(om.place("/var/tmp/x"), ("/var/tmp/x", om.FLOOR_GB))
+        self.assertEqual(om.place("/var/tmp/x", 5.0), ("/var/tmp/x", 5.0))
+
     def test_the_default_list_names_what_the_daily_jobs_read(self):
         names = {n for s in om.SOURCES for n in s["names"]}
         for n in (
