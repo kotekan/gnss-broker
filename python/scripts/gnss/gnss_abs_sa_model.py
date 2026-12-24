@@ -30,7 +30,33 @@ ok = (z["el"] >= 10) & np.isfinite(z["dop"]) & (z["hop"] > 0)
 t, prn, hop, adr, aarc, el, az = (z[k][ok] for k in ("t", "prn", "hop", "dop", "hop0", "el", "az"))
 lam = C / 1202.025e6
 # standalone clock -> GPST of each sample
+# gw_pass_fit reads the standalone's GPS L5 and L2C rows of the whole day for its clock (GBs, off the NFS home): from the
+# run directory this script was given, and paced like every other read here (RATE_MBPS, default 10)
+RUN = os.environ.get("GNSS_STANDALONE_RUN", "/home/kvand/gnss/standalone/run"); RATE = float(os.environ.get("RATE_MBPS", "10")) * 1e6
+
+
+class Paced:
+    """open(path) for reading lines, at most RATE bytes a second"""
+    def __init__(self, path, *a, **k):
+        self.f, self.n, self.t0 = open(path, *a, **k), 0, time.time()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.f.close()
+
+    def __iter__(self):
+        for l in self.f:
+            self.n += len(l)
+            if self.n % 65536 < len(l):
+                time.sleep(max(0.0, self.n / RATE - (time.time() - self.t0)))
+            yield l
+
+
+gpf.OBS, gpf.open = RUN + "/obs", Paced
 clk, _, _ = gpf.rx_clock(day, d0 - 300, d0 + 86400 + 300)
+del gpf.open
 segs = gpf.clock_segments({b: v for b, (v, n) in clk.items()} if clk and isinstance(next(iter(clk.values())), tuple) else clk)
 ck_t = np.concatenate([(b + 0.5) * gpf.CLK_BIN_S for b, v in segs]); ck_ns = np.concatenate([v for b, v in segs])
 inseg = np.zeros(len(t), bool)
@@ -45,7 +71,7 @@ rm = -lam * adr
 print("%s: %s, %d samples >= 10 deg on %d codes; standalone IF ramp %.1f Hz; clock segments %d" % (day, f.split("/")[-2], len(t), len(np.unique(prn)), F_IF, len(segs)))
 # broadcast: every page of the day (+- 15 min) per code
 E = {}
-with open(os.environ.get("GNSS_STANDALONE_RUN", "/home/kvand/gnss/standalone/run") + "/gw/decoded.jsonl") as fh:
+with Paced(RUN + "/gw/decoded.jsonl") as fh:
     for l in fh:
         i = l.find('"t_unix"');
         if i < 0:
