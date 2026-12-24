@@ -80,6 +80,18 @@ P12_ROOT = "/mnt/cs00/data/kvand/gnss_cube/phase12/{pointing}"
 P12_SINCE = calendar.timegm(
     (2026, 12, 24, 0, 0, 0)
 )  # live only: no back hours from cs00
+# The power maps of the signals the stream does not carry, from the fold's spool (gnss_cube_power.py)
+SPOOL_POWER = [sys.executable, "-B", os.path.join(GNSS, "gnss_l0_power.py")]
+SPOOL = "/var/tmp/gnss-reduce/spool"
+SPOOL_INPUTS = ["--spool", SPOOL, "--dirs-kept", "/var/tmp/gnss-rec/dirs"]
+SPOOL_SINCE = calendar.timegm(
+    (2026, 12, 24, 3, 0, 0)
+)  # the first hour the fold spools whole
+SPOOL_SIGNALS = (
+    "bds_b1c bds_b1i bds_b2a bds_b2b bds_b3i gal_e1c gal_e5a gal_e5b gal_e6 glo_l1of glo_l2oc "
+    "glo_l2of glo_l2p glo_l3oc gps_l1c gps_l1ca gps_l2c gps_l2pw gps_l5 qzss_l2c qzss_l5 "
+    "qzss_l6d qzss_l6e sbas_l1 sbas_l5"
+).split()
 PRODUCTS = [
     {
         "name": "yield",
@@ -137,6 +149,18 @@ PRODUCTS = [
         "inputs": [P12_ROOT],
         "since": P12_SINCE,
     },
+] + [
+    {
+        "name": "power",
+        "signal": sg,
+        "ext": "h5",
+        "argv": SPOOL_POWER,
+        "add": True,
+        "inputs": SPOOL_INPUTS,
+        "since": SPOOL_SINCE,
+        "spent": SPOOL + "/{hour}/{signal}",
+    }
+    for sg in SPOOL_SIGNALS
 ]
 
 
