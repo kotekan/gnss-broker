@@ -14,10 +14,18 @@
 #      <ROOT>/raw_refused. The newest file by mtime (still being written) and the
 #      highest-numbered one stay: continue_numbering resumes past the highest number in STAGE,
 #      and an emptied STAGE would restart at 0000000 under names the manifest already holds;
-#   3. with fewer than PASS_FILES left in STAGE, fold up to BACKLOG files (0 = none) of
-#      BACKLOG_DIR on cs00, newest first, and set them aside in raw_done and raw_refused. Its
-#      last files go too while an archiver writes to STAGE and nobody has written there for
-#      10 min. When nobody writes to either, its newest may be a silent archiver's open file;
+#   2b. with SPILL_SPOOL (the disk spool when SPOOL is on a tmpfs, cube_spool.py --limits ram)
+#      and fewer than PASS_FILES left in STAGE: fold the oldest PASS_FILES files of
+#      SPILL_SPOOL/raw, all of them (the tmpfs's overflow moves only whole files there, renamed
+#      from .part), and set them aside into SPILL_SPOOL/done, holding that spool's lock (its own
+#      guard's overflow moves files from there to cs00 under it); a pass over STAGE between
+#      steps, until the spill is empty. SPOOL_LIMITS (e.g. "ram") is the --limits of SPOOL's
+#      set-aside, whose trim must use the tmpfs's limits; the spill's uses the disk's;
+#   3. with fewer than PASS_FILES left in STAGE, and the spill empty, fold up to BACKLOG files
+#      (0 = none) of BACKLOG_DIR on cs00, newest first, and set them aside in raw_done and
+#      raw_refused. Its last files go too while an archiver writes to STAGE and nobody has
+#      written there for 10 min. When nobody writes to either, its newest may be a silent
+#      archiver's open file;
 #   4. once a UTC day from 00:20, and when the loop starts, cut the closed days' rungs in the
 #      background (cube_rungs.sh, reads held to RUNG_MBPS; 0 = no rung step): a day of L0
 #      takes hours to read at a modest cap, and the fold must not wait on it. A cut still
@@ -45,6 +53,8 @@ set -u
 PY=$1; TOOL=$2; STAGE=$3; ROOT=$4; BACKLOG=${5:-100}; PAUSE=${6:-30}; READERS=${7:-4}
 BATCH=${8:-12}; MBPS=${9:-0}; RUNG_MBPS=${10:-0}; BACKLOG_DIR=${11:-$ROOT/raw}; SPOOL=${12:-}
 PASS_FILES=${PASS_FILES:-200}
+SPILL=${SPILL_SPOOL:-}
+LIMITS=${SPOOL_LIMITS:-}
 SELFDIR=$(cd "$(dirname "$0")" && pwd)   # cube_rungs.sh and cube_spool.py are this script's siblings
 PHASE=()
 if [ -n "${PHASE_MODEL:-}" ]; then
@@ -67,6 +77,10 @@ if [ -n "$SPOOL" ]; then
     mkdir -p "$SPOOL/done"
     exec 9>"$SPOOL/lock"
 fi
+if [ -n "$SPILL" ]; then
+    mkdir -p "$SPILL/raw" "$SPILL/done"
+    exec 8>"$SPILL/lock"
+fi
 log() { echo "== $(date -u +%FT%TZ) $*"; }
 # A glob of the stage overflows the argument list once a backlog holds ~30k files, and ls then
 # counts 0, so the count goes through find.
@@ -81,6 +95,8 @@ lock() {
     until flock -w 5 9; do [ "$stopping" = 0 ] || return 1; done
 }
 unlock() { [ -z "$SPOOL" ] || { flock -u 9; sleep 1; }; }
+lock_spill() { until flock -w 5 8; do [ "$stopping" = 0 ] || return 1; done; }
+unlock_spill() { flock -u 8; sleep 1; }
 
 fold() {   # DIR MBPS [more options of compact]
     local dir=$1 mbps=$2
@@ -89,10 +105,13 @@ fold() {   # DIR MBPS [more options of compact]
         "$@" ${PHASE[@]+"${PHASE[@]}"} 2>&1
 }
 
-# Step 2 for DIR; true when it moved files and N or more are left to fold.
+# Step 2 for DIR; true when it moved files and N or more are left to fold. SPOOL's limits are
+# LIMITS, the spill spool's the disk's.
 set_aside() {   # DIR N [--all]
-    "$PY" "$SELFDIR/cube_spool.py" set-aside "$1" --root "$ROOT" ${SPOOL:+--spool "$SPOOL"} \
-        --again-at "$2" ${3:+"$3"} 2>&1
+    local spool=$SPOOL limits=$LIMITS
+    if [ -n "$SPILL" ] && [ "$1" = "$SPILL/raw" ]; then spool=$SPILL limits=; fi
+    "$PY" "$SELFDIR/cube_spool.py" set-aside "$1" --root "$ROOT" ${spool:+--spool "$spool"} \
+        ${limits:+--limits "$limits"} --again-at "$2" ${3:+"$3"} 2>&1
     [ $? = 3 ]
 }
 
@@ -104,7 +123,7 @@ rungs() {
         return 0
     fi
     rung_day=$(date -u +%Y%m%d)
-    "$SELFDIR/cube_rungs.sh" "$PY" "$TOOL" "$ROOT" "$RUNG_MBPS" 9>&- &
+    "$SELFDIR/cube_rungs.sh" "$PY" "$TOOL" "$ROOT" "$RUNG_MBPS" 9>&- 8>&- &
     runger=$!
 }
 
@@ -128,6 +147,17 @@ while [ "$stopping" = 0 ]; do
     unlock
     log "$(nraw "$STAGE") raw file(s) in $STAGE," \
         "$(df -BG --output=avail "$STAGE" | tail -1 | tr -d ' G') GB free"
+    [ "$stopping" = 0 ] || break
+    [ "$again" = 0 ] || continue
+    if [ -n "$SPILL" ] && [ "$(nraw "$SPILL/raw")" -gt 0 ]; then
+        lock_spill || break
+        log "compact spill $SPILL/raw"
+        fold "$SPILL/raw" 0 --max-files "$PASS_FILES" --readers "$READERS" --include-open
+        [ "$stopping" = 0 ] || break
+        set_aside "$SPILL/raw" 1 --all && again=1
+        unlock_spill
+        log "$(nraw "$SPILL/raw") raw file(s) in $SPILL/raw"
+    fi
     [ "$stopping" = 0 ] || break
     [ "$again" = 0 ] || continue
     if [ "$BACKLOG" -gt 0 ] && [ "$(nraw "$BACKLOG_DIR")" -gt 0 ]; then

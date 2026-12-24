@@ -111,6 +111,29 @@ copy the file there again.
 | `START_FREE_GB` | 800 free | with less the archiver refuses to start |
 | `STOP_FREE_GB` | 600 free | the guard stops the archiver and leaves `ARCHIVER_STOPPED` |
 
+**RAM first, the disk as spill** (the code supports it; on only once the configs are switched).
+The NVMe disk is near its rated write endurance, mostly from `raw/`. With the switch the archiver
+writes to a 600 GB tmpfs, `/mnt/gnss-ram-cube/kvand-cube/raw`, whose `done/` is on the same tmpfs
+(the set-aside stays a rename). Its guard runs with `--limits ram`:
+
+| limit (`RAM_*`) | value | what happens there |
+|---|---|---|
+| `RAM_DONE_MAX_GB` | 300 | the oldest files of the tmpfs's `done/` are deleted (3.2 h) |
+| `RAM_RAW_MAX_GB` | 200 | the oldest unfolded files spill to `/var/tmp/kvand-cube/raw` (2.2 h behind), never to cs00, and only while the disk has `START_FREE_GB` (800) free |
+| `RAM_DISK_FLOOR_GB` | 100 free | `done/` shrinks, then `raw/` spills, to keep it; 600 − 300 − 200 = 100 |
+| `RAM_START_FREE_GB` | 80 free | with less the archiver refuses to start (below the floor, so a spill always gives it back) |
+| `RAM_STOP_FREE_GB` | 40 free | the guard stops the archiver: 26 min before the tmpfs is full |
+
+The disk spool keeps its guard and its limits above (and `--archiver-dir`, the tmpfs's `raw/`, for
+the end of `ARCHIVER_STOPPED`): its `raw/` now takes only spill, which still overflows to cs00
+past 700 GB. The loop (`SPILL_SPOOL`) folds the tmpfs, then the spill, oldest first and all of it,
+under the disk spool's lock, into the disk's `done/`, then the cs00 backlog. A reboot empties the
+tmpfs: what was unfolded there is lost (at most `RAM_RAW_MAX_GB` of files; normally under 1.5 h),
+and the archiver would number from 0000000 again under names the manifest holds. So the tmpfs's
+guard keeps the highest file number in `/var/tmp/kvand-cube/numbering.json` (`--mark`),
+and the archiver's `room --mark` puts an empty file `SEED_MARGIN` (1000) numbers past it, and past
+the disk spool's files, into the empty `raw/`; the fold records it as empty.
+
 How long a fault takes to get from one to the next, from an empty `raw/` and a full `done/`:
 
 - The loop is dead, cs00 is fine: an alarm after 2 h, 700 GB after 7.5 h, and from then on the
@@ -154,7 +177,10 @@ The rules that keep each raw file in one piece and folded once:
 - *Before a planned reboot of cx40*: `systemctl --user stop kvand-cube-staging`, best in its pause
   (then it returns at once; else after the running pass, about 21 min and at most 32 at the slowest
   rates seen). A reboot by itself gives the fold 5 s (`user@.service`), whatever
-  `TimeoutStopSec` = 1 h in the loop's unit says.
+  `TimeoutStopSec` = 1 h in the loop's unit says. With the tmpfs spool, first stop the archiver
+  and move what it holds unfolded to the disk: `/usr/bin/python3 -I
+  /var/tmp/kvand-cube/cube_spool.py overflow --spool /mnt/gnss-ram-cube/kvand-cube --limits ram
+  --raw-max-gb 0 --all` (the loop folds it as spill).
 - *`cube fold` alarm*: the loop's log says which file the fold stops at or leaves alone (`FOLD FAILED`,
   `cannot be read`, `refusing to mix`). Newer files are folded meanwhile, unless the fault is in the
   current day's L0: then everything waits in `raw/`.

@@ -9,6 +9,7 @@ cube_spool.py overflow (test_cube_spool.py has the rest of that tool).
 import fcntl
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -21,6 +22,12 @@ SECOND_FS = unittest.skipUnless(
     os.path.isdir("/dev/shm")
     and os.stat("/dev/shm").st_dev != os.stat(tempfile.gettempdir()).st_dev,
     "needs a second file system",
+)
+RUN = "/run/user/%d" % os.getuid()
+THIRD_FS = unittest.skipUnless(
+    os.path.isdir("/dev/shm") and os.path.isdir(RUN)
+    and len({os.stat(d).st_dev for d in ("/dev/shm", RUN, tempfile.gettempdir())}) == 3,
+    "needs three file systems",
 )
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOOP = os.path.join(HERE, "cube_staging_loop.sh")
@@ -396,6 +403,97 @@ class TestLocalSpool(TestLoop):
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             fcntl.flock(lock, fcntl.LOCK_EX)
         self.assertIn("FOLDED", self.text())
+
+
+@THIRD_FS
+class TestSpill(TestLocalSpool):
+    """RAM first, the disk as spill: STAGE is <spool>/raw on /dev/shm (the tmpfs), SPILL_SPOOL a
+    spool on a third file system (the disk), and the archive in the temporary directory. With
+    nothing in the spill, all that TestLocalSpool asks holds unchanged."""
+
+    def setUp(self):
+        super().setUp()
+        self.spill = tempfile.mkdtemp(prefix="test_cube_staging_loop-", dir=RUN)
+        self.addCleanup(shutil.rmtree, self.spill, True)
+        os.makedirs(os.path.join(self.spill, "raw"))
+
+    def start(self, stage=None, backlog=None, spool=None, pause="1", **env):
+        env.setdefault("SPILL_SPOOL", self.spill)
+        super().start(stage, backlog, spool, pause, **env)
+
+    def sp(self, *p):
+        return sorted(os.listdir(os.path.join(self.spill, *p)))
+
+    def test_the_spill_is_folded_after_the_stage_and_before_the_backlog(self):
+        self.make(0, 5, os.path.join(self.spill, "raw"), series=2)
+        self.make(5, 4, series=2)
+        self.make(0, 3, self.old)
+        self.start(pause="60")
+        self.paused()
+        self.stop()
+        stage, spill = [raw(i, 2) for i in (5, 6, 7)], [raw(i, 2) for i in range(5)]
+        self.assertEqual(self.folded(), stage + spill + [raw(1), raw(0)])
+        self.assertEqual(self.sp("raw"), [], "the newest and highest-numbered spill go too")
+        self.assertEqual(self.sp("done"), spill)
+        self.assertEqual(self.ls("raw_done"), stage)
+        self.assertEqual(self.ls("raw_v1"), [raw(8, 2)], "the archiver's file stays")
+        self.assertEqual(sorted(os.listdir(os.path.join(self.root, "raw_done"))),
+                         [raw(0), raw(1)])
+        text = self.text()
+        self.assertLess(text.index("compact spill"), text.index("compact backlog"))
+
+    def test_a_spill_pass_is_bounded_and_the_stage_comes_between(self):
+        self.make(0, 5, os.path.join(self.spill, "raw"), series=2)
+        self.make(10, 2, series=2)
+        self.start(pause="60", PASS_FILES="2")
+        self.paused()
+        self.stop()
+        f = self.folded()
+        self.assertEqual(sorted(f), sorted([raw(i, 2) for i in (0, 1, 2, 3, 4, 10)]))
+        self.assertEqual(f[0], raw(10, 2))
+        self.assertGreaterEqual(self.text().count("compact spill"), 3, "2 files a step")
+        self.assertEqual(self.sp("raw"), [])
+
+    def test_the_spill_waits_for_its_lock_and_a_stop_ends_the_wait(self):
+        self.make(0, 3, os.path.join(self.spill, "raw"), series=2)
+        self.make(5, 3, series=2)
+        with open(os.path.join(self.spill, "lock"), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.start()
+            self.passes(1)
+            time.sleep(1)
+            self.assertNotIn("compact spill", self.text())
+            self.stop()
+        self.assertEqual(self.sp("raw"), [raw(i, 2) for i in range(3)])
+        self.assertEqual(self.ls("raw_done"), [raw(5, 2), raw(6, 2)], "the stage was folded")
+
+    def test_each_spool_is_trimmed_by_its_own_limits(self):
+        """SPOOL_LIMITS=ram: the tmpfs's set-aside uses the RAM_ limits (done/ at most 0 here),
+        the spill's those of the disk (done/ at most 1000 GB)."""
+        with open(self.tool) as f:
+            text = f.read()
+        for name in ("RAM_DONE_MAX_GB", "RAM_DISK_FLOOR_GB"):
+            text, n = re.subn(r"^%s = \d+" % name, name + " = 0", text, flags=re.M)
+            self.assertEqual(n, 1, name)
+        with open(self.tool, "w") as f:
+            f.write(text)
+        self.make(0, 3, os.path.join(self.spill, "raw"), series=2)
+        self.make(5, 3, series=2)
+        self.start(pause="60", SPOOL_LIMITS="ram")
+        self.paused()
+        self.stop()
+        self.assertEqual(self.ls("raw_done"), [], "trimmed to the RAM limit")
+        self.assertIn("done/: deleted the oldest 2", self.text())
+        self.assertEqual(self.sp("done"), [raw(i, 2) for i in range(3)])
+
+    def test_without_spill_spool_the_spill_is_not_touched(self):
+        self.make(0, 3, os.path.join(self.spill, "raw"), series=2)
+        self.make(5, 3, series=2)
+        self.start(pause="60", SPILL_SPOOL="")
+        self.paused()
+        self.stop()
+        self.assertNotIn("spill", self.text())
+        self.assertEqual(self.sp("raw"), [raw(i, 2) for i in range(3)])
 
 
 if __name__ == "__main__":
