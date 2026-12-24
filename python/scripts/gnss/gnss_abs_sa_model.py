@@ -16,8 +16,8 @@ import scipy.sparse.linalg as spl
 sys.path.insert(0, os.environ.get("GW_FEED_DIR", "/home/kvand/gnss/standalone-wt/scripts/gnss/site/standalone/gw/feed"))  # gw_pass_fit: the standalone's own, not in this tree
 sys.path.insert(0, os.environ.get("GW_NAV_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "guowang")))  # this tree's copy; the standalone runs an identical one
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import guowang1202_nav as gn  # noqa: E402  FIRST: gw_pass_fit puts the standalone checkout's copy on the path and would load that one
 import gw_pass_fit as gpf  # noqa: E402
-import guowang1202_nav as gn  # noqa: E402
 import gnss_ephemeris as eph  # noqa: E402
 C = 299792458.0; FS = 1.92e6; REC = 1996800; GPST_FRAME0_NS = (1795132800 - 315964800 + 18) * 10 ** 9
 SITE_LLH = (49.3204286, -119.6217542, 532.8)
@@ -78,7 +78,7 @@ for g in np.split(np.arange(len(t)), cut):
         yy = np.full(len(g), np.nan); ii = np.full(len(g), -1, np.int64); pp = np.full((len(g), 3), np.nan)
         for n, k in enumerate(g):
             toe = None
-            for cand in (gn.Ephemeris.issue_of(sow[k]), gn.Ephemeris.issue_of(sow[k]) - 300):
+            for cand in (int(gn.Ephemeris.issue_of(sow[k])), int(gn.Ephemeris.issue_of(sow[k])) - 300):  # int: the issue is a key
                 if e.complete(cand) and cand - 100 <= sow[k] <= cand + 600:
                     toe = cand; break
             if toe is None:

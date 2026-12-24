@@ -22,11 +22,17 @@ for l in fh:
     if r.get("t", 0) > T1: break
     if r.get("t", 0) < t0 or r.get("noise_probe") or r.get("carr_resid_src") != "fadr" or r.get("el") is None: continue
     if r.get("adr_loop_lock") is not None and r["adr_loop_lock"] < 0.5: continue
-    # the receiver numbers its arcs from 1 again after a restart (12-23 16:45Z: code 288 had arc 1 before and after), so the
-    # same (code, arc) can be two arcs with two constants: a gap of over 60 s in a (code, arc) starts a new one here
-    k0 = (r["prn"], r["fadr_arc"]); sg = SEG.get(k0, (0, r["t"]))
-    SEG[k0] = (sg[0] + (r["t"] - sg[1] > 60), r["t"])
-    k = (r["prn"], r["fadr_arc"] + 100000 * SEG[k0][0]); fhz = r["carrier_hz"]; R.setdefault(k, []).append((r["fadr_hop"], r["t"], r["el"], r["az"]))
+    # the arc counter starts from 1 again when the site broker restarts AND when a satellite has been away for 30 s (the
+    # broker forgets it), so (code, arc) can be two arcs with two constants (12-23 16:45Z: code 288, arc 1 before and
+    # after a restart). fadr_hop0, the arc's first hop, is in every row and changes at every break: that is the arc here.
+    # A row without it (older files): a gap of over 30 s in a (code, arc) starts a new arc.
+    if r.get("fadr_hop0") is not None:
+        k = (r["prn"], int(r["fadr_hop0"]))
+    else:
+        k0 = (r["prn"], r["fadr_arc"]); sg = SEG.get(k0, (0, r["t"]))
+        SEG[k0] = (sg[0] + (r["t"] - sg[1] > 30), r["t"])
+        k = (r["prn"], r["fadr_arc"] + 100000 * SEG[k0][0])
+    fhz = r["carrier_hz"]; R.setdefault(k, []).append((r["fadr_hop"], r["t"], r["el"], r["az"]))
     for e in r.get("fadr_g_hist") or []:
         if e[0] % (1920000 * STEP) == 0 and e[1] is not None: G.setdefault(k, {})[e[0]] = e[1]
 rows = []

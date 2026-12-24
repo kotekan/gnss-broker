@@ -113,7 +113,7 @@ for g in np.split(np.arange(len(hop)), cut):
         pp = np.full((len(g), 3), np.nan)
         for n, k in enumerate(g):
             toe = None
-            for cand in (gn.Ephemeris.issue_of(sow[k]), gn.Ephemeris.issue_of(sow[k]) - 300):
+            for cand in (int(gn.Ephemeris.issue_of(sow[k])), int(gn.Ephemeris.issue_of(sow[k])) - 300):  # int: the issue is a key
                 if e.complete(cand) and cand - 100 <= sow[k] <= cand + 600:
                     toe = cand
                     break
