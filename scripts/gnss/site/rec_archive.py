@@ -55,13 +55,19 @@ def finished(d, now):
     return sorted(out, key=lambda x: (x[1].st_mtime_ns, x[0]))
 
 
-def digest(path):
-    """SHA-256 of a file as its disk has it: this host's cached pages are dropped first."""
+def digest(path, mbps=0):
+    """SHA-256 of a file as its disk has it: this host's cached pages are dropped first. With mbps the
+    read holds that pace: the read-back of a 31 GB day file from cs00 came in at up to 530 MB/s
+    unpaced and stopped the record stream through its guard (12-24 01:12Z)."""
     h = hashlib.sha256()
+    t0, n = time.monotonic(), 0
     with open(path, "rb") as fh:
         os.posix_fadvise(fh.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
         while chunk := fh.read(8 << 20):
             h.update(chunk)
+            n += len(chunk)
+            if mbps > 0:
+                time.sleep(max(0.0, n / (mbps * 1e6) - (time.monotonic() - t0)))
     return h.hexdigest()
 
 
@@ -77,7 +83,7 @@ def archive(src, dst, st, mbps):
     if os.stat(dst).st_size != st.st_size:
         return None
     a = digest(src)
-    return a if digest(dst) == a else None
+    return a if digest(dst, mbps) == a else None  # src is this host's disk; dst is read over the link
 
 
 def on_root(root, name, size):

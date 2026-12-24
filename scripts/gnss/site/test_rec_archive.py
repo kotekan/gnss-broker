@@ -181,5 +181,17 @@ class TestArchive(unittest.TestCase):
         self.assertEqual(rc, 0)
 
 
+class DigestPace(unittest.TestCase):
+    def test_the_read_back_is_paced_and_gives_the_same_digest(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "f")
+            with open(p, "wb") as fh:
+                fh.write(os.urandom(3 << 20))
+            fast = ra.digest(p)
+            t = time.monotonic()
+            slow = ra.digest(p, mbps=6.0)  # 3.1 MB at 6 MB/s: about half a second
+            self.assertGreater(time.monotonic() - t, 0.4)
+            self.assertEqual(fast, slow)
+
 if __name__ == "__main__":
     unittest.main()
