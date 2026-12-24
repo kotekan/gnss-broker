@@ -38,6 +38,7 @@ element model or the positions (ref_id) and the F-engine start (fe_utc0, rounded
 is the origin of the positions (as the stream's), NOT the tracker's reference element.
 The direction of a row is taken at the middle of its windows from the orbit archive (gnss_cube_phase.
 archive_geometry), as the stage itself steered; rows below 5 deg are left out.
+THE READ IS PACED: at most P12_RATE_MBPS (25) MB/s on average from the archive, in steps of 512 rows.
 READING LIVE FILES: the fold appends to today's files and flushes each one whole; a reader that comes in between sees
 columns of unequal length, so only the rows that every column has are used. An hour is READY when every sender that
 wrote in the last 2 h has a row after the hour's end; otherwise the program ends with status 75 and writes nothing
@@ -61,6 +62,18 @@ KEYS = ("prn", "pix", "ref_id", "fe_utc0")
 ZIP = dict(compression="gzip", compression_opts=1, shuffle=True)
 COLS = ("blk", "prn", "fe_utc0", "utc0_ms", "nwin", "orbit_src", "provisional", "ref_id", "wmask", "csum", "aband", "wsum", "esum")
 NOT_READY = 75
+RATE = float(os.environ.get("P12_RATE_MBPS", "25")) * 1e6  # the read from cs00 is held to this (KV: cs00 traffic low; a
+_READ = [0.0, None]  # burst of a few hundred MB/s into cx40 trips the stream's guard). bytes read so far, time of the first
+
+
+def pace(nbytes):
+    """Sleeps so that the bytes read so far do not exceed RATE on average."""
+    if _READ[1] is None:
+        _READ[1] = time.time()
+    _READ[0] += nbytes
+    wait = _READ[0] / RATE - (time.time() - _READ[1])
+    if wait > 0:
+        time.sleep(wait)
 
 
 def pointing_at(t):
@@ -83,9 +96,16 @@ def sender_rows(path, t0, t1):
                 fhz = f["freq_hz"][:]
                 m = np.flatnonzero((u >= t0) & (u < t1) & (r["nwin"][:n] > 0))
                 d = None
+                pace(8 * n)
                 if len(m):
                     i0, i1 = int(m[0]), int(m[-1]) + 1  # rows are nearly in time order: one slice, then the mask
-                    d = {c: r[c][i0:i1][m - i0] for c in COLS}
+                    d = {}
+                    for c in COLS:  # column by column, in steps of 512 rows, so that the pace holds within a file
+                        parts = []
+                        for a0 in range(i0, i1, 512):
+                            parts.append(r[c][a0:min(a0 + 512, i1)])
+                            pace(parts[-1].nbytes)
+                        d[c] = np.concatenate(parts)[m - i0]
                 return d, at, refs, fhz, (float(u.max()) if n else -np.inf), os.path.getmtime(path)
         except (OSError, KeyError, ValueError):
             time.sleep(2.0)

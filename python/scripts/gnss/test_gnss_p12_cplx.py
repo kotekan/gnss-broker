@@ -198,5 +198,21 @@ class P12(unittest.TestCase):
         self.assertEqual(d["csum"].shape[0], d["esum"].shape[0])
 
 
+    def test_the_read_is_paced(self):
+        """With the rate set low the same read takes as long as its bytes ask for, and gives the same rows."""
+        p = sorted(glob.glob(os.path.join(self.root, "*", "*.h5")))[0]
+        fast = pc.sender_rows(p, T0, T0 + 7200)[0]
+        nbytes = sum(v.nbytes for v in fast.values())
+        old = pc.RATE, list(pc._READ)
+        try:
+            pc.RATE, pc._READ[0], pc._READ[1] = nbytes / 0.5, 0.0, None  # so that this file takes half a second
+            t = time.time()
+            slow = pc.sender_rows(p, T0, T0 + 7200)[0]
+            self.assertGreater(time.time() - t, 0.4)
+        finally:
+            pc.RATE, pc._READ[0], pc._READ[1] = old[0], old[1][0], old[1][1]
+        for c in fast:
+            np.testing.assert_array_equal(fast[c], slow[c])
+
 if __name__ == "__main__":
     unittest.main()
