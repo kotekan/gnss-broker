@@ -117,10 +117,10 @@ def same(entry, f):
 
 
 def unfolded(known, f):
-    """Not folded: not in the manifest, or another file of a folded name (the size agrees, the
-    mtime does not). One of another size is the fold's matter (it says SKIPPED)."""
+    """For the overflow: not this file in the manifest (its size and mtime, same()). Another
+    file of a folded name, of any size, then leaves the tmpfs instead of filling it."""
     e = known.get(f.name)
-    return e is None or (e.get("size") == f.size and not same(e, f))
+    return e is None or not same(e, f)
 
 
 def raw_files(d):
@@ -311,7 +311,10 @@ def set_aside(a):
         if why:
             print(f"refused file {f.name} ({why}) kept in {refused}")
         n[refused if why else folded] += 1
-    left = sum(unfolded(known, f) for f in files)
+    # To fold: not in the manifest, or another file of a folded name at its size. One of
+    # another size is the fold's matter (it says SKIPPED), and no pass of the loop helps it.
+    left = sum(f.name not in known or (known[f.name].get("size") == f.size
+                                       and not same(known[f.name], f)) for f in files)
     print(
         f"set aside {n[folded]} folded and {n[refused]} refused raw file(s) of {a.dir}, "
         f"{left} to fold"
@@ -474,7 +477,14 @@ def seed(a, now=None):
     for d in dirs + ([a.overflow_dir] if a.overflow_dir else []):
         if os.path.isdir(d):
             seen += numbers(os.listdir(d), prefix)
-    n = max([clock] + [x + a.seed_margin for x in seen])
+    if clock < 0:
+        if not seen:
+            sys.exit(f"FAILED: the clock says {stamp()}, before SEED_T0 {stamp(SEED_T0)}, and "
+                     f"no mark or disk file of {prefix} gives a number: the clock is wrong; "
+                     f"not seeding {raw}, the archiver would number from 0000000")
+        print(f"{stamp()} the clock is before SEED_T0 {stamp(SEED_T0)}: ignored, seeding from "
+              f"the mark and the disk's files")
+    n = max([1, clock] + [x + a.seed_margin for x in seen])
     name = f"{prefix}{n:07d}.raw"
     open(os.path.join(raw, name), "w").close()
     print(f"{stamp()} seeded {raw} with the empty {name}: the archiver numbers on from it")

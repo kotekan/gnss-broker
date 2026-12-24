@@ -947,6 +947,34 @@ class TestSpill(SpoolCase):
         n = int(self.ls(self.path("raw"))[0][-11:-4])
         self.assertGreater(n, 1506)
 
+    def test_a_clock_before_seed_t0(self):
+        m = self.module()
+        shutil.rmtree(self.path("raw"))
+        with self.assertRaises(SystemExit) as e:
+            self.seed(now=m.SEED_T0 - 100)
+        self.assertIn("the clock is wrong", str(e.exception.code))
+        self.assertEqual(self.ls(self.path("raw")), [], "no seed, no negative number")
+        # With a disk file to seed from, the clock is ignored and said so.
+        self.make(40, 1, os.path.join(self.spill, "done"))
+        mark = os.path.join(self.spill, "numbering.json")
+        out = self.seed("--mark", mark, "--seed-margin", 10, now=m.SEED_T0 - 100)
+        self.assertIn("ignored", out)
+        self.assertEqual(self.ls(self.path("raw")), [raw(50)])
+
+    def test_the_seed_is_never_below_1(self):
+        shutil.rmtree(self.path("raw"))
+        self.seed(now=self.module().SEED_T0)
+        self.assertEqual(self.ls(self.path("raw")), [raw(1)])
+
+    def test_a_reused_name_of_another_size_overflows_too(self):
+        self.make(0, 4)
+        self.record(0, size=1000, mtime=1000.0)  # this one: stays for the set-aside
+        self.record(1, size=777, mtime=500.0)  # an earlier file of that name and another size
+        self.record(2, size=777, mtime=1002.0)  # this one, grown since its fold: the fold's matter
+        self.spill_to("--raw-max-gb", 0)
+        self.assertEqual(self.ls(self.spill, "raw"), [raw(1), raw(2)])
+        self.assertEqual(self.ls(self.path("raw")), [raw(0), raw(3)])
+
     def test_the_stem_is_the_archiver_s_not_the_newest_file_s(self):
         shutil.rmtree(self.path("raw"))
         os.makedirs(self.path("raw"))

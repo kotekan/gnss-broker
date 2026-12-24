@@ -138,7 +138,8 @@ puts an empty one there, numbered past the largest of: one number every 4 s sinc
 2026-12-24T00:00Z (`SEED_T0`, `SEED_S`; a stem that starts after it and writes a file every 8.75 s
 never gets there); the highest number per stem the tmpfs's guard keeps in
 `/var/tmp/kvand-cube/numbering.json` (`--mark`) plus 1000; the disk spool's files plus 1000. The
-fold records it as empty. Numbers reach 8 digits in 2028-04; `closed()` orders them by number. The
+fold records it as empty (never below 1; with the host clock before `SEED_T0` and no mark or
+disk file, `room` fails: the archiver does not start on a wrong clock). Numbers reach 8 digits in 2028-04; `closed()` orders them by number. The
 net under it: a manifest entry stands for a file only at its size and its mtime (within 1 s), so
 another file of a folded name is never set aside as folded (`SET ASIDE REFUSED ... another file of
 this name was folded`; compact says `REUSED NAME`), and the overflow still moves it out of the
