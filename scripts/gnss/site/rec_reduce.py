@@ -275,6 +275,12 @@ def spend(product, t, hour_stem):
         return
     if os.path.isdir(d):
         shutil.rmtree(d)
+    hour = os.path.dirname(d)  # the hour's directory once every product has spent its part
+    if os.path.basename(hour) == hour_stem and os.path.isdir(hour) and not os.listdir(hour):
+        try:
+            os.rmdir(hour)
+        except OSError:  # the fold wrote into it meanwhile
+            pass
 
 
 def hours(a, products, res, clock):
