@@ -744,7 +744,7 @@ def main():
             recs.setdefault(r["prn"], []).append(r)
         for prn, eph in sorted(ephs.items()):
             for toe in sorted(eph.pages):
-                if not all(k in eph.pages[toe] for k in (1, 2, 3, 4)):
+                if not eph.complete(toe):
                     continue
                 if not (toe + ARC[0] - 300 <= now_sow <= toe + ARC[1]):
                     continue

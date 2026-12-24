@@ -114,7 +114,7 @@ for g in np.split(np.arange(len(hop)), cut):
         for n, k in enumerate(g):
             toe = None
             for cand in (gn.Ephemeris.issue_of(sow[k]), gn.Ephemeris.issue_of(sow[k]) - 300):
-                if e._complete(cand) and cand - 100 <= sow[k] <= cand + 600:
+                if e.complete(cand) and cand - 100 <= sow[k] <= cand + 600:
                     toe = cand
                     break
             if toe is None:
