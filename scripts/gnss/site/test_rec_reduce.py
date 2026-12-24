@@ -415,6 +415,20 @@ class TestReduce(unittest.TestCase):
         r = self.run_at("2026-12-24T05:29:00", root=self.root)
         self.assertEqual((r["made"], len(self.called())), (0, n))
 
+    def test_day_kind_passes_the_signal_only_when_asked(self):
+        """pass_signal: the day product gets --signal (gnss_absrows_day.py); without it, none
+        (gnss_abs_day.py takes no --signal)."""
+        for ask, want in ((True, ["--signal", "gps_l5"]), (False, [])):
+            self.setUp()
+            self.two(signal="gps_l5", **({"pass_signal": True} if ask else {}))
+            self.run_at("2026-12-23T17:10:00")
+            self.how("ok")
+            self.run_at("2026-12-24T00:08:00", root=self.root)
+            with open(self.day_file("d_gps_l5")) as fh:
+                argv = json.load(fh)
+            got = argv[argv.index("--signal"):argv.index("--signal") + 2] if "--signal" in argv else []
+            self.assertEqual(got, want)
+
     def test_day_kind_given_up_frees_the_pieces(self):
         self.two()
         self.run_at("2026-12-23T17:10:00")

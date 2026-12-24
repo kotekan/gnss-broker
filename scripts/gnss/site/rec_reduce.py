@@ -79,6 +79,11 @@ POWER = [sys.executable, "-B", os.path.join(GNSS, "gnss_rec_power.py")]
 PHASE = [sys.executable, "-B", os.path.join(GNSS, "gnss_rec_phase.py")]
 P12 = [sys.executable, "-B", os.path.join(GNSS, "gnss_p12_cplx.py")]
 ABS = [sys.executable, "-B", os.path.join(GNSS, "gnss_abs_day.py")]
+ABSROWS = [sys.executable, "-B", os.path.join(GNSS, "gnss_absrows_day.py")]
+# the chains gnss_absrows_day.py solves (its SIGNALS); gw_1202 is gnss_abs_day.py's
+ABSROWS_SIGNALS = (
+    "gps_l5", "gps_l2c", "gal_e5a", "gal_e5b", "gal_e6", "bds_b2a", "bds_b2b", "bds_b3i", "glo_l3oc",
+)
 P12_ROOT = "/mnt/cs00/data/kvand/gnss_cube/phase12/{pointing}"
 P12_SINCE = calendar.timegm(
     (2026, 12, 24, 0, 0, 0)
@@ -111,6 +116,11 @@ PRODUCTS = [
     {"name": "phase", "signal": "gw_1202", "ext": "h5", "argv": PHASE, "add": True},
     # the array against the standalone, made once from the day's phase pieces (dtv, KV 12-24)
     {"name": "abs", "signal": "gw_1202", "ext": "h5", "argv": ABS, "kind": "day"},
+] + [
+    # the array against the standalone from the tracking rows (the RAM mirror), one file per chain
+    {"name": "abs", "signal": sg, "ext": "h5", "argv": ABSROWS, "kind": "day", "pass_signal": True}
+    for sg in ABSROWS_SIGNALS
+] + [
     {
         "name": "p12cplx",
         "signal": "gps_l5",
@@ -418,6 +428,8 @@ def day_product(a, product, day, done, res, clock):
         return True
     if not os.path.exists(path):
         cmd = list(product["argv"]) + ["--day", day, "--pieces", os.path.join(a.out, day)]
+        if product.get("pass_signal"):
+            cmd += ["--signal", product["signal"]]
         if not attempt(cmd, path, [], DAY_TIMEOUT_S, a, res, clock):
             return False
     if not a.root:
