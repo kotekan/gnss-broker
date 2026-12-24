@@ -46,8 +46,10 @@ import json
 import os
 import re
 import shutil
+import queue
 import subprocess
 import sys
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -164,9 +166,13 @@ PRODUCTS = [
         "inputs": SPOOL_INPUTS,
         "since": SPOOL_SINCE,
         "spent": SPOOL + "/{hour}/{signal}",
+        "lanes": True,
     }
     for sg in SPOOL_SIGNALS
 ]
+# Products marked "lanes" run side by side, one per lane, each pinned to its cpus: the offline
+# cpus 26, 27, 58, 59 are two physical cores (26/58 and 27/59), so two lanes (KV 12-24).
+LANES = ("26,58", "27,59")
 
 
 def ready_hours(now, n):
@@ -287,6 +293,7 @@ def hours(a, products, res, clock):
     """Make the pieces that are due; the starts of the hours that still wait for one."""
     waiting = []
     for t in ready_hours(res["at"], a.hours):
+        laned = []
         stream = files_of(a.dir, t)
         hour = time.strftime("%Y-%m-%dT%H", time.gmtime(t))
         for product in products:
@@ -317,14 +324,48 @@ def hours(a, products, res, clock):
             cmd = list(product["argv"])
             if product.get("signal"):
                 cmd += ["--signal", product["signal"]]
-            given_up = len(res["given_up"])
             cmd += ["--hour", hour]
-            made = attempt(cmd, path, files, a.timeout_s, a, res, clock)
-            if made:
-                spend(product, t, stem)
-            if not made and len(res["given_up"]) == given_up:
-                waiting.append(t)
+            job = (product, t, stem, cmd, path, files)
+            if product.get("lanes") and getattr(a, "lanes", ()):
+                laned.append(job)
+            else:
+                run_job(job, [], a, res, clock, waiting)
+        run_lanes(laned, a, res, clock, waiting)
     return waiting
+
+
+def run_job(job, prefix, a, res, clock, waiting):
+    product, t, stem, cmd, path, files = job
+    given_up = len(res["given_up"])
+    made = attempt(prefix + cmd, path, files, a.timeout_s, a, res, clock)
+    if made:
+        spend(product, t, stem)
+    if not made and len(res["given_up"]) == given_up:
+        waiting.append(t)
+
+
+def run_lanes(jobs, a, res, clock, waiting):
+    """The jobs side by side, one per lane (taskset to the lane's cpus); res and waiting are
+    shared, each job writes only its own piece."""
+    if not jobs:
+        return
+    todo = queue.Queue()
+    for j in jobs:
+        todo.put(j)
+
+    def lane(cpus):
+        while True:
+            try:
+                j = todo.get_nowait()
+            except queue.Empty:
+                return
+            run_job(j, ["taskset", "-c", cpus], a, res, clock, waiting)
+
+    th = [threading.Thread(target=lane, args=(c,)) for c in a.lanes]
+    for x in th:
+        x.start()
+    for x in th:
+        x.join()
 
 
 def to_root(a, product, day, path, done, res, clock):
@@ -466,6 +507,8 @@ def main():
         "--products", help="JSON list of products, in place of the built-in ones"
     )
     ap.add_argument("--hours", type=int, default=HOURS)
+    ap.add_argument("--lanes", type=lambda v: tuple(x for x in v.split(";") if x),
+                    default=LANES, help='cpu sets of the side-by-side lanes, ";"-separated ("" for none)')
     ap.add_argument("--keep-h", type=float, default=KEEP_H)
     ap.add_argument("--floor-gb", type=float, default=FLOOR_GB)
     ap.add_argument(

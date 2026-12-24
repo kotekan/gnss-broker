@@ -224,6 +224,26 @@ class TestReduce(unittest.TestCase):
         self.run_at("2026-12-24T02:19:00", root=self.root)
         self.assertFalse(os.path.exists(late))
 
+    def test_lanes_run_side_by_side(self):
+        """Products marked "lanes" run two at a time, each under taskset to its lane's cpus."""
+        tset = os.path.join(self.d, "taskset")
+        with open(tset, "w") as fh:  # a stand-in taskset: note the cpus, sleep, run the rest
+            fh.write("#!/bin/sh\necho \"$2 $(date +%s.%N)\" >> " + os.path.join(self.d, "lanes")
+                     + "\nsleep 0.5\nshift 2\nexec \"$@\"\n")
+        os.chmod(tset, 0o755)
+        self.addCleanup(os.environ.__setitem__, "PATH", os.environ["PATH"])
+        os.environ["PATH"] = self.d + os.pathsep + os.environ["PATH"]
+        with open(self.products, "w") as fh:
+            json.dump([{"name": "q", "signal": "s%d" % i, "ext": "json", "lanes": True,
+                        "argv": [sys.executable, self.prog]} for i in range(4)], fh)
+        t0 = time.time()
+        r = self.run_at("2026-12-23T17:10:00", hours=1, lanes=("26,58", "27,59"))
+        self.assertEqual(r["made"], 4)
+        with open(os.path.join(self.d, "lanes")) as fh:
+            cpus = sorted(l.split()[0] for l in fh)
+        self.assertEqual(cpus, ["26,58", "26,58", "27,59", "27,59"])
+        self.assertLess(time.time() - t0, 1.9)  # four 0.5 s jobs, two at a time
+
     def test_since(self):
         self.set_products(since=unix("2026-12-23T16:00:00"))
         self.run_at("2026-12-23T17:10:00", hours=3)
