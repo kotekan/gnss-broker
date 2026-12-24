@@ -271,7 +271,7 @@ def half_of(signal, tt, d, tabs):
     return dict(
         t=tt,
         win=np.full(len(tt), T_WIN),
-        power=np.asarray(d["incoh"], np.float64),
+        power=np.asarray(d["incoh"]),  # as stored: the sums go to float64 themselves
         energy=np.asarray(d["energy"], np.float64),
         n=np.rint(d["w"]).astype(np.int64),
         prn=prn,
@@ -283,13 +283,22 @@ def half_of(signal, tt, d, tabs):
     )
 
 
-def add_half(out, k, e):
-    if (
-        k in out
-    ):  # more rows of a sender: a second file of the day, or another flush of the fold
-        o = out[k]
-        e = {q: (np.concatenate([o[q], e[q]]) if q != "split" else 0) for q in e}
-    out[k] = e
+def join_halves(parts):
+    """{key: half} from {key: [half, ...]}: a sender's files or flushes one after the other,
+    every array joined once. (Joined as they arrive, an hour of 400 spool files cost the
+    square of the file count.)"""
+    out = {}
+    for k in list(parts):
+        v = parts.pop(k)
+        out[k] = (
+            v[0]
+            if len(v) == 1
+            else {
+                q: (np.concatenate([e[q] for e in v]) if q != "split" else 0)
+                for q in v[0]
+            }
+        )
+    return out
 
 
 def spool_halves(root, signal, label, t0, t1, tabs):
@@ -308,12 +317,10 @@ def spool_halves(root, signal, label, t0, t1, tabs):
         files.append(os.path.basename(p))
         if m.any():
             d = {q: v[m] for q, v in d.items()}
-            add_half(
-                out,
-                (node, half, tuple(int(x) for x in fid)),
-                half_of(signal, t[m], d, tabs),
+            out.setdefault((node, half, tuple(int(x) for x in fid)), []).append(
+                half_of(signal, t[m], d, tabs)
             )
-    return out, files, problems
+    return join_halves(out), files, problems
 
 
 NOT_READY = 75  # exit code: the hour is not complete in the spool yet, nothing written
@@ -387,8 +394,8 @@ def l0_halves(root, signal, t0, t1, tabs, pace):
                 continue
             files.append(p[len(root) + 1 :])
             k = (node, half, tuple(int(x) for x in lo_f))
-            add_half(out, k, half_of(signal, t[m], d, tabs))
-    return out, files, problems
+            out.setdefault(k, []).append(half_of(signal, t[m], d, tabs))
+    return join_halves(out), files, problems
 
 
 def piece(a):

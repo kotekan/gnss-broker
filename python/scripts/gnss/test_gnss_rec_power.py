@@ -350,5 +350,24 @@ class Power(Base):
             self.assertFalse(os.path.exists(day))
 
 
+class Median(unittest.TestCase):
+    def test_the_fast_median_is_numpys_value_for_value(self):
+        rng = np.random.default_rng(5)
+        for rows in (1, 2, 7, 600, 601, 1500):
+            a = rng.normal(1.0, 0.3, (rows, 5, 128)).astype(np.float32)
+            a[rng.random(rows) < 0.3, 1] = np.nan  # whole cells, as P has them
+            a[:, 2] = np.nan  # a channel with nothing
+            holes = rng.random((rows, 128)) < 0.1  # not whole cells: the slow way
+            a[:, 3][holes] = np.nan
+            a[0, 4, 3] = np.inf
+            with np.errstate(all="ignore"), self.assertWarns(RuntimeWarning):
+                want = np.nanmedian(a, 0)
+            got = rp.nanmedian0(a)
+            self.assertEqual(got.dtype, want.dtype)
+            self.assertTrue(np.array_equal(got, want, equal_nan=True), rows)
+        none = rp.nanmedian0(np.zeros((0, 2, 128), np.float32))
+        self.assertTrue(np.isnan(none).all())
+
+
 if __name__ == "__main__":
     unittest.main()

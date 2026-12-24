@@ -148,6 +148,20 @@ class TestSpool(unittest.TestCase):
             self.assertTrue(ready())
             self.assertFalse(lp.spool_ready(d, "gps_l5", T0 + 3600, T0 + 7200))
 
+    def test_a_senders_flushes_join_once_in_order(self):
+        def h(t, split):
+            power = np.ones((len(t), 2, 128), np.float32) * t[0]
+            return dict(t=np.array(t, float), power=power, split=split)
+
+        out = lp.join_halves(
+            {"a": [h([1, 2], 0), h([3], 0), h([4, 5], 0)], "b": [h([9], 1)]}
+        )
+        self.assertEqual(out["a"]["t"].tolist(), [1, 2, 3, 4, 5])
+        self.assertEqual(out["a"]["power"][:, 0, 0].tolist(), [1, 1, 3, 4, 4])
+        self.assertEqual(out["a"]["power"].dtype, np.float32)
+        self.assertEqual((out["a"]["split"], out["b"]["split"]), (0, 1))
+        self.assertEqual(out["b"]["t"].tolist(), [9])
+
     def test_nothing_is_spooled_below_the_disk_floor(self):
         rng = np.random.default_rng(3)
         with tempfile.TemporaryDirectory() as d:

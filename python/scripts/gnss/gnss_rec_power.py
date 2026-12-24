@@ -115,6 +115,22 @@ def reduce_signal(files, chain, t0, t1, g):
     return reduce_halves(half_rows(files, chain, t0, t1), t0, t1, g)
 
 
+def nanmedian0(a):
+    """np.nanmedian(a, 0) of a [row, channel, 128] array, value for value. P's NaNs are whole
+    (row, channel) cells, so the rows that count are the same for a channel's 128 bins: one
+    np.median per channel instead of one call per bin. A channel where that does not hold
+    goes the slow way."""
+    out = np.full(a.shape[1:], np.nan, a.dtype)
+    bad = np.isnan(a)
+    some, every = bad.any(2), bad.all(2)
+    for c in range(a.shape[1]):
+        if not np.array_equal(some[:, c], every[:, c]):
+            out[c] = np.nanmedian(a[:, c], 0)
+        elif not every[:, c].all():
+            out[c] = np.median(np.ascontiguousarray(a[~some[:, c], c].T), 1)
+    return out
+
+
 def reduce_halves(halves, t0, t1, g):
     """The sums of one signal into group g, from any source. halves: {(node, half, freq_ids): dict} with one row
     per (window, satellite): t (window start, unix s), win (s), power [row, channel, 128], energy and n [row, channel],
@@ -155,11 +171,11 @@ def reduce_halves(halves, t0, t1, g):
         for b in np.unique(tb):
             m = tb == b
             with np.errstate(all="ignore"):
-                fa = np.nanmedian(P[m], 0)
+                fa = nanmedian0(P[m])
                 ped["all"][b, c] = fa
                 cnt["n_all"][b, c] = m.sum()
                 if (m & probe).sum() >= PROBE_MIN:
-                    fa = np.nanmedian(P[m & probe], 0)
+                    fa = nanmedian0(P[m & probe])
                     ped["probe"][b, c] = fa
                     cnt["n_probe"][b, c] = (m & probe).sum()
             ped["used"][b, c] = fa
