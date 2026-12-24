@@ -34,7 +34,8 @@ persistently bad, --persist-flag lists them (the file sessions read at pickup). 
           holds a file): the oldest one not folded and set aside, the guard's last run and what it
           had to do, the free disk, whether the archiver writes, and whether the last fold's phase
           stage ran without errors: what it drops can be made again only while the raw files last,
-          about 11 h. Reads nothing on cs00.
+          about 11 h. With --cube-spill-spool (a spool that takes the tmpfs's spill), also that
+          spool's guard and free disk. Reads nothing on cs00.
   rec     the 10-ms record stream's receiver and direction table on this host (check_rec; nothing
           while their units are not enabled and no node sends): the table's age, whether the
           receiver answers and makes complex sums, for every GPU that sends that its frames arrive
@@ -282,11 +283,27 @@ def last_phase_stage(loop_log):
     return said[-1] if said else None
 
 
-def check_cube(spool, max_fold_age, loop_log):
+def guard_issues(spool, now):
+    """(what is wrong in the guard's last run of this spool, its floor of free disk in GB)."""
+    guard = cube_spool.read_json(os.path.join(spool, "guard.json"))
+    age = now - guard.get("t", 0)
+    overflow = guard.get("overflow") and now - guard["overflow"] < 3600
+    issues = [text for bad, text in (
+        (age > 900, "the guard has not run for %.0f min" % (age / 60) if guard else "no guard"),
+        (overflow, "raw/ was over its limit within the hour: its oldest files overflow"),
+        (guard.get("stopped"), "THE GUARD STOPPED THE ARCHIVER: %s/ARCHIVER_STOPPED" % spool),
+        (guard.get("errors"), "; ".join(guard.get("errors") or [])),
+    ) if bad]
+    return issues, guard.get("floor", cube_spool.DISK_FLOOR_GB)
+
+
+def check_cube(spool, max_fold_age, loop_log, spills=()):
     """{part: verdict} of the beam cube's local spool. A file leaves raw/ at the end of the pass
     that folds it. In a healthy loop the oldest one there reaches 80 min: 9 min behind the last
     pass before a pause, that pass (21 min), the pause (30) and the next pass (21); 96 min when
-    the last step of an old backlog falls between, 108 at the slowest fold seen."""
+    the last step of an old backlog falls between, 108 at the slowest fold seen. `spills`: the
+    spools that take this one's overflow, each with its own guard and disk (its raw/ files are
+    old by design: the "spill" part only counts them)."""
     try:
         files = cube_spool.raw_files(os.path.join(spool, "raw"))
     except FileNotFoundError:
@@ -297,22 +314,29 @@ def check_cube(spool, max_fold_age, loop_log):
     waiting = cube_spool.closed(files)
     oldest = now - min((f.mtime for f in waiting), default=now)
     newest = now - max(f.mtime for f in files)
-    guard = cube_spool.read_json(os.path.join(spool, "guard.json"))
-    age = now - guard.get("t", 0)
-    overflow = guard.get("overflow") and now - guard["overflow"] < 3600
-    issues = [text for bad, text in (
-        (age > 900, "the guard has not run for %.0f min" % (age / 60) if guard else "no guard"),
-        (overflow, "raw/ was over its limit within the hour: its oldest files go to cs00"),
-        (guard.get("stopped"), "THE GUARD STOPPED THE ARCHIVER: %s/ARCHIVER_STOPPED" % spool),
-        (guard.get("errors"), "; ".join(guard.get("errors") or [])),
-    ) if bad]
+    issues, floor = guard_issues(spool, now)
     free = cube_spool.free_bytes(spool) / cube_spool.GB
+    disk = {"bad": free < floor, "free_GB": round(free)}
+    out = {}
+    for s in spills:
+        more, s_floor = guard_issues(s, now)
+        issues += ["%s: %s" % (s, i) for i in more]
+        s_free = cube_spool.free_bytes(s) / cube_spool.GB
+        disk["bad"] |= s_free < s_floor
+        disk.setdefault("spill_free_GB", {})[s] = round(s_free)
+        try:
+            held = cube_spool.raw_files(os.path.join(s, "raw"))
+        except FileNotFoundError:
+            held = []
+        out.setdefault("spill", {"bad": False})[s] = {
+            "files": len(held), "GB": round(sum(f.size for f in held) / cube_spool.GB)}
     phase = last_phase_stage(loop_log)
     return {
         "fold": {"bad": oldest > max_fold_age, "oldest_min": round(oldest / 60),
                  "files": len(waiting), "GB": round(sum(f.size for f in waiting) / cube_spool.GB)},
         "guard": {"bad": bool(issues), "issues": issues},
-        "disk": {"bad": free < cube_spool.DISK_FLOOR_GB, "free_GB": round(free)},
+        "disk": disk,
+        **out,
         "archiver": {"bad": newest > 120, "newest_file_age_s": round(newest)},
         "phase": {"bad": phase is not None and not phase.endswith(", 0 errors"), "last": phase},
     }
@@ -633,7 +657,11 @@ def main():
                     help="inst_phase: the watch checks the live table every 5 min")
     ap.add_argument("--broker-log", default="/var/tmp/gnss-logs/broker.log")
     ap.add_argument("--n2-root", default="/mnt/cs00/data/kotekan_vis_files/subset")
-    ap.add_argument("--cube-spool", default=cube_spool.SPOOL)
+    ap.add_argument("--cube-spool", default=cube_spool.SPOOL,
+                    help="cube: the spool the archiver writes to")
+    ap.add_argument("--cube-spill-spool", action="append", default=[],
+                    help="cube: a spool that takes the overflow of --cube-spool, whose guard is "
+                    "watched too (repeatable)")
     ap.add_argument("--cube-loop-log", default="/var/tmp/kvand-cubecompact/loop.log")
     ap.add_argument("--max-fold-age-s", type=float, default=7200.0,
                     help="cube: the oldest raw file not set aside (see check_cube)")
@@ -693,7 +721,8 @@ def main():
         except Exception as e:
             st[name] = {"bad": None, "error": repr(e)[:120]}
     try:
-        st["cube"] = check_cube(a.cube_spool, a.max_fold_age_s, a.cube_loop_log)
+        st["cube"] = check_cube(a.cube_spool, a.max_fold_age_s, a.cube_loop_log,
+                                a.cube_spill_spool)
     except Exception as e:
         st["cube"] = {"check": {"bad": True, "error": repr(e)[:120]}}
     try:

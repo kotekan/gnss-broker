@@ -726,10 +726,214 @@ class TestFleetHealth(SpoolCase):
              mock.patch.object(threading.Thread, "join", lambda t, s: self.assertEqual(s, 20.0)):
             self.assertIn("does not answer", fh.check_recv1(root, 300)["issue"])
 
+    def test_two_spools_two_guards(self):
+        spill = os.path.join(self.d, "disk")
+        os.makedirs(os.path.join(spill, "raw"))
+
+        def disk_guard(**state):
+            with open(os.path.join(spill, "guard.json"), "w") as f:
+                json.dump(dict(dict(t=time.time(), overflow=None, stopped=False, errors=[],
+                                    floor=0), **state), f)
+
+        def bad():
+            r = self.check(self.spool, 7200, self.path("loop.log"), [spill])
+            return sorted(k for k, v in r.items() if v["bad"]), r
+
+        self.live([20, 9, 1], floor=0)
+        disk_guard()
+        self.assertEqual(bad()[0], [])
+        self.make(0, 3, os.path.join(spill, "raw"))
+        b, r = bad()
+        self.assertEqual((b, r["spill"][spill]["files"]), ([], 3))
+        disk_guard(t=time.time() - 1000)
+        b, r = bad()
+        self.assertEqual(b, ["guard"])
+        self.assertIn(spill + ": the guard has not run", r["guard"]["issues"][0])
+        disk_guard(errors=["trim: x"])
+        self.assertEqual(bad()[0], ["guard"])
+        os.unlink(os.path.join(spill, "guard.json"))
+        self.assertEqual(bad()[0], ["guard"])
+        disk_guard(floor=1e9)
+        self.assertEqual(bad()[0], ["disk"])
+        disk_guard()
+        self.live([20, 9, 1], t=time.time() - 1000, floor=0)
+        self.assertEqual(bad()[0], ["guard"])
+        # Each spool's floor is its guard's: the tmpfs's is not the disk's.
+        self.live([20, 9, 1], floor=1e9)
+        self.assertEqual(bad()[0], ["disk"])
+
     def test_no_guard_at_all(self):
         self.live([20, 9, 1])
         os.unlink(self.path("guard.json"))
         self.assertEqual(self.bad(), ["guard"])
+
+
+class TestSpill(SpoolCase):
+    """RAM first, the disk as spill: the spool on /dev/shm stands in for the tmpfs, and a spool in
+    the temporary directory for the disk's, which takes the overflow (--overflow-dir)."""
+
+    def setUp(self):
+        super().setUp()
+        self.spill = os.path.join(self.d, "disk")
+        for d in ("raw", "done"):
+            os.makedirs(os.path.join(self.spill, d))
+
+    def spill_to(self, *more, rc=0):
+        return self.run_tool("overflow", "--overflow-dir", os.path.join(self.spill, "raw"),
+                             *more, rc=rc)
+
+    def test_the_oldest_unfolded_files_spill_to_the_disk_not_to_cs00(self):
+        self.make(0, 6)
+        self.record(1, size=1000)  # folded, not yet set aside: stays for the set-aside
+        os.utime(self.path("raw", raw(2)), (9000, 9000))  # the newest: may be written
+        self.spill_to("--raw-max-gb", 0)
+        self.assertEqual(self.ls(self.spill, "raw"), [raw(0), raw(3), raw(4)])
+        self.assertEqual(self.ls(self.path("raw")), [raw(1), raw(2), raw(5)],
+                         "the newest and the highest-numbered stay with the archiver")
+        self.assertEqual(self.ls(self.root, "raw_v1"), [])
+        p = os.path.join(self.spill, "raw", raw(3))
+        self.assertEqual(os.path.getmtime(p), 1003)
+        with open(p) as f:
+            self.assertEqual(f.read(), "3" * 1000)
+
+    def test_only_past_the_limit_and_oldest_first(self):
+        self.make(0, 6)
+        self.spill_to("--raw-max-gb", 2.5e-6)  # 5 closed files of 1 kB: 3 go
+        self.assertEqual(self.ls(self.spill, "raw"), [raw(0), raw(1), raw(2)])
+
+    def test_a_spill_directory_on_the_same_file_system_is_refused(self):
+        self.make(0, 4)
+        same = self.path("other")
+        os.makedirs(same)
+        out = self.run_tool("overflow", "--raw-max-gb", 0, "--overflow-dir", same, rc=1)
+        self.assertIn("not on another file system", out)
+        self.assertEqual(self.ls(same), [])
+        self.assertEqual(len(self.ls(self.path("raw"))), 4)
+
+    def test_a_missing_spill_directory_is_refused(self):
+        self.make(0, 4)
+        out = self.spill_to("--raw-max-gb", 0, "--overflow-dir", os.path.join(self.d, "no"),
+                            rc=1)
+        self.assertIn("OVERFLOW REFUSED", out)
+        self.assertEqual(len(self.ls(self.path("raw"))), 4)
+
+    def test_a_full_disk_takes_no_spill(self):
+        self.make(0, 4)
+        out = self.spill_to("--raw-max-gb", 0, "--dest-floor-gb", 1e9)
+        self.assertIn("OVERFLOW HELD", out)
+        self.assertEqual(self.ls(self.spill, "raw"), [])
+        self.assertEqual(len(self.ls(self.path("raw"))), 4)
+
+    def test_the_guard_spills_with_the_options_it_was_given(self):
+        self.make(0, 5)
+        self.run_tool("guard", "--raw-max-gb", 0, "--overflow-dir",
+                      os.path.join(self.spill, "raw"))
+        self.wait_overflow()
+        self.assertEqual(self.ls(self.spill, "raw"), [raw(i) for i in range(4)])
+        self.assertEqual(self.ls(self.root, "raw_v1"), [])
+
+    def test_folded_spill_is_set_aside_into_the_disk_spool_s_done(self):
+        # The archive on /dev/shm here, so that raw_refused is on another file system than the
+        # disk spool, as cs00 is.
+        root = self.path("root")
+        for d in ("l0", "raw_refused"):
+            os.makedirs(os.path.join(root, d))
+        self.root, self.manifest = root, os.path.join(root, "l0", "manifest.jsonl")
+        open(self.manifest, "w").close()
+        self.make(0, 4, os.path.join(self.spill, "raw"))
+        self.fold(os.path.join(self.spill, "raw"), everything=True)
+        self.record(9, size=1000)  # a file of the tmpfs: not the spill's business
+        out = self.run_tool("set-aside", os.path.join(self.spill, "raw"), "--spool", self.spill,
+                            "--all")
+        self.assertIn("set aside 4 folded", out)
+        self.assertEqual(self.ls(self.spill, "raw"), [])
+        self.assertEqual(self.ls(self.spill, "done"), [raw(i) for i in range(4)])
+        self.assertEqual(self.ls(self.path("done")), [])
+        with open(os.path.join(self.spill, "folded.json")) as f:
+            self.assertEqual(json.load(f), {raw(i): 1000 for i in range(4)})
+
+    def test_the_disk_guard_sees_the_archiver_write_elsewhere(self):
+        self.make(0, 2, os.path.join(self.spill, "raw"))
+        flag = os.path.join(self.spill, "ARCHIVER_STOPPED")
+        with open(flag, "w") as f:
+            f.write("stopped\n")
+        os.utime(flag, (5000, 5000))
+        argv = ["guard", "--spool", self.spill, "--archiver-dir", self.path("raw")]
+        self.run_tool(*argv)
+        self.assertTrue(os.path.exists(flag), "nothing written since the stop")
+        self.make(7, 1)
+        os.utime(self.path("raw", raw(7)))  # now
+        self.run_tool(*argv)
+        self.assertFalse(os.path.exists(flag))
+
+    def test_room_on_the_tmpfs(self):
+        out = self.run_tool("room", "--limits", "ram", "--start-free-gb", 1e9, rc=1)
+        self.assertIn("GB free for " + self.spool, out)
+        self.run_tool("room", "--limits", "ram", "--start-free-gb", 0)
+
+    def test_the_guard_keeps_the_mark_and_room_seeds_an_emptied_tmpfs(self):
+        mark = os.path.join(self.spill, "numbering.json")
+        self.make(3, 4)  # 3..6, 6 the newest
+        self.run_tool("guard", "--mark", mark)
+        with open(mark) as f:
+            self.assertEqual({k: v for k, v in json.load(f).items() if k != "t"},
+                             dict(prefix="gnss_cube_v2_", number=6))
+        self.run_tool("room", "--start-free-gb", 0, "--mark", mark)
+        self.assertEqual(self.ls(self.path("raw")), [raw(i) for i in range(3, 7)],
+                         "raw/ holds the stem: no seed")
+        # A reboot empties the tmpfs; the disk spool holds a higher number than the mark.
+        shutil.rmtree(self.spool)
+        self.make(40, 1, os.path.join(self.spill, "done"))
+        out = self.run_tool("room", "--start-free-gb", 0, "--mark", mark, "--seed-margin", 10)
+        self.assertIn("seeded", out)
+        self.assertEqual(self.ls(self.path("raw")), [raw(50)])
+        self.assertEqual(os.path.getsize(self.path("raw", raw(50))), 0)
+        self.run_tool("room", "--start-free-gb", 0, "--mark", mark)
+        self.assertEqual(self.ls(self.path("raw")), [raw(50)], "one seed")
+        # The archiver writes on past it: the mark follows, and the seed is a closed file.
+        self.make(51, 2)
+        os.utime(self.path("raw", raw(52)))
+        self.run_tool("guard", "--mark", mark)
+        with open(mark) as f:
+            self.assertEqual(json.load(f)["number"], 52)
+
+    def test_no_seed_without_a_mark(self):
+        shutil.rmtree(self.path("raw"))
+        self.run_tool("room", "--start-free-gb", 0)
+        self.assertFalse(os.path.exists(self.path("raw")), "room as before")
+        self.run_tool("room", "--start-free-gb", 0, "--mark", os.path.join(self.spill, "none"))
+        self.assertEqual(self.ls(self.path("raw")), [])
+        self.run_tool("guard")
+        self.assertEqual(self.ls(self.spill), ["done", "raw"], "no mark without --mark")
+
+
+class TestOptions(unittest.TestCase):
+    """Without the new options everything is as it was; --limits ram changes only defaults."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, HERE)
+        import cube_spool
+
+        cls.m = cube_spool
+
+    def test_the_defaults_are_the_disk_s(self):
+        for command in ("guard", "overflow", "set-aside", "room"):
+            a = self.m.parse([command])
+            self.assertEqual(
+                (a.spool, a.done_max_gb, a.raw_max_gb, a.disk_floor_gb, a.start_free_gb,
+                 a.stop_free_gb, a.overflow_dir, a.dest_floor_gb, a.archiver_dir, a.mark),
+                ("/var/tmp/kvand-cube", 1000, 700, 1200, 800, 600, None, 0, None, None))
+
+    def test_ram(self):
+        a = self.m.parse(["guard", "--limits", "ram", "--spool", "/mnt/x"])
+        self.assertEqual(
+            (a.done_max_gb, a.raw_max_gb, a.disk_floor_gb, a.start_free_gb, a.stop_free_gb,
+             a.overflow_dir, a.dest_floor_gb),
+            (300, 200, 100, 80, 40, "/var/tmp/kvand-cube/raw", 800))
+        a = self.m.parse(["guard", "--limits", "ram", "--done-max-gb", "5", "--overflow-dir",
+                          "/y"])
+        self.assertEqual((a.done_max_gb, a.overflow_dir, a.raw_max_gb), (5, "/y", 200))
 
 
 class TestLimits(unittest.TestCase):
@@ -742,6 +946,15 @@ class TestLimits(unittest.TestCase):
         # 3445 GB is what cx40's disk has free with an empty spool: with done/ and raw/ at their
         # limits the floor still holds.
         self.assertGreater(3445 - v["DONE_MAX_GB"] - v["RAW_MAX_GB"], v["DISK_FLOOR_GB"])
+
+    def test_the_ram_limits_come_in_their_order(self):
+        with open(TOOL) as f:
+            v = {k: float(n) for k, n in re.findall(r"^RAM_([A-Z_]+) = (\d+)\b", f.read(), re.M)}
+        # The overflow keeps the floor free, so the archiver can always start again.
+        self.assertGreater(v["DISK_FLOOR_GB"], v["START_FREE_GB"])
+        self.assertGreater(v["START_FREE_GB"], v["STOP_FREE_GB"])
+        self.assertGreaterEqual(600 - v["DONE_MAX_GB"] - v["RAW_MAX_GB"], v["DISK_FLOOR_GB"],
+                                "the 600 GB tmpfs")
 
 
 if __name__ == "__main__":

@@ -16,13 +16,27 @@ the root file system the broker also lives on, from filling:
                                   copy in <spool> with /usr/bin/python3 -I, which needs nothing
                                   from the NFS home either.
     cube_spool.py overflow        started by guard: moves the oldest unfolded files to
-                                  <root>/raw_v1, where the loop folds them as backlog. One at a
-                                  time (overflow.lock), also while cs00 hangs.
+                                  <root>/raw_v1, where the loop folds them as backlog, or to
+                                  --overflow-dir. One at a time (overflow.lock), also while cs00
+                                  hangs.
     cube_spool.py set-aside DIR   the loop, after a fold of DIR: moves what the manifest records.
                                   From <spool>/raw to done/, else to <root>/raw_done; refused files
                                   to <root>/raw_refused. Exit status 3: more to fold (--again-at).
     cube_spool.py room            exit status 1 when the disk has too little room to start the
                                   archiver (gnss-cubevm-arch.service, ExecStartPre)
+
+RAM first, the disk as spill (--limits ram): the archiver writes to a spool on a tmpfs, whose
+guard runs with --limits ram. Its overflow then moves the oldest unfolded files to the disk
+spool's raw/ (the spill), never to cs00, and only while that disk has START_FREE_GB free. The
+disk spool keeps its own guard with the disk limits (and --archiver-dir: where the archiver
+writes), so the spill there overflows to cs00 past RAW_MAX_GB as before. The loop folds the
+tmpfs first, then the spill (cube_staging_loop.sh SPILL_SPOOL), then cs00. A tmpfs is empty
+after a reboot: what it held unfolded is lost, which the spill rule bounds to RAM_RAW_MAX_GB.
+The archiver (continue_numbering) would then number from 0000000 again, under names the manifest
+already holds, and the set-aside would take the new files for folded ones. So the tmpfs's guard
+keeps the highest number it has seen in a file on the disk (--mark), and `room --mark`, finding
+no file of that name in raw/, leaves an empty one SEED_MARGIN numbers past it (and past the disk
+spool's files): the archiver numbers on from there, and the fold records the empty file as empty.
 
 The archiver sends 26 MB/s (one file of 227 MB every 8.75 s, 93 GB an hour). Sizes are in GB of
 1e9 bytes. Standard library only, so that /usr/bin/python3 runs it.
@@ -33,6 +47,7 @@ import fcntl
 import glob
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -48,10 +63,39 @@ DISK_FLOOR_GB = 1200  # done/ shrinks, to nothing if need be, to leave this much
 START_FREE_GB = 800  # the archiver does not start with less free: 2 h of writing above the stop
 STOP_FREE_GB = 600  # the archiver is stopped with less free
 OVERFLOW_MBPS = 40  # pace of the overflow, 1.5 times what arrives
+# --limits ram: a spool on a 600 GB tmpfs. Folded and unfolded at their limits leave 100 GB, the
+# floor; the archiver stops 26 min (40 GB) before the tmpfs is full, and restarts above 80 GB,
+# which an overflow that keeps the floor gives back.
+RAM_DONE_MAX_GB = 300  # 3.2 h of folded files, the second chance
+RAM_RAW_MAX_GB = 200  # 2.2 h unfolded; past it the oldest go to the disk spool's raw/
+RAM_DISK_FLOOR_GB = 100
+RAM_START_FREE_GB = 80
+RAM_STOP_FREE_GB = 40
+SEED_MARGIN = 1000  # 2.4 h of files: what the archiver may have written past the last mark
 TURN_FILES = 40  # files moved in one hold of the lock (4 min), then the loop may have its turn
 
 GB = 1e9
 Raw = collections.namedtuple("Raw", "name size mtime")
+NUMBERED = re.compile(r"^(.+_)(\d{7,10})\.raw$")  # rawFileWrite's <stem>_<number>.raw
+
+
+def numbers(names, prefix):
+    """The file numbers of the names with this prefix (the stem and its "_")."""
+    return [int(m[2]) for m in map(NUMBERED.match, names) if m and m[1] == prefix]
+
+
+def update_mark(path, files):
+    """Keep in `path` the highest number of the stem the archiver writes now (that of the newest
+    file)."""
+    if not files:
+        return
+    m = NUMBERED.match(max(files, key=lambda f: f.mtime).name)
+    if not m:
+        return
+    top = max(numbers([f.name for f in files], m[1]))
+    was = read_json(path)
+    if was.get("prefix") != m[1] or was.get("number", -1) < top:
+        write_json(path, dict(prefix=m[1], number=top, t=time.time()))
 
 
 def raw_files(d):
@@ -247,9 +291,10 @@ def overflow(a):
         fcntl.flock(one, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         return  # one is moving files, waits for the loop's step to end, or hangs on cs00
-    raw, dest = os.path.join(a.spool, "raw"), os.path.join(a.root, "raw_v1")
+    raw, dest = os.path.join(a.spool, "raw"), a.overflow_dir or os.path.join(a.root, "raw_v1")
     if not os.path.isdir(dest) or one_fs(raw, dest):
-        sys.exit(f"{stamp()} OVERFLOW REFUSED: {dest} is not on cs00 (not mounted?)")
+        where = "another file system" if a.overflow_dir else "cs00"
+        sys.exit(f"{stamp()} OVERFLOW REFUSED: {dest} is not on {where} (not mounted?)")
     for p in glob.glob(os.path.join(dest, "*.raw.part")):
         os.unlink(p)  # left by an overflow that was killed
     lock = open(os.path.join(a.spool, "lock"), "w")
@@ -264,6 +309,10 @@ def overflow(a):
         moved = failed = 0
         for f in todo:
             if over <= 0 or moved + failed == a.turn_files:
+                break
+            if a.dest_floor_gb and free_bytes(dest) - f.size < a.dest_floor_gb * GB:
+                print(f"{stamp()} OVERFLOW HELD: {free_bytes(dest) / GB:.0f} GB free in {dest}, "
+                      f"{a.dest_floor_gb:.0f} kept; the files stay")
                 break
             to = os.path.join(dest, f.name)
             try:
@@ -284,6 +333,18 @@ def overflow(a):
             flush=True,
         )
         time.sleep(a.yield_s)
+
+
+def limits(name):
+    """The defaults of the limit options, read when called (the tests change the constants)."""
+    if name == "ram":
+        return dict(done_max_gb=RAM_DONE_MAX_GB, raw_max_gb=RAM_RAW_MAX_GB,
+                    disk_floor_gb=RAM_DISK_FLOOR_GB, start_free_gb=RAM_START_FREE_GB,
+                    stop_free_gb=RAM_STOP_FREE_GB, overflow_dir=os.path.join(SPOOL, "raw"),
+                    dest_floor_gb=START_FREE_GB)
+    return dict(done_max_gb=DONE_MAX_GB, raw_max_gb=RAW_MAX_GB, disk_floor_gb=DISK_FLOOR_GB,
+                start_free_gb=START_FREE_GB, stop_free_gb=STOP_FREE_GB, overflow_dir=None,
+                dest_floor_gb=0)
 
 
 def stamp(t=None):
@@ -308,6 +369,7 @@ def stop_archiver(a, free, flag):
 def guard(a):
     raw, flag = os.path.join(a.spool, "raw"), os.path.join(a.spool, "ARCHIVER_STOPPED")
     errors = []
+    writes = a.archiver_dir or raw  # where a started archiver shows that it writes
 
     def step(fn, *args):  # a step that fails must not keep the next one from running
         try:
@@ -323,7 +385,10 @@ def guard(a):
     if free < a.stop_free_gb * GB:
         step(stop_archiver, a, free, flag)
     files = step(raw_files, raw) or []
-    if os.path.exists(flag) and files and max(f.mtime for f in files) > os.path.getmtime(flag):
+    if a.mark:
+        step(update_mark, a.mark, files)
+    new = files if writes == raw else step(raw_files, writes) or []
+    if os.path.exists(flag) and new and max(f.mtime for f in new) > os.path.getmtime(flag):
         os.unlink(flag)  # started by hand, and writing
     # Without cs00 this counts folded files not yet set aside too; overflow() reads the manifest.
     waiting = sum(f.size for f in closed(files))
@@ -335,7 +400,7 @@ def guard(a):
     write_json(
         path,
         dict(t=time.time(), free=free, raw=waiting, overflow=last, stopped=os.path.exists(flag),
-             errors=errors),
+             errors=errors, floor=a.disk_floor_gb),
     )
 
 
@@ -350,6 +415,28 @@ def room(a):
     free = free_bytes(os.path.dirname(os.path.abspath(a.spool)))
     if free < a.start_free_gb * GB:
         sys.exit(f"FAILED: {free / GB:.0f} GB free for {a.spool}, {a.start_free_gb} needed")
+    if a.mark:
+        seed(a)
+
+
+def seed(a):
+    """An empty file past every number the stem has used, when raw/ has none of that stem (a
+    tmpfs after a reboot): the archiver's continue_numbering goes on from it."""
+    mark, raw = read_json(a.mark), os.path.join(a.spool, "raw")
+    os.makedirs(raw, exist_ok=True)  # an archiver with continue_numbering needs it at its start
+    prefix = mark.get("prefix")
+    if not prefix:
+        return  # no mark yet: a stem no directory has used must be the archiver's (docs)
+    if numbers(os.listdir(raw), prefix):
+        return
+    disk = os.path.dirname(os.path.abspath(a.mark))
+    top = [mark["number"]]
+    for d in (os.path.join(a.spool, "done"), os.path.join(disk, "raw"), os.path.join(disk, "done")):
+        if os.path.isdir(d):
+            top += numbers(os.listdir(d), prefix)
+    name = f"{prefix}{max(top) + a.seed_margin:07d}.raw"
+    open(os.path.join(raw, name), "w").close()
+    print(f"{stamp()} seeded {raw} with the empty {name}: the archiver numbers on from it")
 
 
 def parser():
@@ -365,22 +452,38 @@ def parser():
                     "and its highest-numbered file go too")
     ap.add_argument("--again-at", type=int, default=0, metavar="N",
                     help="set-aside: exit with 3 when files moved and N or more are left to fold")
-    for name, value in (
-        ("done-max-gb", DONE_MAX_GB),
-        ("raw-max-gb", RAW_MAX_GB),
-        ("disk-floor-gb", DISK_FLOOR_GB),
-        ("start-free-gb", START_FREE_GB),
-        ("stop-free-gb", STOP_FREE_GB),
-        ("overflow-mbps", OVERFLOW_MBPS),
-        ("yield-s", 2.0),
-    ):
-        ap.add_argument("--" + name, type=float, default=value)
+    ap.add_argument("--limits", choices=("disk", "ram"), default="disk",
+                    help="the defaults of the limits below and of --overflow-dir: those of the "
+                    "disk (the constants without RAM_), or of a spool on a tmpfs (RAM_*, the "
+                    "overflow to SPOOL/raw while that disk has START_FREE_GB free)")
+    ap.add_argument("--overflow-dir", help="overflow: where the oldest unfolded files go, on "
+                    "another file system (default <root>/raw_v1)")
+    ap.add_argument("--archiver-dir", help="guard: where the archiver writes, if not raw/ (a "
+                    "spool that takes spill): a new file there ends ARCHIVER_STOPPED")
+    ap.add_argument("--mark", help="guard: keep the highest file number of raw/ in this file "
+                    "(on the disk, beside the disk spool's raw/ and done/); room: seed an empty "
+                    "raw/ past it (see above)")
+    ap.add_argument("--seed-margin", type=int, default=SEED_MARGIN)
+    for name in ("done-max-gb", "raw-max-gb", "disk-floor-gb", "start-free-gb", "stop-free-gb",
+                 "dest-floor-gb"):
+        ap.add_argument("--" + name, type=float)
+    ap.add_argument("--overflow-mbps", type=float, default=OVERFLOW_MBPS)
+    ap.add_argument("--yield-s", type=float, default=2.0)
     ap.add_argument("--turn-files", type=int, default=TURN_FILES)
     return ap
 
 
+def parse(argv=None):
+    """The options, those not given from limits(--limits)."""
+    a = parser().parse_args(argv)
+    for k, v in limits(a.limits).items():
+        if getattr(a, k) is None:
+            setattr(a, k, v)
+    return a
+
+
 def main():
-    a = parser().parse_args()
+    a = parse()
     return {"guard": guard, "overflow": overflow, "set-aside": set_aside, "room": room}[a.command](a)
 
 
