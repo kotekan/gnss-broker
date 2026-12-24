@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""gnss_absrows_day.py --day YYYYMMDD --signal CHAIN --out DAYFILE.h5   The day product "abs" of a chain the trackers follow.
+"""gnss_absrows_day.py --day YYYYMMDD --signal CHAIN --out DAYFILE.h5 [--pieces DIR, ignored]   The day product "abs" of a chain the trackers follow.
 
 CHORD's steered sum against the standalone antenna for one chain and one UTC day, from the two receivers' tracking rows
 (gw_1202 has its own program, gnss_abs_day.py, from the 10-ms stream). The steps are the settled nightly's
@@ -47,6 +47,7 @@ MIN_SAMPLES, MIN_SATS = 2000, 5   # below either the solve of a day says nothing
 SOLVE_MORE = {"bds_b3i": ["--site-cn0p-min", "35"]}
 NFS_CHORD, NFS_SITE = "/home/kvand/gnss/fixtures/obs", "/home/kvand/gnss/standalone/run/obs"
 SETTLE_S, DROP_S = 600.0, 30.0
+SHARED_KEEP_S = 48 * 3600.0
 
 
 def rows_dirs(names_chord, names_site):
@@ -121,6 +122,7 @@ def main(argv=None):
     ap.add_argument("--day", required=True)
     ap.add_argument("--signal", required=True, choices=SIGNALS)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--pieces", default=None, help="accepted for the runner's day call; not used (the rows are the input)")
     ap.add_argument("--shared", default=None, help="directory for what all chains of the day share (default: beside --out, absrows_DAY.shared)")
     a = ap.parse_args(argv)
     c, day = a.signal, a.day
@@ -144,6 +146,11 @@ def main(argv=None):
     sh = a.shared or os.path.join(os.path.dirname(os.path.abspath(a.out)), "absrows_%s.shared" % day)
     for d in (w, w + "/x", w + "/xm", sh):
         os.makedirs(d, exist_ok=True)
+    # the shared directories of other days beside this one are spent after SHARED_KEEP_S (a few hundred kB each)
+    for n in os.listdir(os.path.dirname(sh)):
+        o = os.path.join(os.path.dirname(sh), n)
+        if n.startswith("absrows_") and n.endswith(".shared") and o != sh and time.time() - os.path.getmtime(o) > SHARED_KEEP_S:
+            shutil.rmtree(o, ignore_errors=True)
     env = dict(os.environ, ABSROWS_CHORD_DIR=dc, ABSROWS_SITE_DIR=ds, RATE_MBPS=str(rate), ABSROWS_ROWS_FROM=src)
     py = [sys.executable, "-B", "-u", "-W", "ignore"]
     print("ABSROWS %s %s start %s, rows from %s%s" % (day, c, time.strftime("%H:%M:%SZ", time.gmtime()), src, " at %.0f MB/s" % rate if rate else ""), flush=True)

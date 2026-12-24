@@ -102,7 +102,7 @@ class Writer(unittest.TestCase):
             subprocess.run([sys.executable, "-B", os.path.join(HERE, "gnss_absrows_h5.py"), d + "/sol", d + "/o.h5", "20261223", "gps_l5"],
                            check=True, capture_output=True, env=dict(os.environ, ABSROWS_SITE_BREAK="2026-12-23T11:20:00Z/2026-12-23T11:30:00Z"))
             with h5py.File(d + "/o.h5", "r") as h:
-                self.assertEqual((h.attrs["version"], h.attrs["day"], h.attrs["product"], h.attrs["signal"], h.attrs["method"]), (1, "20261223", "abs", "gps_l5", "rows"))
+                self.assertEqual((h.attrs["version"], h.attrs["day"], h.attrs["product"], h.attrs["signal"], h.attrs["method"], h.attrs["program"]), (1, "20261223", "abs", "gps_l5", "rows", "gnss_absrows_day"))
                 self.assertIn("11:20:00", h.attrs["site_breaks"])
                 g = h["gps_l5"]; hp_ = g["hp"]
                 self.assertEqual(len(g["res_m"]), n)

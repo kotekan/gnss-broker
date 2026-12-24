@@ -20,6 +20,7 @@ tmp = out + ".tmp"
 with h5py.File(tmp, "w") as h:
     h.attrs["prior_file"], h.attrs["prior_sha256"] = os.path.basename(prior), prior_sha
     h.attrs["version"], h.attrs["day"], h.attrs["source_commit"], h.attrs["product"], h.attrs["signal"] = VERSION, day, commit, "abs", "gw_1202"
+    h.attrs["program"], h.attrs["method"] = "gnss_abs_day", "stream"   # the other chains' abs files: gnss_absrows_day, "rows"
     # which kind of solve made the series: "none" = no sky-cell unknowns (the day product since 12-24), else their size and hold
     h.attrs["solve_cells"] = str(z["solve_cells"]) if "solve_cells" in z.files else "2 deg cells held to the prior with sigma 0.03 m"
     # which kind of solve made the series: "none" = no sky-cell unknowns (the day product since 12-24), else their size and hold

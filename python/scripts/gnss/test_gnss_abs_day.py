@@ -114,6 +114,7 @@ class Solve(unittest.TestCase):
             run("gnss_abs_h5.py", d + "/sol.npz", d + "/day.h5", "20261223", ad.PRIOR)
             with h5py.File(d + "/day.h5", "r") as h:
                 self.assertEqual(h.attrs["version"], 1); self.assertEqual(h.attrs["day"], "20261223")
+                self.assertEqual((h.attrs["program"], h.attrs["method"]), ("gnss_abs_day", "stream"))
                 self.assertEqual(len(h.attrs["prior_sha256"]), 64); self.assertRegex(h.attrs["source_commit"], "^[0-9a-f]{40}$")
                 self.assertIn("zeta", h["gw_1202"]); self.assertIn("rows", h["gw_1202"])
                 self.assertTrue(h.attrs["solve_cells"].startswith("2 deg cells"))

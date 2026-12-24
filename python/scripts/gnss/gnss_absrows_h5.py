@@ -37,7 +37,7 @@ z = np.load(prefix + "_res.npz")
 o = np.lexsort((z["t"], z["arc"]))
 tmp = out + ".tmp"
 with h5py.File(tmp, "w") as h:
-    h.attrs.update(version=VERSION, day=day, product="abs", signal=signal, method="rows", source_commit=commit,
+    h.attrs.update(version=VERSION, day=day, product="abs", signal=signal, program="gnss_absrows_day", method="rows", source_commit=commit,
                    samples=int(j["n_sd"]), arcs=int(j["n_arcs"]), satellites=int(j["n_sats"]), sigma0_m=float(j["sigma0_m"]),
                    dENU_m=np.array(j["dENU_m"], float), window=" ".join(j["window"]),
                    site_breaks=os.environ.get("ABSROWS_SITE_BREAK", ""), freeze_minutes=float(os.environ.get("ABSROWS_FREEZE_MIN", "nan")),
