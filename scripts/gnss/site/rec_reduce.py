@@ -282,7 +282,7 @@ def hours(a, products, res, clock):
             # "inputs": the product reads these (e.g. the phase12 root; "{pointing}" is the hour's
             # pointing) and judges itself whether the hour is complete (NOT_READY); else the
             # stream's files of the hour
-            if t < product.get("since", 0):
+            if product.get("kind") == "day" or t < product.get("since", 0):
                 continue
             point = gnss_cube_compact.pointing_at(a.epochs, t + 1800)
             files = [
@@ -350,6 +350,28 @@ def to_root(a, product, day, path, done, res, clock):
     return True
 
 
+def day_product(a, product, day, done, res, clock):
+    """A product made from the whole day at once (kind "day": argv --day YYYYMMDD --pieces
+    <out>/<day> --out <file>), then copied to cs00. True when it is finished with the day:
+    copied, given up, or made when there is no cs00. Until then the day's pieces are kept."""
+    path = day_file(a.out, product, day)
+    name = os.path.basename(path)
+    if name in done:
+        if clock() - done[name]["at"] >= a.keep_h * 3600 and os.path.exists(path):
+            os.unlink(path)
+        return True
+    if read_json(path + ".failed").get("n", 0) >= MAX_TRIES:
+        res["given_up"].append(name)
+        return True
+    if not os.path.exists(path):
+        cmd = list(product["argv"]) + ["--day", day, "--pieces", os.path.join(a.out, day)]
+        if not attempt(cmd, path, [], DAY_TIMEOUT_S, a, res, clock):
+            return False
+    if not a.root:
+        return True
+    return to_root(a, product, day, path, done, res, clock)
+
+
 def days(a, products, waiting, res, clock):
     """Make the day files that are due, copy them to cs00, and delete what is proven there."""
     busy = {time.strftime("%Y%m%d", time.gmtime(t)) for t in waiting}
@@ -358,13 +380,17 @@ def days(a, products, waiting, res, clock):
         over = calendar.timegm(time.strptime(day, "%Y%m%d")) + 86400
         if res["at"] < over + gnss_rec_read.LATE_S or day in busy:
             continue
+        held = False  # a day product not finished with the day keeps the day's pieces
+        for product in products:
+            if product.get("kind") == "day":
+                held |= not day_product(a, product, day, done, res, clock)
         for product in products:
             if not product.get("add"):
                 continue
             path, have = day_file(a.out, product, day), pieces(a.out, product, day)
             name = os.path.basename(path)
             if name in done:  # copied: never made again, only its leftovers deleted here
-                if clock() - done[name]["at"] >= a.keep_h * 3600:
+                if not held and clock() - done[name]["at"] >= a.keep_h * 3600:
                     for p in have + ([path] if os.path.exists(path) else []):
                         os.unlink(p)
                 continue
@@ -382,7 +408,7 @@ def days(a, products, waiting, res, clock):
             if a.root and not to_root(a, product, day, path, done, res, clock):
                 continue
             since = done[name]["at"] if a.root else os.path.getmtime(path)
-            if clock() - since < a.keep_h * 3600:
+            if held or clock() - since < a.keep_h * 3600:
                 continue
             for p in have + ([path] if a.root else []):
                 os.unlink(p)

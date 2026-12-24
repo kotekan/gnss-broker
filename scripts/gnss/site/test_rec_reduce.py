@@ -28,7 +28,7 @@ out = a[a.index("--out") + 1]
 with open(os.environ["CALLS"], "a") as fh:
     fh.write((a[a.index("--hour") + 1] if "--hour" in a else "add") + "\n")
 how = open(os.environ["BEHAVE"]).read().strip()
-if how == "fail":
+if how == "fail" or (how == "dayfail" and "--day" in a):
     sys.exit("no such satellite")
 if how == "later":
     sys.exit(75)
@@ -339,6 +339,55 @@ class TestReduce(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.out, "20261223")))
         with open(there) as fh:
             self.assertEqual(fh.read(), first)
+
+    def two(self, **day):
+        with open(self.products, "w") as fh:
+            json.dump(
+                [
+                    {"name": "p", "ext": "json", "argv": [sys.executable, self.prog],
+                     "add": True},
+                    {"name": "d", "ext": "json", "argv": [sys.executable, self.prog],
+                     "kind": "day", **day},
+                ],
+                fh,
+            )
+
+    def test_day_kind(self):
+        """Made once from the whole day (--day, --pieces), never per hour; copied to cs00; the
+        day's pieces are kept until it is done, then deleted as before."""
+        self.two()
+        self.run_at("2026-12-23T17:10:00")
+        have = os.listdir(os.path.join(self.out, "20261223"))
+        self.assertTrue(have and all(n.startswith("p_") for n in have), have)
+        self.how("later")
+        r = self.run_at("2026-12-24T00:08:00", root=self.root)
+        self.assertFalse(os.path.exists(self.day_file("d")))
+        self.assertEqual(r["failed"], [])
+        r = self.run_at("2026-12-24T03:08:00", root=self.root)  # past --keep-h: still kept
+        self.assertEqual(sorted(os.listdir(os.path.join(self.out, "20261223"))), sorted(have))
+        self.how("ok")
+        r = self.run_at("2026-12-24T03:18:00", root=self.root)
+        with open(self.day_file("d")) as fh:
+            argv = json.load(fh)
+        self.assertEqual(argv[argv.index("--day") + 1], "20261223")
+        self.assertEqual(argv[argv.index("--pieces") + 1], os.path.join(self.out, "20261223"))
+        self.assertTrue(os.path.exists(os.path.join(self.root, "p9_test", "d", "all_20261223.json")))
+        self.run_at("2026-12-24T05:19:00", root=self.root)
+        self.assertFalse(os.path.exists(os.path.join(self.out, "20261223")))
+        self.assertFalse(os.path.exists(self.day_file("d")))
+        n = len(self.called())
+        r = self.run_at("2026-12-24T05:29:00", root=self.root)
+        self.assertEqual((r["made"], len(self.called())), (0, n))
+
+    def test_day_kind_given_up_frees_the_pieces(self):
+        self.two()
+        self.run_at("2026-12-23T17:10:00")
+        self.how("dayfail")
+        for m in range(0, 50, 10):
+            r = self.run_at("2026-12-24T00:%02d:00" % (8 + m), root=self.root)
+        self.assertIn("d_20261223.json", r["given_up"])
+        self.run_at("2026-12-24T03:08:00", root=self.root)
+        self.assertFalse(os.path.exists(os.path.join(self.out, "20261223")))
 
     def test_signal_goes_to_the_program(self):
         self.set_products(signal="gw_1202")
