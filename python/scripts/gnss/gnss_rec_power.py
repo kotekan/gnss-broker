@@ -40,8 +40,13 @@ import numpy as np, h5py, healpy as hp
 import gnss_rec_read as rr
 
 NSIDE, EL_MIN, FLOOR_MIN, BIN_S, VERSION, PROBE_MIN = 256, 5.0, 0.2, 300.0, 5, 30
-PROBE_EL = -5.0  # deg: a satellite this far below the horizon is dark, its rows count as probe rows
-ADDS = (5,)  # piece versions --add takes together: a day is of one version
+PROBE_EL = (
+    -5.0
+)  # deg: a satellite this far below the horizon is dark, its rows count as probe rows
+ADDS = (
+    4,
+    5,
+)  # piece versions --add takes; a day is of one version (4 has the same map layout)
 Z = dict(compression="gzip", compression_opts=1, shuffle=True)
 
 
@@ -165,9 +170,7 @@ def reduce_halves(halves, t0, t1, g):
             s[~(N > FLOOR_MIN * med[None])] = np.nan
         del P, N
         az = np.degrees(np.arctan2(e["u"][:, 0], e["u"][:, 1])) % 360
-        keep = np.flatnonzero(
-            ~nodir & (el > EL_MIN)
-        )
+        keep = np.flatnonzero(~nodir & (el > EL_MIN))
         if not len(keep):
             continue
         s = s[keep]
@@ -364,11 +367,16 @@ def add(a):
         P = [h5py.File(p, "r") for p in a.files]
         same = lambda p: (
             int(p.attrs["nside"]),
-            int(p.attrs["version"]) in ADDS,
+            int(p.attrs["version"]),
             "%.4f %.4f"
             % (float(p.attrs["pointing_az"]), float(p.attrs["pointing_el"])),
         )  # noqa: E731
         odd = [os.path.basename(f) for f, p in zip(a.files, P) if same(p) != same(P[0])]
+        if int(P[0].attrs["version"]) not in ADDS:
+            sys.exit(
+                "rec_power --add: version %d pieces are not added"
+                % int(P[0].attrs["version"])
+            )
         if odd:  # maps of another pointing, pixel size or version never add
             o.close()
             os.remove(a.out)
@@ -383,7 +391,7 @@ def add(a):
                 if k not in ("hour", "t0", "t1", "files", "problems", "version")
             }
         )
-        o.attrs["version"] = VERSION
+        o.attrs["version"] = int(P[0].attrs["version"])
         o.attrs["pieces"] = [str(p.attrs["hour"]) for p in P]
         for sig in sorted({k for p in P for k in p}):
             Q = [p[sig] for p in P if sig in p]
