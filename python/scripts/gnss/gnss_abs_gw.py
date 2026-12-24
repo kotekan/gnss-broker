@@ -83,18 +83,27 @@ else:
     SEP = np.array(SEP)
     print("matched by code and time: %d; the satellite's place in the two models differs by under 100 m in %d, 100 m - 2 km in %d, over 2 km (another satellite with the same code: left out) in %d" % (
         len(SEP), (SEP < 100).sum(), ((SEP >= 100) & (SEP <= 2000)).sum(), (SEP > 2000).sum()))
-# 62976 (DIGUI-16): its broadcast clock steps between passes by up to 281 us and the first messages of a pass can be
-# off (guowang 12-24): the first 10 minutes of each of its passes stay out
-k_ = np.flatnonzero(R[:, 8] == 62976)
-if len(k_):
-    k_ = k_[np.argsort(R[k_, 2])]; t_ = R[k_, 2]
-    st_ = np.maximum.accumulate(np.where(np.r_[True, np.diff(t_) > 600], t_, -np.inf))
-    drop = np.zeros(len(R), bool); drop[k_[t_ < st_ + 600]] = True
-    print("62976: %d of its %d samples (first 10 min of a pass) left out" % (drop.sum(), len(k_)))
-    R = R[~drop]
+# satellites whose broadcast clock cannot be trusted (--leave=FILE.json: cat, from, to in UTC): out of the solve and of
+# the day's series. The rows of a day file keep them (they are taken out again here when days are solved together).
+LEAVE = [v.split("=")[1] for v in sys.argv if v.startswith("--leave=")]
+if LEAVE:
+    import calendar, json, time
+    gps = lambda u_: -np.inf if u_ is None else calendar.timegm(time.strptime(u_, "%Y-%m-%dT%H:%M:%SZ")) - 315964800 + 18
+    drop = np.zeros(len(R), bool)
+    for e_ in json.load(open(LEAVE[0]))["leave"]:
+        lo_, hi_ = gps(e_.get("from")), -gps(None) if e_.get("to") is None else gps(e_["to"])
+        m_ = (R[:, 8] == e_["cat"]) & (R[:, 2] >= lo_) & (R[:, 2] <= hi_)
+        if m_.any():
+            print("left out: %d samples of %d (%s)" % (m_.sum(), e_["cat"], e_["why"][:60]))
+        drop |= m_
+else:
+    drop = np.zeros(len(R), bool)
 ROWS_OUT = R.copy()
+R = R[~drop]
 prn, hop, t, d, el, az = R[:, 0].astype(int), R[:, 1].astype(np.int64), R[:, 2], R[:, 3], R[:, 4], R[:, 5]
 u = np.column_stack([np.cos(np.radians(el)) * np.sin(np.radians(az)), np.cos(np.radians(el)) * np.cos(np.radians(az)), np.sin(np.radians(el)), R[:, 9] * 1e-6])
+if "--no4" in sys.argv:  # test: no time tag unknown
+    u[:, 3] = 0.0
 _, arc = np.unique(R[:, [0, 6, 7, 8]], axis=0, return_inverse=True); arc = arc.ravel()
 # THE ARRAY'S OWN PHASE over the sky is in the difference: tenths of a cycle and more between sidelobes, half a cycle
 # across a null. It is what the gold map (CHORD minus standalone, gwabs_1220) measured; taken out here from that map,
@@ -209,8 +218,15 @@ print("first pass: residual %.2f mm robust" % (1e3 * mad(res)))
 # instants that are off by it: that moves the difference by (range rate) x (clock difference / c), another amount for
 # every satellite. The clock difference of the first pass is good to a metre (3 ns), which is enough: a fifth column
 # = range rate x clock / c with a free factor (1, -1 or 0 says whose instants were off, or none).
-u = np.column_stack([u, u[:, 3] * 1e6 * clk[ei] / C])
-uh, clk, pos, res, w, ei = solve(allm)
+u = np.column_stack([u, u[:, 3] * 1e6 * clk[ei] / C * (0.0 if "--no5" in sys.argv else 1.0)])
+POSFIX = [v.split("=")[1] for v in sys.argv if v.startswith("--pos=")]  # test: hold east,north,up[,time tag us]
+uh, clk, pos, res, w, ei = solve(allm, pos=np.array(([float(x) for x in POSFIX[0].split(",")] + [0, 0])[:5]) if POSFIX else None)
+if "--bytime" in sys.argv:  # test: where in time and on which satellites the residual sits
+    hb = ((t - t.min()) // 1800).astype(int)
+    for b_ in np.unique(hb):
+        k_ = hb == b_
+        worst = sorted(((1e3 * mad(res[k_ & (prn == p_)]), p_, (k_ & (prn == p_)).sum()) for p_ in np.unique(prn[k_]) if (k_ & (prn == p_)).sum() > 100), reverse=True)[:4]
+        print("BYTIME +%3d min: n %5d robust %.1f mm, weight<0.5 %.0f %%; worst %s" % (b_ * 30, k_.sum(), 1e3 * mad(res[k_]), 100 * (w[k_] < 0.5).mean(), " ".join("%d:%.0f" % (p_, r_) for r_, p_, n_ in worst)))
 print("factor on (range rate x clock difference / c): %+.4f" % pos[4])
 print("unknowns after the clocks: %d (arc constants %d, cells %d); directions the data hold weakly (scaled eigenvalue < 1e-4, < 1e-2): %d, %d" % (WEAK[2], WEAK[3], WEAK[4], WEAK[0], WEAK[1]))
 print("ALL: residual %.2f mm robust (rms of the well-weighted %.2f mm); position of the difference (east, north, up): %+.3f %+.3f %+.3f m; time tag of the difference %+.3f us" % (

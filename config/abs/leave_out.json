@@ -1,0 +1,12 @@
+{"doc": "GuoWang samples left out of the abs solve (gnss_abs_gw.py --leave): cat = catalogue number, from / to = UTC (null = open). Source: guowang (broadcast clock steps; intervals where the standalone followed the carrier at a wrong rate). The rows of a day file keep them.",
+ "leave": [
+  {"cat": 62976, "from": null, "to": null, "why": "broadcast clock steps between passes (up to 281 us) and inside a pass (-3.9 us at 12-24 06:34Z)"},
+  {"cat": 62978, "from": "2026-12-24T00:19:00Z", "to": null, "why": "broadcast clock unsteady since 12-24 00:20Z (jumps of 1-2 us, one inside a pass)"},
+  {"cat": 66416, "from": "2026-12-24T05:14:00Z", "to": null, "why": "the same from 12-24 05:14Z (about 1 us jumps, one inside a pass)"},
+  {"cat": 65109, "from": "2026-12-24T06:20:28Z", "to": "2026-12-24T06:21:55Z", "why": "standalone carrier followed at a wrong rate (guowang)"},
+  {"cat": 65107, "from": "2026-12-24T07:04:00Z", "to": "2026-12-24T07:05:55Z", "why": "standalone carrier followed at a wrong rate (guowang)"},
+  {"cat": 65107, "from": "2026-12-24T03:24:40Z", "to": "2026-12-24T03:27:00Z", "why": "standalone carrier followed at a wrong rate (guowang)"},
+  {"cat": 66413, "from": "2026-12-24T02:14:50Z", "to": "2026-12-24T02:16:35Z", "why": "standalone carrier followed at a wrong rate (guowang)"},
+  {"cat": 65995, "from": "2026-12-24T02:14:50Z", "to": "2026-12-24T02:16:35Z", "why": "standalone carrier followed at a wrong rate (guowang)"},
+  {"cat": 65309, "from": "2026-12-24T03:45:15Z", "to": "2026-12-24T03:46:05Z", "why": "standalone carrier followed at a wrong rate (guowang)"}
+ ]}
