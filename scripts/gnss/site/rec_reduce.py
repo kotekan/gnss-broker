@@ -292,6 +292,13 @@ def hours(a, products, res, clock):
                 continue
             path = piece(a.out, product, t)
             stem = time.strftime("%Y%m%dT%H", time.gmtime(t))
+            # a day already copied to cs00 is finished: its pieces are deleted KEEP_H after the
+            # copy, well inside the hours looked at, and must not be made again (12-24: they were,
+            # and the day made again differed from the copy)
+            if product.get("add") and os.path.basename(
+                day_file(a.out, product, stem[:8])
+            ) in a.done:
+                continue
             if os.path.exists(path):
                 spend(product, t, stem)
                 continue
@@ -387,6 +394,7 @@ def run(a, now=None, clock=time.time):
     a.epochs = gnss_cube_compact.load_pointings(a.pointings)
     res = {"at": now, "made": 0, "copied": 0, "failed": [], "given_up": []}
     os.makedirs(a.out, exist_ok=True)
+    a.done = read_json(os.path.join(a.out, "days.json"))
     waiting = hours(a, products, res, clock)
     days(a, products, waiting, res, clock)
     res["waiting"] = len(waiting)

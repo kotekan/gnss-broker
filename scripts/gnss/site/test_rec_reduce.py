@@ -308,6 +308,20 @@ class TestReduce(unittest.TestCase):
         with open(os.path.join(self.out, "days.json")) as fh:
             self.assertEqual(json.load(fh)["p_gw_1202_20261223.json"]["root"], there)
 
+    def test_a_copied_day_is_not_made_again(self):
+        """Its pieces are deleted --keep-h after the copy while the stream's files of the day are
+        still here: the hours are not made again, nor the day."""
+        self.set_products(add=True, signal="gw_1202")
+        self.run_at("2026-12-23T17:10:00")
+        self.run_at("2026-12-24T00:08:00", root=self.root)
+        self.run_at("2026-12-24T02:09:00", root=self.root)
+        self.assertFalse(os.path.exists(os.path.join(self.out, "20261223")))
+        n = len(self.called())
+        r = self.run_at("2026-12-24T02:19:00", root=self.root)
+        self.assertEqual((r["made"], r["copied"], r["failed"]), (0, 0, []))
+        self.assertEqual(len(self.called()), n)
+        self.assertFalse(os.path.exists(os.path.join(self.out, "20261223")))
+
     def test_signal_goes_to_the_program(self):
         self.set_products(signal="gw_1202")
         self.run_at("2026-12-23T17:10:00", hours=1)
