@@ -113,6 +113,16 @@ class Mirror(unittest.TestCase):
         st = self.cycle()
         self.assertEqual((st["held_for_floor"], st["behind_bytes"]), (False, 0))
 
+    def test_how_far_behind_is_said_per_day(self):
+        put(self.src + "/obs/a_20261223.jsonl", b"closed\n")
+        put(self.src + "/obs/a_20261224.jsonl", b"whole\npart")
+        put(self.src + "/gw/decoded.jsonl", b"d\n")
+        st = self.cycle()
+        self.assertEqual(
+            st["behind_by_day"], {"20261223": 0, "20261224": 4, "undated": 0}
+        )
+        self.assertEqual(st["behind_bytes"], 4)
+
     def test_the_ram_disk_when_it_is_mounted_else_the_disk_each_with_its_floor(self):
         real = os.path.ismount
         try:

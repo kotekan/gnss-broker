@@ -22,9 +22,12 @@ the floor rec_archive.py and the fold's power spool keep; on the RAM disk 20 GB,
 night's scratch also lives), so the copy never squeezes the others; deleting
 old days goes on. The NFS home stays the durable copy: a reader may always fall back to it.
 
-    <out>/mirror.json      {at, files, bytes, behind_bytes, copied_bytes, free_gb, held_for_floor}
+    <out>/mirror.json      {at, files, bytes, behind_bytes, behind_by_day, copied_bytes, free_gb,
+                           held_for_floor}
 
-A reader of yesterday's files should see behind_bytes == 0 in a mirror.json written after 00:05 UTC.
+behind_by_day says per day in the file names ("undated" for the rest) how many bytes the sources have
+that the copies have not. Today's files grow while a cycle runs, so today's number is rarely 0; a
+reader of YESTERDAY's files should see 0 for that day in a mirror.json written after 00:05 UTC.
 
     obs_mirror.py                       the loop (one instance: flock on <out>/mirror.lock)
     obs_mirror.py --once                one cycle
@@ -191,11 +194,17 @@ def cycle(sources, out, floor_gb, pace, now=None, free=free_gb):
     todo = sum(behind(s, d) for s, d in pairs)
     held = free(out) - todo / 1e9 < floor_gb
     copied = 0 if held else sum(sync(s, d, pace) for s, d in pairs)
+    by_day = {}
+    for s, d in pairs:
+        m = re.search(r"_(20\d{6})\.", os.path.basename(d))
+        k = m.group(1) if m else "undated"
+        by_day[k] = by_day.get(k, 0) + behind(s, d)
     st = dict(
         at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
         files=sum(os.path.exists(d) for _, d in pairs),
         bytes=sum(os.path.getsize(d) for _, d in pairs if os.path.exists(d)),
-        behind_bytes=sum(behind(s, d) for s, d in pairs),
+        behind_bytes=sum(by_day.values()),
+        behind_by_day=by_day,
         copied_bytes=copied,
         expired_files=gone,
         free_gb=round(free(out), 1),
