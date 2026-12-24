@@ -194,6 +194,20 @@ class TestReduce(unittest.TestCase):
         self.assertEqual(args[-1], "/some/root/p9_test")
         self.assertFalse(any(x.endswith(".grd") or x.endswith(".part") for x in args))
 
+    def test_spent_input_is_removed_after_the_piece(self):
+        spool = os.path.join(self.d, "spool")
+        keep = os.path.join(spool, "20261223T16", "other_sig")
+        os.makedirs(os.path.join(spool, "20261223T16", "sig"))
+        os.makedirs(keep)
+        self.set_products(signal="sig", spent=spool + "/{hour}/{signal}")
+        self.how("later")
+        self.run_at("2026-12-23T17:10:00", hours=1)
+        self.assertTrue(os.path.isdir(os.path.join(spool, "20261223T16", "sig")))
+        self.how("ok")
+        self.run_at("2026-12-23T17:10:00", hours=1)
+        self.assertFalse(os.path.exists(os.path.join(spool, "20261223T16", "sig")))
+        self.assertTrue(os.path.isdir(keep))
+
     def test_since(self):
         self.set_products(since=unix("2026-12-23T16:00:00"))
         self.run_at("2026-12-23T17:10:00", hours=3)

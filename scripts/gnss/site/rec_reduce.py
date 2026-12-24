@@ -31,10 +31,11 @@ after the other. --keep-h after its day file is proven on cs00, a day's pieces a
 are deleted here; <out>/days.json records the copies.
 
 The products are PRODUCTS below, or --products FILE: a JSON list of {"name", "ext", "argv",
-"signal", "add", "inputs", "since"}, argv being the program and its fixed arguments. A product with "inputs"
+"signal", "add", "inputs", "since", "spent"}, argv being the program and its fixed arguments. A product with "inputs"
 is given those paths instead of the stream's files and says itself whether the hour is complete:
 exit status NOT_READY (75) leaves the hour waiting without counting a try. "since" (unix s): no
-piece of an earlier hour. This program knows nothing
+piece of an earlier hour. "spent" ("{hour}" = YYYYmmddTHH, "{signal}"): a directory of the hour's input
+that is removed once the hour's piece is in place. This program knows nothing
 of what a piece holds. A run ends after --budget-s; cron starts the next. <out>/reduce.json has the
 last run, for fleet_health.py."""
 import argparse
@@ -44,6 +45,7 @@ import glob
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -233,6 +235,19 @@ def attempt(cmd, path, files, timeout, a, res, clock):
     return True
 
 
+def spend(product, t, hour_stem):
+    """Remove the hour's input that the product names as "spent", once its piece is in place."""
+    tpl = product.get("spent")
+    if not tpl:
+        return
+    d = tpl.format(hour=hour_stem, signal=product.get("signal", ""))
+    # only a directory of this hour, never a parent of it
+    if hour_stem not in os.path.relpath(d, os.path.dirname(tpl.split("{")[0] + "x")):
+        return
+    if os.path.isdir(d):
+        shutil.rmtree(d)
+
+
 def hours(a, products, res, clock):
     """Make the pieces that are due; the starts of the hours that still wait for one."""
     waiting = []
@@ -252,7 +267,9 @@ def hours(a, products, res, clock):
             if not files:
                 continue
             path = piece(a.out, product, t)
+            stem = time.strftime("%Y%m%dT%H", time.gmtime(t))
             if os.path.exists(path):
+                spend(product, t, stem)
                 continue
             cmd = list(product["argv"])
             if product.get("signal"):
@@ -260,6 +277,8 @@ def hours(a, products, res, clock):
             given_up = len(res["given_up"])
             cmd += ["--hour", hour]
             made = attempt(cmd, path, files, a.timeout_s, a, res, clock)
+            if made:
+                spend(product, t, stem)
             if not made and len(res["given_up"]) == given_up:
                 waiting.append(t)
     return waiting
