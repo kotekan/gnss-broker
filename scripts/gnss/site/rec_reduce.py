@@ -101,8 +101,10 @@ PRODUCTS = [
     },
     {"name": "cplx", "signal": "gw_1202", "ext": "h5", "argv": CPLX, "add": True},
     {"name": "cplx", "signal": "cs_1176", "ext": "h5", "argv": CPLX, "add": True},
-    {"name": "power", "signal": "gw_1202", "ext": "h5", "argv": POWER, "add": True},
-    {"name": "power", "signal": "cs_1176", "ext": "h5", "argv": POWER, "add": True},
+    {"name": "power", "signal": "gw_1202", "ext": "h5", "argv": POWER, "add": True,
+     "spent": SPOOL + "/{hour}/{signal}"},  # the fold spools it too; the stream is its source
+    {"name": "power", "signal": "cs_1176", "ext": "h5", "argv": POWER, "add": True,
+     "spent": SPOOL + "/{hour}/{signal}"},  # the fold spools it too; the stream is its source
     {"name": "phase", "signal": "gw_1202", "ext": "h5", "argv": PHASE, "add": True},
     {
         "name": "p12cplx",
@@ -298,6 +300,7 @@ def hours(a, products, res, clock):
             if product.get("add") and os.path.basename(
                 day_file(a.out, product, stem[:8])
             ) in a.done:
+                spend(product, t, stem)  # the fold may still write the hour's input after the copy
                 continue
             if os.path.exists(path):
                 spend(product, t, stem)

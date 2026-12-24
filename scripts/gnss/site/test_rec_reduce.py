@@ -208,6 +208,18 @@ class TestReduce(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(spool, "20261223T16", "sig")))
         self.assertTrue(os.path.isdir(keep))
 
+    def test_spent_input_written_after_the_day_is_copied_is_removed(self):
+        """The fold may write an hour's input after the day is copied: still removed."""
+        spool = os.path.join(self.d, "spool")
+        self.set_products(signal="sig", add=True, spent=spool + "/{hour}/{signal}")
+        self.run_at("2026-12-23T17:10:00")
+        self.run_at("2026-12-24T00:08:00", root=self.root)
+        self.run_at("2026-12-24T02:09:00", root=self.root)
+        late = os.path.join(spool, "20261223T16", "sig")
+        os.makedirs(late)
+        self.run_at("2026-12-24T02:19:00", root=self.root)
+        self.assertFalse(os.path.exists(late))
+
     def test_since(self):
         self.set_products(since=unix("2026-12-23T16:00:00"))
         self.run_at("2026-12-23T17:10:00", hours=3)
