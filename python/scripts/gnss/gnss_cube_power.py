@@ -24,6 +24,8 @@ import time
 import numpy as np
 
 SPOOL = "/var/tmp/gnss-reduce/spool"
+# rec_archive.py's floor: below it nothing is spooled, so the spool never stops the others
+FLOOR_GB = 1700.0
 
 
 def chain_signal(chain):
@@ -40,12 +42,12 @@ def node_half(chain):
 
 
 class PowerSpool:
-    def __init__(self, root=SPOOL, log=print):
-        self.root, self.log = root, log
+    def __init__(self, root=SPOOL, log=print, floor_gb=FLOOR_GB):
+        self.root, self.log, self.floor = root, log, floor_gb * 1e9
         self.acc = (
             {}
         )  # (hour label, signal, sender) -> [list of frame tuples, freq_id, node, half]
-        self.stats = dict(frames=0, rows=0, files=0, errors=0, bytes=0)
+        self.stats = dict(frames=0, rows=0, files=0, errors=0, bytes=0, unspooled=0)
         self.seconds = 0.0
         self.n = 0
 
@@ -80,6 +82,17 @@ class PowerSpool:
 
     def flush(self):
         t_start = time.time()
+        if self.acc and self._free() < self.floor:
+            # the disk is the receiver's and the reduction's first: these rows are in L0 all the same
+            if not self.stats["unspooled"]:
+                self.log(
+                    "power stage: less than %.0f GB free at %s, rows not spooled"
+                    % (self.floor / 1e9, self.root)
+                )
+            self.stats["unspooled"] += sum(
+                len(x[0]) for v in self.acc.values() for x in v[0]
+            )
+            self.acc.clear()
         for k in sorted(self.acc):
             (hour, signal, sender), (frames, fid, node, half) = k, self.acc[k]
             try:
@@ -90,6 +103,7 @@ class PowerSpool:
                     d, "%s.%d.%d.npz" % (sender, int(time.time() * 1e3), self.n)
                 )
                 with open(p + ".tmp", "wb") as f:
+                    # not compressed: measured on an hour of cs_1176, zlib saves 14 % and takes 8x the time
                     np.savez(
                         f,
                         t=np.concatenate([x[0] for x in frames]),
@@ -111,16 +125,25 @@ class PowerSpool:
         self.acc.clear()
         self.seconds += time.time() - t_start
 
+    def _free(self):
+        d = self.root
+        while not os.path.isdir(d):
+            d = os.path.dirname(d) or "/"
+        st = os.statvfs(d)
+        return st.f_bavail * st.f_frsize
+
     def close(self):
         self.flush()
 
     def summary(self):
         s = self.stats
         return (
-            "power stage: %d frames, %d rows, %d spool files, %.2f GB, %d errors, %.0f s"
+            "power stage: %d frames, %d rows (%d not spooled: disk floor), %d spool files, "
+            "%.2f GB, %d errors, %.0f s"
             % (
                 s["frames"],
                 s["rows"],
+                s["unspooled"],
                 s["files"],
                 s["bytes"] / 1e9,
                 s["errors"],

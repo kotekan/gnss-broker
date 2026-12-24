@@ -41,50 +41,66 @@ def _unix(s):
     return calendar.timegm(time.strptime(s, "%Y-%m-%dT%H:%M:%SZ"))
 
 
-# {signal: [(from unix s, kind)]}. The last entry at or before a row's time holds. A signal not listed is refused.
-# 0: the replica has no data symbols shorter than a record (a pilot, or symbols that long), nothing to remove.
-# 1: it has them and the node was sent none: the power reads low.
-# 2: NOT KNOWN per row: the nav-symbol relay sends this signal's symbols (scripts/gnss/site/nav_symbol_relay.py
-#    SIG_DESC, from the commit named), but which satellites and records took them is not in the cube's frames.
-# Dates of 2: when the relay's table gained the signal. PROVISIONAL: which chains are 0 and which 1 is taken from
-# the signal names (pilot components 0; L1 C/A, SBAS L1 1), to be checked against the chains' descriptors.
-_RELAY = {
-    "2026-12-09T04:05:00Z": (
-        "gps_l2c",
-        "qzss_l2c",
-        "bds_b2b",
-        "bds_b3i",
-        "glo_l2p",
-        "qzss_l6d",
-        "qzss_l6e",
-    ),
-    "2026-12-10T18:20:00Z": ("glo_l2of", "glo_l1of"),
-    "2026-12-12T01:25:00Z": ("gw_1202",),
-    "2026-12-12T02:06:00Z": ("sbas_l5",),
-    "2026-12-21T02:30:00Z": ("bds_b1i",),
-}
-KIND = {s_: [(0, 1), (_unix(t_), 2)] for t_, ss in _RELAY.items() for s_ in ss}
-KIND.update({s_: [(0, 1)] for s_ in ("gps_l1ca", "sbas_l1")})
-KIND.update(
-    {
-        s_: [(0, 0)]
-        for s_ in (
-            "cs_1176",
-            "gps_l5",
-            "gal_e5a",
-            "bds_b2a",
-            "gal_e5b",
-            "glo_l3oc",
-            "gal_e6",
-            "gps_l2pw",
-            "glo_l2oc",
-            "gal_e1c",
-            "bds_b1c",
-            "gps_l1c",
-            "qzss_l5",
-        )
-    }
+# kind of a row, by the descriptor the nodes TRACK (gnss_broker.signals._CHAINS, second element) and time:
+# 0: the tracked code has no data symbols on it (a pilot), nothing to remove.
+# 1: it carries data symbols shorter than a record and the nodes are sent none: the power reads low.
+# 2: NOT KNOWN per row: the nav-symbol relay sends this descriptor's symbols (scripts/gnss/site/
+#    nav_symbol_relay.py SIG_DESC), but which satellites and records took them is not in the cube's frames.
+#    Before the relay's table gained the descriptor (the time given) its rows are 1.
+PILOT = (
+    "GPS_L1C_P",
+    "GPS_L2C_CL",
+    "GPS_L5_Q_NH",
+    "QZSS_L5_Q_NH",
+    "QZSS_L2C_CL",
+    "GAL_E1C_CS",
+    "GAL_E5A_Q_CS",
+    "GAL_E5B_Q_CS",
+    "GAL_E6_C_CS",
+    "BDS_B1C_P",
+    "BDS_B2A_P_CS",
+    "GLO_L3OC_P_NH",
+    "GLO_L2OC_P_OC",
+    "CS_1176",
 )
+# GPS_L2PW: P times the site's W dumps leaves the 50 bps data on
+UNWIPED = ("GPS_L1CA_BIT", "SBAS_L1_SYM", "GPS_L2PW")
+RELAY_SINCE = {
+    "BDS_B2B_I": "2026-12-09T04:05:00Z",
+    "BDS_B3I_NH": "2026-12-09T04:05:00Z",
+    "GLO_L2P": "2026-12-09T04:05:00Z",
+    "QZSS_L6D": "2026-12-09T04:05:00Z",
+    "QZSS_L6E": "2026-12-09T04:05:00Z",
+    "GLO_L2OF_MC": "2026-12-10T18:20:00Z",
+    "GLO_L1OF_MC": "2026-12-10T18:20:00Z",
+    "GW_1202": "2026-12-12T01:25:00Z",
+    "SBAS_L5_I_MC": "2026-12-12T02:06:00Z",
+    "BDS_B1I_NH": "2026-12-21T02:30:00Z",
+}
+
+
+def tracked():
+    """{signal: the descriptor the nodes track}."""
+    from gnss_broker import signals
+
+    return {k: v[1] or v[0] for k, v in signals._CHAINS.items()}
+
+
+def _kinds():
+    out = {}
+    for sig, d in tracked().items():
+        if d in PILOT:
+            out[sig] = [(0, 0)]
+        elif d in UNWIPED:
+            out[sig] = [(0, 1)]
+        elif d in RELAY_SINCE:
+            out[sig] = [(0, 1), (_unix(RELAY_SINCE[d]), 2)]
+    return out
+
+
+KIND = (
+    _kinds()
+)  # {signal: [(from unix s, kind)]}; the last entry at or before a row's time holds
 
 
 def kind_at(signal, t):
@@ -300,6 +316,37 @@ def spool_halves(root, signal, label, t0, t1, tabs):
     return out, files, problems
 
 
+NOT_READY = 75  # exit code: the hour is not complete in the spool yet, nothing written
+
+
+def spool_ready(root, signal, t0, t1):
+    """True when every sender with rows of this hour or the one before in the spool also has a row past the
+    hour's end + LATE_S there: the fold has gone past the hour for all of them. (The fold can deliver an old
+    hour late; until then the hour waits.)"""
+    lab = lambda t: time.strftime("%Y%m%dT%H", time.gmtime(t))  # noqa: E731
+    snd = lambda p: os.path.basename(p).split(".")[0]  # noqa: E731
+    need = {
+        snd(p)
+        for h in (t0 - 3600, t0)
+        for p in glob.glob("%s/%s/%s/*.npz" % (root, lab(h), signal))
+    }
+    if not need:
+        return False
+    past = set()
+    for d in sorted(glob.glob("%s/*/%s" % (root, signal))):
+        if os.path.basename(os.path.dirname(d)) <= lab(t0):
+            continue
+        for p in glob.glob(d + "/*.npz"):
+            if snd(p) in need and snd(p) not in past:
+                try:
+                    with np.load(p) as z:
+                        if z["t"].max() >= t1 + rr.LATE_S:
+                            past.add(snd(p))
+                except (OSError, ValueError, KeyError):
+                    pass
+    return need <= past
+
+
 def l0_halves(root, signal, t0, t1, tabs, pace):
     """The rows of [t0, t1) of every sender of one signal, as gnss_rec_power.reduce_halves takes them."""
     days = sorted({time.strftime("%Y%m%d", time.gmtime(x)) for x in (t0, t1 - 1e-3)})
@@ -348,6 +395,12 @@ def piece(a):
     t0 = calendar.timegm(time.strptime(a.hour, "%Y-%m-%dT%H"))
     t1 = t0 + 3600
     T = time.time()
+    if a.spool and not all(spool_ready(a.spool, sig, t0, t1) for sig in a.signal):
+        print(
+            "%s: not all senders are past the hour in the spool yet" % a.hour,
+            flush=True,
+        )
+        sys.exit(NOT_READY)
     if a.dirs_kept:
         tabs = kept_tables(a.dirs_kept, t0, t1)
         used = dict(kept=a.dirs_kept, tables=len(tabs))

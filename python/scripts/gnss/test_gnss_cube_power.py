@@ -38,7 +38,7 @@ class TestSpool(unittest.TestCase):
         h = {"chain": "cx19//gnss1_gps_l5_n2assemble"}
         snd = "cx19_gnss1_gps_l5_n2assemble"
         with tempfile.TemporaryDirectory() as d:
-            sp = gp.PowerSpool(d, log=lambda m: None)
+            sp = gp.PowerSpool(d, log=lambda m: None, floor_gb=0)
             sent = []
             for k, t in enumerate(
                 (T0 - 2.0, T0 + 1.0, T0 + 2.0, T0 + 3599.5, T0 + 3600.5)
@@ -84,7 +84,7 @@ class TestSpool(unittest.TestCase):
 
     def test_a_bad_frame_is_counted_not_raised(self):
         with tempfile.TemporaryDirectory() as d:
-            sp = gp.PowerSpool(d, log=lambda m: None)
+            sp = gp.PowerSpool(d, log=lambda m: None, floor_gb=0)
             sp.add(
                 {"chain": "cx19//gnss0_gps_l5_n2assemble"},
                 {},
@@ -97,19 +97,69 @@ class TestSpool(unittest.TestCase):
             self.assertEqual(sp.stats["errors"], 1)
             self.assertEqual(os.listdir(d), [])
 
-    def test_kind_table_covers_every_chain(self):
-        import yaml
+    def test_kind_follows_the_tracked_descriptors(self):
+        import sys
 
-        cfg = os.path.join(
-            lp.HERE, "..", "..", "..", "config", "gnss_chains_chord.yaml"
+        sys.path.insert(
+            0, os.path.join(lp.HERE, "..", "..", "..", "scripts", "gnss", "site")
         )
-        with open(cfg) as f:
-            chains = yaml.safe_load(f)["chains"]
-        self.assertEqual([c for c in chains if c not in lp.KIND], [])
+        import nav_symbol_relay as nsr
+
+        tr = lp.tracked()
+        sets = (set(lp.PILOT), set(lp.UNWIPED), set(lp.RELAY_SINCE))
+        for sig, d in tr.items():  # every tracked descriptor is in exactly one class
+            self.assertEqual(sum(d in x for x in sets), 1, (sig, d))
+        self.assertEqual(sorted(lp.KIND), sorted(tr))
+        relayed = {d for sig in nsr.SIG_DESC for d in nsr.sig_descs(sig)}
+        # what the relay sends and a node tracks is exactly the "not known" class
+        self.assertEqual(relayed & set(tr.values()), set(lp.RELAY_SINCE))
+        for sig, k in (
+            ("gps_l2c", 0),
+            ("qzss_l2c", 0),
+            ("gps_l2pw", 1),
+            ("gps_l1ca", 1),
+        ):
+            self.assertEqual(lp.kind_at(sig, np.array([1.8e9])).tolist(), [k], sig)
         t = np.array(
             [lp._unix("2026-12-12T01:00:00Z"), lp._unix("2026-12-12T02:00:00Z")]
         )
         np.testing.assert_array_equal(lp.kind_at("gw_1202", t), [1, 2])
+
+    def test_an_hour_waits_until_every_sender_is_past_it(self):
+        rng = np.random.default_rng(2)
+        a_, b_ = "cx19_gnss0_gps_l5_n2assemble", "cx27_gnss1_gps_l5_n2assemble"
+        with tempfile.TemporaryDirectory() as d:
+            sp = gp.PowerSpool(d, log=lambda m: None, floor_gb=0)
+
+            def put(snd, t):
+                h = {"chain": snd.replace("_", "//", 1)}
+                sp.add(h, frame(rng, [3]), t, "p5", snd, "20261223")
+                sp.flush()
+
+            ready = lambda: lp.spool_ready(d, "gps_l5", T0, T0 + 3600)  # noqa: E731
+            put(a_, T0 + 10.0)
+            put(b_, T0 + 10.0)
+            self.assertFalse(ready())
+            put(a_, T0 + 3600 + 500.0)  # one sender is past the hour, the other is not
+            self.assertFalse(ready())
+            put(b_, T0 + 3600 + 100.0)  # past the hour's end, not past the late margin
+            self.assertFalse(ready())
+            put(b_, T0 + 3600 + 421.0)
+            self.assertTrue(ready())
+            self.assertFalse(lp.spool_ready(d, "gps_l5", T0 + 3600, T0 + 7200))
+
+    def test_nothing_is_spooled_below_the_disk_floor(self):
+        rng = np.random.default_rng(3)
+        with tempfile.TemporaryDirectory() as d:
+            msgs = []
+            sp = gp.PowerSpool(d, log=msgs.append, floor_gb=1e9)
+            snd = "cx19_gnss0_gps_l5_n2assemble"
+            h = {"chain": snd.replace("_", "//", 1)}
+            sp.add(h, frame(rng, [3, 10]), T0, "p5", snd, "20261223")
+            sp.close()
+            self.assertEqual(os.listdir(d), [])
+            self.assertEqual(sp.stats["unspooled"], 2)
+            self.assertEqual(len(msgs), 1)
 
 
 if __name__ == "__main__":
