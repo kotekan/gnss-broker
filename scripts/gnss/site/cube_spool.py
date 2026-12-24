@@ -33,10 +33,14 @@ writes), so the spill there overflows to cs00 past RAW_MAX_GB as before. The loo
 tmpfs first, then the spill (cube_staging_loop.sh SPILL_SPOOL), then cs00. A tmpfs is empty
 after a reboot: what it held unfolded is lost, which the spill rule bounds to RAM_RAW_MAX_GB.
 The archiver (continue_numbering) would then number from 0000000 again, under names the manifest
-already holds, and the set-aside would take the new files for folded ones. So the tmpfs's guard
-keeps the highest number it has seen in a file on the disk (--mark), and `room --mark`, finding
-no file of that name in raw/, leaves an empty one SEED_MARGIN numbers past it (and past the disk
-spool's files): the archiver numbers on from there, and the fold records the empty file as empty.
+already holds. So `room` (the archiver's ExecStartPre), finding no file of the archiver's --stem
+in raw/, leaves an empty one there, numbered past the largest of: SEED_T0's clock, one number
+every SEED_S seconds since (a stem that starts at 0 after SEED_T0 and writes a file at most every
+SEED_S s never gets there); the highest number the tmpfs's guard has kept in a file on the disk
+(--mark, per stem) plus SEED_MARGIN; the disk spool's files of the stem plus SEED_MARGIN. The
+archiver numbers on from there, and the fold records the empty file as empty. The net under that:
+a manifest entry stands for a file only at its size AND its mtime (within 1 s), so another file
+of a folded name is never set aside as folded; it is left where it is, and said so.
 
 The archiver sends 26 MB/s (one file of 227 MB every 8.75 s, 93 GB an hour). Sizes are in GB of
 1e9 bytes. Standard library only, so that /usr/bin/python3 runs it.
@@ -72,6 +76,9 @@ RAM_DISK_FLOOR_GB = 100
 RAM_START_FREE_GB = 80
 RAM_STOP_FREE_GB = 40
 SEED_MARGIN = 1000  # 2.4 h of files: what the archiver may have written past the last mark
+SEED_T0 = 1798070400  # 2026-12-24T00:00Z: the clock's 0; a stem the seed covers starts after it
+SEED_S = 4  # one number every 4 s, well under the 8.75 s of a file: 8 digits from 2028-04
+RAM_STEM = "gnss_cube_v3"  # --limits ram: the archiver's --cube-archive-file-name on the tmpfs
 TURN_FILES = 40  # files moved in one hold of the lock (4 min), then the loop may have its turn
 
 GB = 1e9
@@ -84,18 +91,36 @@ def numbers(names, prefix):
     return [int(m[2]) for m in map(NUMBERED.match, names) if m and m[1] == prefix]
 
 
+def number_order(name):
+    """The order of the archiver's numbers, also past 7 digits, where names no longer sort."""
+    m = NUMBERED.match(name)
+    return (m[1], int(m[2])) if m else (name, -1)
+
+
 def update_mark(path, files):
-    """Keep in `path` the highest number of the stem the archiver writes now (that of the newest
-    file)."""
-    if not files:
-        return
-    m = NUMBERED.match(max(files, key=lambda f: f.mtime).name)
-    if not m:
-        return
-    top = max(numbers([f.name for f in files], m[1]))
-    was = read_json(path)
-    if was.get("prefix") != m[1] or was.get("number", -1) < top:
-        write_json(path, dict(prefix=m[1], number=top, t=time.time()))
+    """Keep in `path` the highest number of every stem in raw/ ({"prefixes": {prefix: n}}): a
+    stray file of another stem cannot take the archiver's from it."""
+    top = {}
+    for m in filter(None, (NUMBERED.match(f.name) for f in files)):
+        top[m[1]] = max(top.get(m[1], -1), int(m[2]))
+    was = read_json(path).get("prefixes") or {}
+    if any(was.get(k, -1) < v for k, v in top.items()):
+        write_json(path, dict(prefixes={k: max(v, was.get(k, -1)) for k, v in {**was, **top}.items()},
+                              t=time.time()))
+
+
+def same(entry, f):
+    """Is the manifest's entry this file: its size, and its mtime within 1 s (as move() asks)? An
+    entry without an mtime goes by the size."""
+    t = entry.get("mtime")
+    return entry.get("size") == f.size and (t is None or abs(t - f.mtime) < 1)
+
+
+def unfolded(known, f):
+    """Not folded: not in the manifest, or another file of a folded name (the size agrees, the
+    mtime does not). One of another size is the fold's matter (it says SKIPPED)."""
+    e = known.get(f.name)
+    return e is None or (e.get("size") == f.size and not same(e, f))
 
 
 def raw_files(d):
@@ -118,7 +143,8 @@ def closed(files):
     directory would restart it at 0000000 under names the manifest already holds."""
     if not files:
         return []
-    keep = {max(files, key=lambda f: f.mtime).name, files[-1].name}
+    keep = {max(files, key=lambda f: f.mtime).name,
+            max(files, key=lambda f: number_order(f.name)).name}
     return [f for f in files if f.name not in keep]
 
 
@@ -206,10 +232,16 @@ def trim(a):
     done = os.path.join(a.spool, "done")
     files = sorted(raw_files(done), key=lambda f: f.mtime)
     listed = read_json(os.path.join(a.spool, "folded.json"))
-    over = max(
-        sum(f.size for f in files) - a.done_max_gb * GB,
-        a.disk_floor_gb * GB - free_bytes(a.spool),
-    )
+    st = os.statvfs(a.spool)
+    floor = a.disk_floor_gb * GB
+    if floor > st.f_blocks * st.f_frsize:  # it would empty done/ every time
+        bad = (f"the floor of {a.disk_floor_gb:.0f} GB free is more than {a.spool}'s file system "
+               f"holds ({st.f_blocks * st.f_frsize / GB:.0f} GB): another spool's limits "
+               f"(--limits?); only done/'s budget kept")
+        floor = 0
+    else:
+        bad = None
+    over = max(sum(f.size for f in files) - a.done_max_gb * GB, floor - free_bytes(a.spool))
     gone, unlisted = [], 0
     for f in files:
         if over <= 0:
@@ -230,6 +262,7 @@ def trim(a):
         )
     if unlisted and over > 0:
         return f"done/ is {over / GB:.1f} GB over: {unlisted} file(s) not in folded.json at their size"
+    return bad
 
 
 def set_aside(a):
@@ -251,7 +284,7 @@ def set_aside(a):
         listed = {f.name: listed[f.name] for f in there if f.name in listed}
         for f in files + there:
             e = known.get(f.name, {})
-            if e.get("size") == f.size and not e.get("refused"):
+            if same(e, f) and not e.get("refused"):
                 listed[f.name] = f.size
         write_json(path, listed)
     n = {folded: 0, refused: 0}
@@ -261,6 +294,10 @@ def set_aside(a):
         why, size = known[f.name].get("refused"), known[f.name].get("size")
         if size != f.size:
             print(f"SET ASIDE REFUSED {f.name}: {f.size} B, {size} B when folded; kept")
+            continue
+        if not same(known[f.name], f):
+            print(f"SET ASIDE REFUSED {f.name}: another file of this name was folded (mtime "
+                  f"{stamp(known[f.name]['mtime'])}, this one {stamp(f.mtime)}); kept")
             continue
         to = os.path.join(refused if why else folded, f.name)
         try:
@@ -274,7 +311,7 @@ def set_aside(a):
         if why:
             print(f"refused file {f.name} ({why}) kept in {refused}")
         n[refused if why else folded] += 1
-    left = sum(f.name not in known for f in files)
+    left = sum(unfolded(known, f) for f in files)
     print(
         f"set aside {n[folded]} folded and {n[refused]} refused raw file(s) of {a.dir}, "
         f"{left} to fold"
@@ -303,7 +340,8 @@ def overflow(a):
         fcntl.flock(lock, fcntl.LOCK_EX)
         files = raw_files(raw) if a.all else closed(raw_files(raw))
         known = recorded(a.root, {f.name for f in files})
-        todo = sorted((f for f in files if f.name not in known), key=lambda f: f.mtime)
+        # Another file of a folded name is unfolded too (same()), and must not fill the tmpfs.
+        todo = sorted((f for f in files if unfolded(known, f)), key=lambda f: f.mtime)
         waiting = sum(f.size for f in todo)
         over = max(waiting - a.raw_max_gb * GB, a.disk_floor_gb * GB - free_bytes(raw))
         moved = failed = 0
@@ -341,10 +379,10 @@ def limits(name):
         return dict(done_max_gb=RAM_DONE_MAX_GB, raw_max_gb=RAM_RAW_MAX_GB,
                     disk_floor_gb=RAM_DISK_FLOOR_GB, start_free_gb=RAM_START_FREE_GB,
                     stop_free_gb=RAM_STOP_FREE_GB, overflow_dir=os.path.join(SPOOL, "raw"),
-                    dest_floor_gb=START_FREE_GB)
+                    dest_floor_gb=START_FREE_GB, stem=RAM_STEM)
     return dict(done_max_gb=DONE_MAX_GB, raw_max_gb=RAW_MAX_GB, disk_floor_gb=DISK_FLOOR_GB,
                 start_free_gb=START_FREE_GB, stop_free_gb=STOP_FREE_GB, overflow_dir=None,
-                dest_floor_gb=0)
+                dest_floor_gb=0, stem=None)
 
 
 def stamp(t=None):
@@ -415,26 +453,29 @@ def room(a):
     free = free_bytes(os.path.dirname(os.path.abspath(a.spool)))
     if free < a.start_free_gb * GB:
         sys.exit(f"FAILED: {free / GB:.0f} GB free for {a.spool}, {a.start_free_gb} needed")
-    if a.mark:
+    if a.stem:
         seed(a)
 
 
-def seed(a):
-    """An empty file past every number the stem has used, when raw/ has none of that stem (a
-    tmpfs after a reboot): the archiver's continue_numbering goes on from it."""
-    mark, raw = read_json(a.mark), os.path.join(a.spool, "raw")
+def seed(a, now=None):
+    """An empty file past every number the stem can have used, when raw/ has none of that stem (a
+    tmpfs after a reboot): the archiver's continue_numbering goes on from it (see above)."""
+    raw, prefix = os.path.join(a.spool, "raw"), a.stem + "_"
     os.makedirs(raw, exist_ok=True)  # an archiver with continue_numbering needs it at its start
-    prefix = mark.get("prefix")
-    if not prefix:
-        return  # no mark yet: a stem no directory has used must be the archiver's (docs)
     if numbers(os.listdir(raw), prefix):
         return
-    disk = os.path.dirname(os.path.abspath(a.mark))
-    top = [mark["number"]]
-    for d in (os.path.join(a.spool, "done"), os.path.join(disk, "raw"), os.path.join(disk, "done")):
+    clock = int(((time.time() if now is None else now) - SEED_T0) / SEED_S)
+    seen = []
+    dirs = [os.path.join(a.spool, "done")]
+    if a.mark:
+        seen += [n for n in [(read_json(a.mark).get("prefixes") or {}).get(prefix)] if n is not None]
+        disk = os.path.dirname(os.path.abspath(a.mark))
+        dirs += [os.path.join(disk, "raw"), os.path.join(disk, "done")]
+    for d in dirs + ([a.overflow_dir] if a.overflow_dir else []):
         if os.path.isdir(d):
-            top += numbers(os.listdir(d), prefix)
-    name = f"{prefix}{max(top) + a.seed_margin:07d}.raw"
+            seen += numbers(os.listdir(d), prefix)
+    n = max([clock] + [x + a.seed_margin for x in seen])
+    name = f"{prefix}{n:07d}.raw"
     open(os.path.join(raw, name), "w").close()
     print(f"{stamp()} seeded {raw} with the empty {name}: the archiver numbers on from it")
 
@@ -460,9 +501,12 @@ def parser():
                     "another file system (default <root>/raw_v1)")
     ap.add_argument("--archiver-dir", help="guard: where the archiver writes, if not raw/ (a "
                     "spool that takes spill): a new file there ends ARCHIVER_STOPPED")
-    ap.add_argument("--mark", help="guard: keep the highest file number of raw/ in this file "
-                    "(on the disk, beside the disk spool's raw/ and done/); room: seed an empty "
-                    "raw/ past it (see above)")
+    ap.add_argument("--mark", help="guard: keep the highest file number of each stem in raw/ "
+                    "in this file (on the disk, beside the disk spool's raw/ and done/); room: "
+                    "seed past it too (see above)")
+    ap.add_argument("--stem", help="room: the archiver's file name (--cube-archive-file-name); "
+                    "with it, a raw/ without a file of it is seeded (see above). --limits ram: "
+                    "RAM_STEM")
     ap.add_argument("--seed-margin", type=int, default=SEED_MARGIN)
     for name in ("done-max-gb", "raw-max-gb", "disk-floor-gb", "start-free-gb", "stop-free-gb",
                  "dest-floor-gb"):

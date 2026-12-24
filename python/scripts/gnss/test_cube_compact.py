@@ -110,7 +110,7 @@ class CompactCase(unittest.TestCase):
         with open(os.path.join(self.out, "l0", "manifest.json"), "w") as fh:
             json.dump(m, fh)
 
-    def compact(self, **kw):
+    def compact(self, err=None, **kw):
         args = Namespace(
             raw=self.raw,
             out=self.out,
@@ -125,7 +125,7 @@ class CompactCase(unittest.TestCase):
         )
         vars(args).update(kw)
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(
-            io.StringIO()
+            err or io.StringIO()
         ):
             cc.cmd_compact(args)
         return cc.load_manifest(self.out)
@@ -253,6 +253,22 @@ class TestSizeChanged(CompactCase):
         m = self.compact()
         self.assertEqual(m["a.raw"]["size"], 1)
         self.assertEqual(self.l0_rows(), 0)
+
+    def test_another_file_of_a_folded_name_is_named_and_left(self):
+        self.add_raw("a.raw", [frame(0), frame(1)], T0 + 2)
+        self.seed_manifest({"a.raw": dict(size=64, mtime=T0 - 3600, frames=1)})
+        err = io.StringIO()
+        m = self.compact(err)
+        self.assertEqual(m["a.raw"]["mtime"], T0 - 3600, "the entry stays the old file's")
+        self.assertEqual(self.l0_rows(), 0)
+        self.assertIn("a.raw: REUSED NAME", err.getvalue())
+
+    def test_within_a_second_it_is_the_folded_file(self):
+        p = self.add_raw("a.raw", [frame(0), frame(1)], T0 + 2)
+        self.seed_manifest({"a.raw": dict(size=64, mtime=os.stat(p).st_mtime + 0.5, frames=1)})
+        err = io.StringIO()
+        self.compact(err)
+        self.assertNotIn("REUSED", err.getvalue())
 
     def test_redo_folds_it(self):
         p = self.add_raw("a.raw", [frame(0), frame(1)], T0 + 2)

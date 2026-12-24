@@ -5,7 +5,9 @@ test_cube_staging_loop.py runs it under the loop.
 
     python3 test_cube_spool.py        (about 15 s)
 """
+import contextlib
 import fcntl
+import io
 import json
 import os
 import re
@@ -110,6 +112,11 @@ class SpoolCase(unittest.TestCase):
     def path(self, *p):
         return os.path.join(self.spool, *p)
 
+    def whole_gb(self):
+        """The size of the spool's file system: a floor no file system can keep free."""
+        st = os.statvfs(self.spool)
+        return st.f_blocks * st.f_frsize / 1e9
+
     def make(self, first, n, d=None, size=1000):
         for i in range(first, first + n):
             p = os.path.join(d or self.path("raw"), raw(i))
@@ -173,8 +180,8 @@ class TestSetAside(SpoolCase):
     def test_done_shrinks_to_leave_the_disk_its_floor(self):
         self.make(0, 6)
         self.fold(self.path("raw"))
-        self.set_aside("--disk-floor-gb", 1e9)
-        self.assertEqual(self.ls(self.path("done")), [], "no disk has 1e9 GB free")
+        self.set_aside("--disk-floor-gb", self.whole_gb())
+        self.assertEqual(self.ls(self.path("done")), [], "no disk has all of itself free")
         self.assertEqual(self.ls(self.path("raw")), [raw(5)], "raw files are never trimmed")
 
     def test_only_what_the_manifest_records_at_its_size_moves(self):
@@ -580,7 +587,7 @@ class TestGuard(SpoolCase):
     def test_done_goes_before_the_archiver_is_stopped(self):
         """The floor is above the stop: done/ is emptied for it in the same run, first."""
         self.done(3)
-        self.run_tool("guard", "--disk-floor-gb", 1e9)
+        self.run_tool("guard", "--disk-floor-gb", self.whole_gb())
         self.assertEqual(self.ls(self.path("done")), [])
         self.assertFalse(os.path.exists(self.stopped))
 
@@ -871,41 +878,126 @@ class TestSpill(SpoolCase):
         self.assertIn("GB free for " + self.spool, out)
         self.run_tool("room", "--limits", "ram", "--start-free-gb", 0)
 
-    def test_the_guard_keeps_the_mark_and_room_seeds_an_emptied_tmpfs(self):
+    def module(self):
+        sys.path.insert(0, HERE)
+        import cube_spool
+
+        return cube_spool
+
+    def seed(self, *more, now=None):
+        """room's seed in this process, at `now` (default SEED_T0: the clock says 0)."""
+        m = self.module()
+        a = m.parse(["room", "--spool", self.spool, "--stem", "gnss_cube_v2", *map(str, more)])
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            m.seed(a, m.SEED_T0 if now is None else now)
+        return out.getvalue()
+
+    def mark(self):
+        with open(os.path.join(self.spill, "numbering.json")) as f:
+            return json.load(f)["prefixes"]
+
+    def test_the_guard_keeps_the_mark_per_stem(self):
         mark = os.path.join(self.spill, "numbering.json")
-        self.make(3, 4)  # 3..6, 6 the newest
+        self.make(3, 4)  # 3..6
         self.run_tool("guard", "--mark", mark)
-        with open(mark) as f:
-            self.assertEqual({k: v for k, v in json.load(f).items() if k != "t"},
-                             dict(prefix="gnss_cube_v2_", number=6))
-        self.run_tool("room", "--start-free-gb", 0, "--mark", mark)
-        self.assertEqual(self.ls(self.path("raw")), [raw(i) for i in range(3, 7)],
-                         "raw/ holds the stem: no seed")
-        # A reboot empties the tmpfs; the disk spool holds a higher number than the mark.
-        shutil.rmtree(self.spool)
-        self.make(40, 1, os.path.join(self.spill, "done"))
-        out = self.run_tool("room", "--start-free-gb", 0, "--mark", mark, "--seed-margin", 10)
-        self.assertIn("seeded", out)
+        self.assertEqual(self.mark(), {"gnss_cube_v2_": 6})
+        # A stray file of another stem is the newest: the archiver's stem keeps its number.
+        p = self.path("raw", "test_0000001.raw")
+        open(p, "w").close()
+        self.run_tool("guard", "--mark", mark)
+        self.assertEqual(self.mark(), {"gnss_cube_v2_": 6, "test_": 1})
+        # A reboot: the mark never goes down.
+        shutil.rmtree(self.path("raw"))
+        os.makedirs(self.path("raw"))
+        self.make(0, 1)
+        self.run_tool("guard", "--mark", mark)
+        self.assertEqual(self.mark(), {"gnss_cube_v2_": 6, "test_": 1})
+
+    def test_room_seeds_an_emptied_tmpfs_past_everything_it_knows(self):
+        mark = os.path.join(self.spill, "numbering.json")
+        self.make(3, 4)
+        self.run_tool("guard", "--mark", mark)
+        self.assertEqual(self.seed("--mark", mark), "", "raw/ holds the stem: no seed")
+        shutil.rmtree(self.spool)  # a reboot
+        self.make(40, 1, os.path.join(self.spill, "done"))  # the disk has a higher number
+        self.assertIn("seeded", self.seed("--mark", mark, "--seed-margin", 10))
         self.assertEqual(self.ls(self.path("raw")), [raw(50)])
         self.assertEqual(os.path.getsize(self.path("raw", raw(50))), 0)
-        self.run_tool("room", "--start-free-gb", 0, "--mark", mark)
-        self.assertEqual(self.ls(self.path("raw")), [raw(50)], "one seed")
-        # The archiver writes on past it: the mark follows, and the seed is a closed file.
-        self.make(51, 2)
-        os.utime(self.path("raw", raw(52)))
-        self.run_tool("guard", "--mark", mark)
-        with open(mark) as f:
-            self.assertEqual(json.load(f)["number"], 52)
+        self.assertEqual(self.seed("--mark", mark), "", "one seed")
 
-    def test_no_seed_without_a_mark(self):
+    def test_without_a_mark_the_clock_seeds(self):
+        """The mark lost, or never kept: one number every SEED_S s since SEED_T0."""
+        shutil.rmtree(self.path("raw"))
+        m = self.module()
+        self.seed("--mark", os.path.join(self.spill, "none"), now=m.SEED_T0 + 4 * 12345)
+        self.assertEqual(self.ls(self.path("raw")), [raw(12345)])
+        shutil.rmtree(self.path("raw"))
+        self.seed(now=m.SEED_T0 + 4 * 777)
+        self.assertEqual(self.ls(self.path("raw")), [raw(777)])
+
+    def test_a_mark_far_behind_is_overtaken_by_the_clock(self):
+        """The tmpfs's guard dead for 3.6 h before the reboot: its mark is 1500 files behind."""
+        mark = os.path.join(self.spill, "numbering.json")
+        self.make(3, 4)
+        self.run_tool("guard", "--mark", mark)  # 6
+        shutil.rmtree(self.spool)
+        m = self.module()
+        # The archiver wrote up to 1506, at 8.75 s a file from SEED_T0.
+        self.seed("--mark", mark, now=m.SEED_T0 + 8.75 * 1507)
+        n = int(self.ls(self.path("raw"))[0][-11:-4])
+        self.assertGreater(n, 1506)
+
+    def test_the_stem_is_the_archiver_s_not_the_newest_file_s(self):
+        shutil.rmtree(self.path("raw"))
+        os.makedirs(self.path("raw"))
+        open(self.path("raw", "test_0000001.raw"), "w").close()
+        self.seed(now=self.module().SEED_T0 + 40)
+        self.assertEqual(self.ls(self.path("raw")), [raw(10), "test_0000001.raw"])
+
+    def test_room_with_a_stem_from_the_command_line(self):
+        shutil.rmtree(self.spool)
+        out = self.run_tool("room", "--start-free-gb", 0, "--stem", "gnss_cube_v2")
+        self.assertIn("seeded", out)
+        self.assertEqual(len(self.ls(self.path("raw"))), 1)
+
+    def test_no_seed_without_a_stem(self):
         shutil.rmtree(self.path("raw"))
         self.run_tool("room", "--start-free-gb", 0)
         self.assertFalse(os.path.exists(self.path("raw")), "room as before")
-        self.run_tool("room", "--start-free-gb", 0, "--mark", os.path.join(self.spill, "none"))
-        self.assertEqual(self.ls(self.path("raw")), [])
         self.run_tool("guard")
         self.assertEqual(self.ls(self.spill), ["done", "raw"], "no mark without --mark")
 
+    def test_another_file_of_a_folded_name_is_never_set_aside(self):
+        """The net: the manifest's entry is that file only at its size and its mtime."""
+        self.make(0, 4)
+        self.record(0, size=1000, mtime=1000.0)  # this one
+        self.record(1, size=1000, mtime=1001.4)  # within 1 s
+        self.record(2, size=1000, mtime=500.0)  # an earlier file of that name
+        out = self.set_aside()
+        self.assertEqual(self.ls(self.path("done")), [raw(0), raw(1)])
+        self.assertIn("SET ASIDE REFUSED %s: another file of this name was folded" % raw(2), out)
+        self.assertIn("1 to fold", out)
+        with open(self.path("folded.json")) as f:
+            self.assertNotIn(raw(2), json.load(f))
+        # and it is unfolded for the overflow, so it cannot fill the tmpfs
+        self.spill_to("--raw-max-gb", 0)
+        self.assertEqual(self.ls(self.spill, "raw"), [raw(2)])
+
+    def test_a_floor_beyond_the_file_system_empties_nothing(self):
+        self.make(0, 4)
+        self.fold(self.path("raw"))
+        out = self.set_aside("--disk-floor-gb", 1e12)
+        self.assertEqual(self.ls(self.path("done")), [raw(0), raw(1), raw(2)])
+        self.assertIn("more than", out)
+        self.run_tool("guard", "--disk-floor-gb", 1e12)
+        self.assertIn("more than", self.state()["errors"][0])
+        self.assertEqual(len(self.ls(self.path("done"))), 3)
+
+    def test_the_highest_number_past_seven_digits(self):
+        m = self.module()
+        files = [m.Raw("gnss_cube_v3_9999999.raw", 1, 5), m.Raw("gnss_cube_v3_10000000.raw", 1, 1),
+                 m.Raw("gnss_cube_v3_9999998.raw", 1, 2)]
+        self.assertEqual([f.name for f in m.closed(sorted(files))], ["gnss_cube_v3_9999998.raw"])
 
 class TestOptions(unittest.TestCase):
     """Without the new options everything is as it was; --limits ram changes only defaults."""
@@ -922,8 +1014,9 @@ class TestOptions(unittest.TestCase):
             a = self.m.parse([command])
             self.assertEqual(
                 (a.spool, a.done_max_gb, a.raw_max_gb, a.disk_floor_gb, a.start_free_gb,
-                 a.stop_free_gb, a.overflow_dir, a.dest_floor_gb, a.archiver_dir, a.mark),
-                ("/var/tmp/kvand-cube", 1000, 700, 1200, 800, 600, None, 0, None, None))
+                 a.stop_free_gb, a.overflow_dir, a.dest_floor_gb, a.archiver_dir, a.mark,
+                 a.stem),
+                ("/var/tmp/kvand-cube", 1000, 700, 1200, 800, 600, None, 0, None, None, None))
 
     def test_ram(self):
         a = self.m.parse(["guard", "--limits", "ram", "--spool", "/mnt/x"])
@@ -931,6 +1024,7 @@ class TestOptions(unittest.TestCase):
             (a.done_max_gb, a.raw_max_gb, a.disk_floor_gb, a.start_free_gb, a.stop_free_gb,
              a.overflow_dir, a.dest_floor_gb),
             (300, 200, 100, 80, 40, "/var/tmp/kvand-cube/raw", 800))
+        self.assertEqual(a.stem, "gnss_cube_v3")
         a = self.m.parse(["guard", "--limits", "ram", "--done-max-gb", "5", "--overflow-dir",
                           "/y"])
         self.assertEqual((a.done_max_gb, a.overflow_dir, a.raw_max_gb), (5, "/y", 200))

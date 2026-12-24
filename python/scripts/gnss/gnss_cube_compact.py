@@ -591,6 +591,15 @@ def cmd_compact(args):
         prev = manifest.get(key)
         if prev and prev["size"] == st.st_size and not args.redo:
             if not prev.get("refused"):
+                if prev.get("mtime") is not None and abs(prev["mtime"] - st.st_mtime) >= 1:
+                    # Another file under a folded name (an archiver numbering from 0 again): L0
+                    # keys its sources by name and would take nothing of it, so it is left, and
+                    # cube_spool.py, which compares the mtime too, does not set it aside.
+                    print(
+                        f"{key}: REUSED NAME: another file of this name was folded (mtime "
+                        f"{iso(prev['mtime'])}, this one {iso(st.st_mtime)}). SKIPPED; left alone",
+                        file=sys.stderr,
+                    )
                 continue
             # A recorded refusal is skipped only while size and mtime both match: an in-place
             # repair of a stale epoch would likely keep the size, so a touched file is retried.
