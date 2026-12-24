@@ -363,6 +363,11 @@ def days(a, products, waiting, res, clock):
                 continue
             path, have = day_file(a.out, product, day), pieces(a.out, product, day)
             name = os.path.basename(path)
+            if name in done:  # copied: never made again, only its leftovers deleted here
+                if clock() - done[name]["at"] >= a.keep_h * 3600:
+                    for p in have + ([path] if os.path.exists(path) else []):
+                        os.unlink(p)
+                continue
             new = [
                 p
                 for p in have

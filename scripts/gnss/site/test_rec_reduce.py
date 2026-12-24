@@ -322,6 +322,24 @@ class TestReduce(unittest.TestCase):
         self.assertEqual(len(self.called()), n)
         self.assertFalse(os.path.exists(os.path.join(self.out, "20261223")))
 
+    def test_leftovers_of_a_copied_day_are_deleted_not_copied(self):
+        """Pieces and a day file made again after the copy (as on 12-24) are deleted, and nothing
+        is sent to cs00 over the copy."""
+        self.set_products(add=True, signal="gw_1202")
+        self.run_at("2026-12-23T17:10:00")
+        self.run_at("2026-12-24T00:08:00", root=self.root)
+        there = os.path.join(self.root, "p9_test", "p", "gw_1202_20261223.json")
+        with open(there) as fh:
+            first = fh.read()
+        with open(self.day_file("p_gw_1202"), "a") as fh:
+            fh.write(" ")  # a day file made again, not the copy
+        r = self.run_at("2026-12-24T02:19:00", root=self.root)
+        self.assertEqual((r["made"], r["copied"], r["failed"]), (0, 0, []))
+        self.assertFalse(os.path.exists(self.day_file("p_gw_1202")))
+        self.assertFalse(os.path.exists(os.path.join(self.out, "20261223")))
+        with open(there) as fh:
+            self.assertEqual(fh.read(), first)
+
     def test_signal_goes_to_the_program(self):
         self.set_products(signal="gw_1202")
         self.run_at("2026-12-23T17:10:00", hours=1)
