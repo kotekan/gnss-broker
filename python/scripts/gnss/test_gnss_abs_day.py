@@ -77,7 +77,9 @@ class Ready(unittest.TestCase):
 
     def test_exit_codes(self):
         day = "20261223"
-        self.assertEqual(self.run_day(day)[0], 75)       # no standalone rows
+        self.assertEqual(self.run_day("20991231")[0], 75)  # no standalone rows yet
+        rc, o = self.run_day(day)                          # none 6 h after the day's end: given up
+        self.assertEqual(rc, 2); self.assertIn("no standalone rows", o)
         self.rows(day, calendar.timegm(time.strptime(day, "%Y%m%d")) + 86400 - 5)
         rc, o = self.run_day(day)
         self.assertEqual(rc, 75); self.assertIn("no phase pieces", o)

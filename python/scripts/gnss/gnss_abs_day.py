@@ -38,13 +38,13 @@ NOT_READY, CANNOT = 75, 2
 
 def standalone_ready(path, day, now=None):
     """-> None when the standalone's rows of the day are complete, else why not."""
+    now = time.time() if now is None else now
+    end = calendar.timegm(time.strptime(day, "%Y%m%d")) + 86400
     if not os.path.isfile(path) or os.path.getsize(path) == 0:
         return "no standalone rows for %s" % day
     if os.environ.get("ABS_PARTIAL") == "1":
         return None
-    now = time.time() if now is None else now
     mt = os.path.getmtime(path)
-    end = calendar.timegm(time.strptime(day, "%Y%m%d")) + 86400
     if now - mt < 120:
         return "standalone rows of %s still being written" % day
     if mt < end - 60 and now < end + 21600:
@@ -76,6 +76,12 @@ def main(argv=None):
     run_dir = os.environ.get("GNSS_STANDALONE_RUN", "/home/kvand/gnss/standalone/run")
     why = standalone_ready(os.path.join(run_dir, "obs", "gw_1202_%s.jsonl" % a.day), a.day)
     if why:
+        # a day the standalone has no rows for 6 h after its end will not get them: given up, so
+        # that the runner does not keep the day's pieces for ever
+        late = time.time() > calendar.timegm(time.strptime(a.day, "%Y%m%d")) + 86400 + 21600
+        if late and why.startswith("no standalone rows"):
+            print("CANNOT: " + why)
+            return CANNOT
         print("NOT READY: " + why)
         return NOT_READY
     pieces = sorted(glob.glob(os.path.join(a.pieces or "/var/tmp/gnss-reduce/" + a.day, "phase_gw_1202_%sT??.h5" % a.day)))
@@ -107,6 +113,8 @@ def main(argv=None):
         print("   %s: %.0f s%s" % (s[0], time.time() - t0, "".join("\n      " + l[:300] for l in tail)), flush=True)
         if r.returncode:
             print("ABS FAILED in %s (exit %d): %s" % (s[0], r.returncode, r.stderr[-1500:]))
+            if not os.environ.get("KEEP") == "1":
+                shutil.rmtree(w, ignore_errors=True)
             return 1
     if not os.environ.get("KEEP") == "1":
         shutil.rmtree(w, ignore_errors=True)

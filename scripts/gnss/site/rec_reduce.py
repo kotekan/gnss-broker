@@ -76,6 +76,7 @@ CPLX = [sys.executable, "-B", os.path.join(GNSS, "gnss_rec_cplx.py")]
 POWER = [sys.executable, "-B", os.path.join(GNSS, "gnss_rec_power.py")]
 PHASE = [sys.executable, "-B", os.path.join(GNSS, "gnss_rec_phase.py")]
 P12 = [sys.executable, "-B", os.path.join(GNSS, "gnss_p12_cplx.py")]
+ABS = [sys.executable, "-B", os.path.join(GNSS, "gnss_abs_day.py")]
 P12_ROOT = "/mnt/cs00/data/kvand/gnss_cube/phase12/{pointing}"
 P12_SINCE = calendar.timegm(
     (2026, 12, 24, 0, 0, 0)
@@ -106,6 +107,8 @@ PRODUCTS = [
     {"name": "power", "signal": "cs_1176", "ext": "h5", "argv": POWER, "add": True,
      "spent": SPOOL + "/{hour}/{signal}"},  # the fold spools it too; the stream is its source
     {"name": "phase", "signal": "gw_1202", "ext": "h5", "argv": PHASE, "add": True},
+    # the array against the standalone, made once from the day's phase pieces (dtv, KV 12-24)
+    {"name": "abs", "signal": "gw_1202", "ext": "h5", "argv": ABS, "kind": "day"},
     {
         "name": "p12cplx",
         "signal": "gps_l5",
