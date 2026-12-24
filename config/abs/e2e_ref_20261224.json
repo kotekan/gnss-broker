@@ -1,0 +1,13 @@
+{
+ "chord_model_samples": 43516,
+ "standalone_model_samples": 43735,
+ "samples_with_clock": 37656,
+ "levelled_share": 0.9595,
+ "position_enu_m": [
+  -0.0001,
+  -0.5519,
+  -0.1813
+ ],
+ "solve_cells": "none",
+ "doc": "reference of scripts/gnss/site/abs_e2e_check.sh: gnss_abs_day.py on 2026-12-24 04-06 UT (inputs cut by abs_e2e_fixture.py)"
+}

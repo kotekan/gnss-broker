@@ -105,6 +105,17 @@ Products (`PRODUCTS` in `rec_reduce.py`), all in `python/scripts/gnss/`:
 A product is a program that takes `[--signal S] --hour 2026-12-23T16 --out FILE REC_FILE...` and
 `--add --out DAYFILE PIECE...`. Channels of D and Q must be combined with the replica energy as weight.
 
+**Before a change that the `abs` product reads through** (`guowang1202_nav.py`, the standalone's `gw_pass_fit.py`
+or its row format, any `gnss_abs_*.py`) **and before a deploy that touches it**, run on cx40
+
+    scripts/gnss/site/abs_e2e_check.sh
+
+It runs `gnss_abs_day.py` of the checkout it is in (or of `$ABS_E2E_REPO`) on two real hours kept in
+`/var/tmp/gnss-abs-e2e` (2026-12-24 04-06 UT; made by `abs_e2e_fixture.py`), both model scripts included, on cpus
+27 and 59 in about two minutes, and compares the sample counts, the levelled share and the position with
+`config/abs/e2e_ref_20261224.json`. The unit tests (`test_gnss_abs_day.py`) do not run the model scripts: on
+2026-12-24 a change of the nav module passed them and broke the product.
+
 ## Known limits
 
 - **The stored phase** is the satellite's MINUS the array sum's own, arg(b); and it differs over the channels by
