@@ -239,6 +239,29 @@ class Phase(Base):
                 big = np.abs(pat) > 30e-12
                 self.assertGreater(np.median(tab["err_ps"][0][big]), 3 * np.median(tab["err_ps"][0][np.abs(pat) < 5e-12]))
 
+    def test_stretches_to_leave_out(self):
+        """A satellite whose code is far off for a while, one whose records hold no phase for a whole pass, and good ones."""
+        t0 = 1798070400.0  # an hour's start
+        n = 300
+        t = t0 + np.arange(n) * 1.0066
+        col = dict(t=np.concatenate([t, t, t, t0 + 5000 + np.arange(40) * 1.0066]), catnum=np.r_[np.full(n, 1), np.full(n, 2), np.full(n, 3), np.full(40, 3)],
+                   prn=np.r_[np.full(n, 11), np.full(n, 22), np.full(n, 33), np.full(40, 33)], tau=np.full(3 * n + 40, -1.0e-8), mode=np.zeros(3 * n + 40, np.int8))
+        col["tau"][100:160] = -1.4e-6          # satellite 1: 60 windows far off
+        col["tau"][200:205] = 3.0e-7           # and 5 windows: too few to list
+        col["mode"][n + np.arange(n)[::10]] = 4  # satellite 2: a tenth without a fit, as any satellite may have
+        col["mode"][2 * n: 3 * n] = 4          # satellite 3: no fit in its first pass ...
+        col["mode"][2 * n + np.arange(0, n, 50)] = 0  # ... but for a few windows; its second pass (40 windows) is good
+        rows = rp.leave_out(col)
+        self.assertEqual([(r[0], r[4]) for r in rows], [(1, 1), (3, 2)])
+        far, nofit = rows
+        self.assertEqual((far[1], far[5]), (11, 60))
+        self.assertAlmostEqual(far[2], t[100]); self.assertAlmostEqual(far[3], t[159]); self.assertAlmostEqual(far[6], -1.4e-6)
+        self.assertEqual(nofit[5], n); self.assertAlmostEqual(nofit[6], 1 - 6 / n)
+        self.assertAlmostEqual(nofit[2], t[0]); self.assertAlmostEqual(nofit[3], t[-1])
+        # and it is in the files: the made-up sky has nothing to leave out
+        with h5py.File(self.piece, "r") as h:
+            self.assertEqual(len(h["gw_1202"]["leave_out"]["catnum"]), 0)
+
     def test_the_time_code_phasors_are_the_brokers(self):
         """irig_turn() gives the broker's model for each record's own span, also across a UTC second."""
         model, spec = rp.irig_model("170,0.2,0.2,7168")

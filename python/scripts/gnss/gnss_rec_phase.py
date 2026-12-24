@@ -55,7 +55,8 @@ A piece holds per signal (group /<signal>/series), sorted by (catnum, prn, kind,
   zc, vc [row, channel]  m_c exp(-2 pi i phi0): each channel against the fitted carrier phase, amplitude in the
                        stream's units (signal alike in all channels, noise as 1/energy), and its error^2. Kept so that
                        the line can be fitted again otherwise; 0 where a channel has no value.
-A second group, /<signal>/time_error, holds the delay of the array's time base at every record: see TE_NOTE below.
+/<signal>/leave_out lists the stretches of a satellite a map should not use (the code far off; no phase in the
+records): see leave_out() below. A second group, /<signal>/time_error, holds the delay of the array's time base at every record: see TE_NOTE below.
 gw_1202: the common sign of the data symbols is not known (sign_state 0), so even with mode 0 the phase of a PASS is
 known modulo half a cycle: connect(period=0.5). cs_1176: never wiped; use the pilot code.
 Nothing here takes a model of the orbit, the clock or the ionosphere out: this is the measurement."""
@@ -543,6 +544,45 @@ few satellites a record's value is one satellite's own phase noise (about 6 ps r
 A satellite goes in only where its window fits plainly (mode 0) and its code is within 200 ns."""
 
 
+# ---- what the maps should leave out ------------------------------------------------------------------------------------
+LO_FAR, LO_NOFIT, LO_GAP, LO_MIN = 1.0e-7, 0.5, 20.0, 10
+
+
+def leave_out(col):
+    """Stretches of a satellite that a map should not use, from the series itself: [(catnum, prn, t0, t1, kind, n,
+    value)], sorted by satellite and time; t0, t1 unix s of the first and last window.
+      kind 1  the code is far off: the slope over the channels is more than 100 ns from the hour's median over all
+              satellites, for 10 windows or more (holes under 20 s joined); value = the slope furthest out [s].
+              The carrier still fits there, but the node's own sums over channels do not hold.
+      kind 2  the records hold no phase: over half the windows of a pass (holes under 60 s joined, 20 windows or
+              more) have no fit; value = that share. Such a pass adds only noise to the complex sums."""
+    t, cat, prn, tau, mode = col["t"], col["catnum"], col["prn"], col["tau"].astype(float), col["mode"]
+    fit = (mode & 4) == 0
+    hr = (t // 3600).astype(np.int64)
+    med = {h: np.median(tau[fit & (hr == h)]) for h in np.unique(hr[fit])}
+    far = fit & (np.abs(tau - np.array([med.get(h, np.nan) for h in hr])) > LO_FAR)
+    out = []
+    for c in np.unique(cat):
+        k = np.flatnonzero(cat == c)
+        k = k[np.argsort(t[k])]
+        f = k[far[k]]
+        if len(f):
+            for r in np.split(f, np.flatnonzero(np.diff(t[f]) > LO_GAP) + 1):
+                if len(r) >= LO_MIN:
+                    out.append((int(c), int(prn[r[0]]), float(t[r[0]]), float(t[r[-1]]), 1, len(r), float(tau[r][np.argmax(np.abs(tau[r] - med[hr[r[0]]]))])))
+        for r in np.split(k, np.flatnonzero(np.diff(t[k]) > 60.0) + 1):
+            if len(r) >= 20 and (~fit[r]).mean() > LO_NOFIT:
+                out.append((int(c), int(prn[r[0]]), float(t[r[0]]), float(t[r[-1]]), 2, len(r), float((~fit[r]).mean())))
+    return sorted(out, key=lambda x: (x[0], x[2], x[4]))
+
+
+def write_leave_out(g, rows):
+    lg = g.create_group("leave_out")
+    lg.attrs["note"] = leave_out.__doc__
+    for j, (name, dt) in enumerate((("catnum", "i8"), ("prn", "i4"), ("t0", "f8"), ("t1", "f8"), ("kind", "i1"), ("n", "i4"), ("value", "f8"))):
+        lg[name] = np.array([r[j] for r in rows], dt)
+
+
 def write_series(g, col, zc, vc, band, refs, names):
     sg = g.create_group("series")
     sg.attrs["halves"] = names
@@ -578,6 +618,7 @@ def piece(paths, t0, t1, out, signal=None, label=""):
             g.attrs.update(rows=nread, windows=0 if col is None else len(col["phi"]))
             if col is not None:
                 write_series(g, col, zc, vc, band, refs, names)
+                write_leave_out(g, leave_out(col))
             if clock is not None:
                 write_clock(g, clock, names)
             print("%s %s: %d rows with phase, %d windows, %d without a fit, %.0f s" % (
@@ -631,6 +672,7 @@ def add(a):
                 for rid in s["ref"]:
                     refs[int(rid)] = (s["ref"][rid].attrs["model_key"], s["ref"][rid]["g"][:])
             write_series(g, {x: v[od] for x, v in col.items()}, zc[od], vc[od], band, refs, names)
+            write_leave_out(g, leave_out({x: v[od] for x, v in col.items()}))
             T = [s.parent["time_error"] for s in [x_["series"] for x_ in S] if "time_error" in s.parent]
             if T:  # the time-error rows: one after the other
                 K_ = max(t_["resid_ps"].shape[1] for t_ in T)
