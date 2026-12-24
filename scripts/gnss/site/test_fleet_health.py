@@ -67,6 +67,31 @@ def archive():
         shutil.rmtree(d)
 
 
+def site_archive():
+    """check_site_archive: fresh and clean is good; old, missing, or with a clash, an error or a
+    file kept past expiry is bad."""
+    d, now = tempfile.mkdtemp(), time.time()
+    path = os.path.join(d, "obs_archive_status.json")
+    ok = {"at": now - 3600, "archived": 3, "clash": [], "errors": [], "kept_past_expiry": [],
+          "waiting": 0}
+
+    def look(age=600.0, **more):
+        with open(path, "w") as fh:
+            json.dump({**ok, **more}, fh)
+        os.utime(path, (now - age,) * 2)
+        return fleet_health.check_site_archive(path, now)
+
+    try:
+        check(fleet_health.check_site_archive(path, now)["bad"], "site archive: no status is bad")
+        check(not look()["bad"], "a fresh clean status is good")
+        check(look(age=27 * 3600)["bad"], "one 27 h old is bad")
+        check(look(clash=["a"])["bad"], "a clash is bad")
+        check(look(errors=["b"])["bad"], "an error is bad")
+        check(look(kept_past_expiry=["c"])["bad"], "a file kept past expiry is bad")
+    finally:
+        shutil.rmtree(d)
+
+
 def reduce():
     """check_reduce: silent without finished files, then it wants recent runs, no long wait and
     no piece given up."""
@@ -300,6 +325,7 @@ def rec():
 
 def main():
     archive()
+    site_archive()
     reduce()
     rec()
     d = tempfile.mkdtemp()

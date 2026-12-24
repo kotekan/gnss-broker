@@ -391,6 +391,26 @@ def check_archive(rec_dir, now, max_run_s=7200.0, max_wait_h=6.0):
             "free_gb": last["free_gb"]}
 
 
+def check_site_archive(path, now, max_age_s=26 * 3600.0):
+    """The verdict on the standalone's archive to cs00 (guowang's job, twice a day): its status
+    file is fresh (its mtime: "at" is a run's start) and holds no clash, error or file kept past
+    its expiry for want of a verified copy."""
+    try:
+        age = now - os.path.getmtime(path)
+        with open(path) as fh:
+            last = json.load(fh)
+    except (OSError, ValueError) as e:
+        return {"bad": True, "issue": "no status from the site archive: %r" % e}
+    issues = []
+    if age > max_age_s:
+        issues.append("no run for %.1f h (cron)" % (age / 3600))
+    for k in ("clash", "errors", "kept_past_expiry"):
+        if last.get(k):
+            issues.append("%s: %s" % (k, ", ".join(map(str, last[k][:3]))))
+    return {"bad": bool(issues), "issues": issues, "archived": last.get("archived"),
+            "waiting": last.get("waiting")}
+
+
 def check_reduce(out, rec_dir, now, max_run_s=7200.0, max_wait_h=6.0):
     """The verdict on rec_reduce.py, which reduces every hour of the sums to pieces: its last run
     is recent, no hour has waited long and no piece was given up. None while there is no finished
@@ -632,6 +652,9 @@ def main():
                     help="rec: a GPU that sends has 24 frames a second")
     ap.add_argument("--max-rec-file-age-s", type=float, default=300.0,
                     help="rec: the newest file grows every second")
+    ap.add_argument("--site-archive-status",
+                    default=os.path.expanduser("~/gnss/standalone/run/obs_archive_status.json"),
+                    help="the standalone's archive status (guowang's job)")
     ap.add_argument("--status", default="/var/tmp/gnss-logs/fleet_health.json")
     ap.add_argument("--log", default="/var/tmp/gnss-logs/fleet_health.log")
     ap.add_argument("--print", action="store_true", help="also print the state")
@@ -663,6 +686,7 @@ def main():
         ("recv1", lambda: check_recv1(a.n2_root, a.max_n2_age_s)),
         ("inst_phase", lambda: check_inst_phase(a.relay_status, a.max_no_table_s,
                                                 a.max_table_age_s)),
+        ("site_archive", lambda: check_site_archive(a.site_archive_status, time.time())),
     ):
         try:
             st[name] = fn()
@@ -691,7 +715,7 @@ def main():
             r["warm"]))
     for n, r in (st.get("nodes") or {}).items():
         bad_now["node " + n] = (r.get("bad"), "running %s advancing %s" % (r.get("running"), r.get("advancing")))
-    for k in ("clock", "broker_start", "choco", "recv1", "inst_phase"):
+    for k in ("clock", "broker_start", "choco", "recv1", "inst_phase", "site_archive"):
         r = st.get(k) or {}
         bad_now[k] = (r.get("bad"), json.dumps({x: y for x, y in r.items() if x != "bad"})[:200])
     for name in ("cube", "rec"):
