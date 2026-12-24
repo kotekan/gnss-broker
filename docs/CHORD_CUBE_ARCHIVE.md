@@ -128,11 +128,21 @@ The disk spool keeps its guard and its limits above (and `--archiver-dir`, the t
 the end of `ARCHIVER_STOPPED`): its `raw/` now takes only spill, which still overflows to cs00
 past 700 GB. The loop (`SPILL_SPOOL`) folds the tmpfs, then the spill, oldest first and all of it,
 under the disk spool's lock, into the disk's `done/`, then the cs00 backlog. A reboot empties the
-tmpfs: what was unfolded there is lost (at most `RAM_RAW_MAX_GB` of files; normally under 1.5 h),
-and the archiver would number from 0000000 again under names the manifest holds. So the tmpfs's
-guard keeps the highest file number in `/var/tmp/kvand-cube/numbering.json` (`--mark`),
-and the archiver's `room --mark` puts an empty file `SEED_MARGIN` (1000) numbers past it, and past
-the disk spool's files, into the empty `raw/`; the fold records it as empty.
+tmpfs: what was unfolded there is lost. That is at most `RAM_RAW_MAX_GB` (normally under 1.5 h of
+files) only while the disk takes spill; with the spill held at the disk's 800 GB floor (cs00 away
+for long) the tmpfs fills with unfolded files to its 40 GB stop, ~560 GB, all lost at a reboot.
+
+The archiver would also number from 0000000 again after a reboot, under names the manifest holds.
+So `room --stem gnss_cube_v3` (the archiver's ExecStartPre), finding no file of the stem in `raw/`,
+puts an empty one there, numbered past the largest of: one number every 4 s since
+2026-12-24T00:00Z (`SEED_T0`, `SEED_S`; a stem that starts after it and writes a file every 8.75 s
+never gets there); the highest number per stem the tmpfs's guard keeps in
+`/var/tmp/kvand-cube/numbering.json` (`--mark`) plus 1000; the disk spool's files plus 1000. The
+fold records it as empty. Numbers reach 8 digits in 2028-04; `closed()` orders them by number. The
+net under it: a manifest entry stands for a file only at its size and its mtime (within 1 s), so
+another file of a folded name is never set aside as folded (`SET ASIDE REFUSED ... another file of
+this name was folded`; compact says `REUSED NAME`), and the overflow still moves it out of the
+tmpfs.
 
 How long a fault takes to get from one to the next, from an empty `raw/` and a full `done/`:
 

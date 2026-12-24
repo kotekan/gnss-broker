@@ -486,6 +486,22 @@ class TestSpill(TestLocalSpool):
         self.assertIn("done/: deleted the oldest 2", self.text())
         self.assertEqual(self.sp("done"), [raw(i, 2) for i in range(3)])
 
+    def test_a_spill_still_written_to_is_left(self):
+        self.make(0, 3, os.path.join(self.spill, "raw"), series=2)
+        os.utime(os.path.join(self.spill, "raw", raw(2, 2)))  # now
+        self.make(5, 3, series=2)
+        self.start(pause="60")
+        self.paused()
+        self.stop()
+        self.assertIn("SPILL NOT FOLDED", self.text())
+        self.assertEqual(self.sp("raw"), [raw(i, 2) for i in range(3)])
+
+    def test_the_spill_as_stage_is_refused(self):
+        self.start(stage=os.path.join(self.spill, "raw"), spool=self.spill)
+        self.p.wait(20)
+        self.assertEqual(self.p.returncode, 2)
+        self.assertIn("REFUSED", self.text())
+
     def test_without_spill_spool_the_spill_is_not_touched(self):
         self.make(0, 3, os.path.join(self.spill, "raw"), series=2)
         self.make(5, 3, series=2)

@@ -19,7 +19,8 @@
 #      SPILL_SPOOL/raw, all of them (the tmpfs's overflow moves only whole files there, renamed
 #      from .part), and set them aside into SPILL_SPOOL/done, holding that spool's lock (its own
 #      guard's overflow moves files from there to cs00 under it); a pass over STAGE between
-#      steps, until the spill is empty. SPOOL_LIMITS (e.g. "ram") is the --limits of SPOOL's
+#      steps, until the spill is empty; not while a file there is under 10 min old (spill keeps
+#      the archiver's mtime: a new one is an archiver writing there). SPOOL_LIMITS (e.g. "ram") is the --limits of SPOOL's
 #      set-aside, whose trim must use the tmpfs's limits; the spill's uses the disk's;
 #   3. with fewer than PASS_FILES left in STAGE, and the spill empty, fold up to BACKLOG files
 #      (0 = none) of BACKLOG_DIR on cs00, newest first, and set them aside in raw_done and
@@ -79,6 +80,10 @@ if [ -n "$SPOOL" ]; then
 fi
 if [ -n "$SPILL" ]; then
     mkdir -p "$SPILL/raw" "$SPILL/done"
+    if [ "$(realpath "$STAGE")" = "$(realpath "$SPILL/raw")" ]; then
+        echo "REFUSED: STAGE $STAGE is SPILL_SPOOL's raw/: the archiver writes to the spill" >&2
+        exit 2
+    fi
     exec 8>"$SPILL/lock"
 fi
 log() { echo "== $(date -u +%FT%TZ) $*"; }
@@ -149,7 +154,10 @@ while [ "$stopping" = 0 ]; do
         "$(df -BG --output=avail "$STAGE" | tail -1 | tr -d ' G') GB free"
     [ "$stopping" = 0 ] || break
     [ "$again" = 0 ] || continue
-    if [ -n "$SPILL" ] && [ "$(nraw "$SPILL/raw")" -gt 0 ]; then
+    if [ -n "$SPILL" ] && [ "$(nraw "$SPILL/raw")" -gt 0 ] && written "$SPILL/raw"; then
+        # Spill keeps the archiver's mtime, hours old: a new file there is an archiver's.
+        log "SPILL NOT FOLDED: a file in $SPILL/raw was written within 10 min (an archiver?)"
+    elif [ -n "$SPILL" ] && [ "$(nraw "$SPILL/raw")" -gt 0 ]; then
         lock_spill || break
         log "compact spill $SPILL/raw"
         fold "$SPILL/raw" 0 --max-files "$PASS_FILES" --readers "$READERS" --include-open
