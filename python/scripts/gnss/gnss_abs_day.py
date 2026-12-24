@@ -104,7 +104,7 @@ def main(argv=None):
              ["gnss_abs_chord_model.py", a.day, w + "/g_gws.npz", w + "/gws.npz"],
              ["gnss_abs_sa_grid.py", "gw_1202", a.day, w + "/g_gw.npz", str(u0)],
              ["gnss_abs_sa_model.py", a.day, w + "/g_gw.npz"],
-             ["gnss_abs_gw.py", w + "/gws.npz", w + "/gwgrid1s.npz", "--gold=" + a.prior, w + "/out.npz"],
+             ["gnss_abs_gw.py", w + "/gws.npz", w + "/gwgrid1s.npz", "--gold=" + a.prior, "--cell=0", w + "/out.npz"],
              ["gnss_abs_h5.py", w + "/out.npz", a.out, a.day, a.prior])
     for s in steps:
         t0 = time.time()

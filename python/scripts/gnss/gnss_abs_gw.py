@@ -256,6 +256,8 @@ if outp:
     np.savez(outp[0], cat=q["cat"][has], prn=q["prn"][has], hop=q["hop"][has], t=q["t"][has], el=q["el"][has], az=q["az"][has], piece=piece[has], level=level[has],
              zeta=zeta[has].astype(np.complex64), prior=q["prior"][has], clock_hop=uh, clock_t=tt, clock_m=clk, clock_nsat=np.bincount(ei), pos=pos,
              doc=__doc__, prior_file=GOLD[0], lam=LAM, rows=ROWS_OUT,
+             solve_cells="none" if CELLS is None else "%g deg cells held to the prior with sigma %g m" % (CELL, CELL_SIGMA),
+             solve_cell_deg=CELL, solve_cell_sigma_m=CELL_SIGMA if CELLS is not None else 0.0,
              rows_doc="rows: per matched difference prn, hop (CHORD, n_mid/16384), t gps s, d = CHORD minus standalone phase range m (nothing taken out), el, az, CHORD arc, standalone arc, catalogue number, range rate m/s",
              **({} if CELLS is None else dict(cell_deg=CELL, cell_x=(CELLS[0] // 1000 - 100 + 0.5) * CELL, cell_y=(CELLS[0] % 1000 - 100 + 0.5) * CELL, cell_m=CELLS[1], cell_w=CELLS[2],
                                               cell_doc="what the solve found the prior to have wrong, per cell of cell_deg on (x east, y north) deg of zenith angle: cell_m metres of range (add cell_m / lam cycles to the prior), cell_w = summed weights; held to 0 with --cell-sigma")))

@@ -116,6 +116,15 @@ class Solve(unittest.TestCase):
                 self.assertEqual(h.attrs["version"], 1); self.assertEqual(h.attrs["day"], "20261223")
                 self.assertEqual(len(h.attrs["prior_sha256"]), 64); self.assertRegex(h.attrs["source_commit"], "^[0-9a-f]{40}$")
                 self.assertIn("zeta", h["gw_1202"]); self.assertIn("rows", h["gw_1202"])
+                self.assertTrue(h.attrs["solve_cells"].startswith("2 deg cells"))
+            # the day product's kind of solve (no cell unknowns): same position, and the file says which kind it is
+            o = run("gnss_abs_gw.py", "--rows=" + d + "/s_0.npz", "--gold=" + ad.PRIOR, "--cell=0", d + "/sol0.npz")
+            pos = [float(v) for v in re.search(r"\(east, north, up\): (\S+) (\S+) (\S+) m", o).groups()]
+            for p, q in zip(pos, (0.01, -0.57, -0.17)):
+                self.assertLess(abs(p - q), 0.02)
+            run("gnss_abs_h5.py", d + "/sol0.npz", d + "/day0.h5", "20261223", ad.PRIOR)
+            with h5py.File(d + "/day0.h5", "r") as h:
+                self.assertEqual(h.attrs["solve_cells"], "none"); self.assertNotIn("cell_m", h["gw_1202"])
 
 
 if __name__ == "__main__":
