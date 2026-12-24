@@ -126,7 +126,9 @@ def main(argv=None):
     c, day = a.signal, a.day
     nc, ns = ["%s_%s.jsonl" % (c, day), "elem_%s_%s.jsonl" % (c, day)], ["%s_%s.jsonl" % (v, day) for v in (c, "gps_l5", "gps_l2c")]
     dc, ds, rate, src = rows_dirs(nc, sorted(set(ns)))
-    why = ready([os.path.join(dc, n) for n in nc] + [os.path.join(ds, n) for n in sorted(set(ns))], day)
+    # a mirror copy is as new as its last copy: whether the rows are still being written is asked of the sources
+    qc, qs = (NFS_CHORD, NFS_SITE) if src == "mirror" else (dc, ds)
+    why = ready([os.path.join(qc, n) for n in nc] + [os.path.join(qs, n) for n in sorted(set(ns))], day)
     if why:
         late = time.time() > calendar.timegm(time.strptime(day, "%Y%m%d")) + 86400 + 21600
         if late and why.startswith("no rows"):
