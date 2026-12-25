@@ -11,21 +11,24 @@ list of days <pages>/index.html, and packs the day's directory into --out, which
 to cs00 as plots/all_<day>.tar.
 
 WAITING. Exit status 75 (not ready, no try is counted) while a day file is neither there nor given
-up by the runner, or the night's projection figures are not there, until --wait-h hours after the
-day's end. Then the page is made with what there is. A figure whose files are missing, or whose
+up by the runner, or the night's projection may still give its figures (its status.json: running,
+or not started yet), until --wait-h hours after the day's end. Then the page is made with what there
+is: a projection that was refused, failed or died is not waited for. A figure whose files are missing, or whose
 script fails, is listed on the page under "Not on this page" with the reason; the page is still
 made, and the exit status is 0 when it holds at least one figure.
 
     --only NAME[,NAME]   these steps only (a test); --keep-work leaves the scratch directory
 
 Scratch (the reduced power files, about 1.5 GB) is under --work and removed at the end. Reads of a
-file on this host's disk are not held back; reads from cs00 are paced (--mbps)."""
+file on this host's disk are not held back; reads from cs00 are paced (--mbps) and made under the
+archive lock, at most 240 s at a time (dayplots/cs00.py)."""
 import argparse
 import calendar
 import glob
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
@@ -101,12 +104,38 @@ def find(a, stem):
     return None, not given_up
 
 
-def projection(a):
-    """The night's figures that are there: [(source, name on the page)]."""
-    night = read_json(os.path.join(a.proj, a.day, "night.json"))
-    figs = os.path.join(a.proj, a.day, "figs")
-    got = [(os.path.join(figs, s % night.get("tag", "none")), n) for s, n in PROJ_FIGS]
-    return [g for g in got if os.path.exists(g[0])]
+def alive(status):
+    """Is the job that wrote this status still there? Only its own host can tell."""
+    if status.get("host") != socket.gethostname():
+        return True
+    try:
+        with open("/proc/%d/cmdline" % status["pid"], "rb") as fh:
+            return b"proj_night" in fh.read()
+    except (OSError, KeyError):
+        return False
+
+
+def projection(a, now):
+    """([(source, name on the page)] of the night's figures that are there, may more still come?,
+    why they are not all there). proj_night.py writes status.json when it starts and when it ends.
+    """
+    d = os.path.join(a.proj, a.day)
+    night, status = read_json(d + "/night.json"), read_json(d + "/status.json")
+    tag = night.get("tag", "none")
+    got = [(os.path.join(d, "figs", s % tag), n) for s, n in PROJ_FIGS]
+    got = [g for g in got if os.path.exists(g[0])]
+    state = status.get("state", "")
+    if len(got) == len(PROJ_FIGS) and state != "running":
+        return got, False, ""
+    if state == "running":
+        if alive(status):
+            return got, True, "the night's projection was still running"
+        return got, False, "the night's projection died while it ran"
+    if state or night:
+        why = status.get("why") or "it made no such figure"
+        return got, False, "the night's projection, %s: %s" % (state or "done", why)
+    # its cron line starts it at 03:30 UTC
+    return got, now < a.end + 6 * 3600, "the night's projection did not start"
 
 
 def steps(a, files, work, new):
@@ -225,6 +254,7 @@ def run_steps(a, files, work, new, say):
     why = {}
     env = dict(os.environ, MPLCONFIGDIR=os.path.join(work, "mpl"), PYTHONPATH=SCRIPTS)
     env["DAYPLOT_BANDCACHE"] = os.path.join(work, "cache")
+    env["DAYPLOT_MBPS"] = str(a.mbps)  # for cs00 only, see dayplots/cs00.py
     where = bore(files)
     if where:
         env["DAYPLOT_BORE"] = where
@@ -246,9 +276,6 @@ def run_steps(a, files, work, new, say):
             why[name] = "; ".join(lost)
             say("%s: %s" % (name, why[name]))
             continue
-        # this host's own disk is not held back; cs00 is
-        far = any(str(x).startswith("/mnt/cs00") for x in argv)
-        env["DAYPLOT_MBPS"] = str(a.mbps if far else 2000)
         t0 = time.time()
         try:
             p = subprocess.run(
@@ -330,14 +357,14 @@ def main(argv=None):
     a.days_dir, a.done = os.path.join(base, "days"), read_json(
         os.path.join(base, "days.json")
     )
-    end = calendar.timegm(time.strptime(a.day, "%Y%m%d")) + 86400
+    a.end = end = calendar.timegm(time.strptime(a.day, "%Y%m%d")) + 86400
     files, coming = {}, []
     for stem in wanted(a.day):
         files[stem], later = find(a, stem)
         if later:
             coming.append(stem)
-    proj = projection(a)
-    if len(proj) < len(PROJ_FIGS):
+    proj, later, no_proj = projection(a, time.time())
+    if later:
         coming.append("the night's projection figures")
     if coming and time.time() < end + a.wait_h * 3600:
         say("%s: waits for %d: %s" % (a.day, len(coming), ", ".join(coming[:6])))
@@ -361,6 +388,8 @@ def main(argv=None):
         why = run_steps(a, files, work, new, say)
         for src, name in proj:
             shutil.copy(src, os.path.join(new, name))
+        for _, name in PROJ_FIGS:
+            why.setdefault(name[:-4], no_proj)
         if not glob.glob(os.path.join(new, "*.png")):
             say("%s: no figure could be made" % a.day)
             return 1
@@ -373,7 +402,7 @@ def main(argv=None):
     n = len(glob.glob(os.path.join(a.pages, a.day, "*.png")))
     say(
         "%s: page with %d figures, %d steps without one; %s, %.1f MB"
-        % (a.day, n, len(why), a.out, os.path.getsize(a.out) / 1e6)
+        % (a.day, n, sum(map(bool, why.values())), a.out, os.path.getsize(a.out) / 1e6)
     )
     return 0
 

@@ -1,0 +1,24 @@
+[Unit]
+Description=CHORD GNSS daily plot pages (HTTP 18090 on localhost only)
+Documentation=file:///home/kvand/gnss/gnss-broker/docs/CHORD_REC_STREAM.md
+# This host only: the user copies sit in the NFS-shared home (see gnss-stack.target).
+ConditionHost=|cx40
+ConditionHost=|cx40.*
+
+[Service]
+Type=simple
+# Static files from this host's own disk, written by gnss_day_plots.py. Localhost only: reached
+# through a tunnel (ssh -L 18090:127.0.0.1:18090 cx40).
+ExecStartPre=/usr/bin/mkdir -p /var/tmp/gnss-plots
+ExecStart=/usr/bin/python3 -m http.server 18090 --bind 127.0.0.1 --directory /var/tmp/gnss-plots
+# The offline cpus of cx40 (reduce_run.sh)
+CPUAffinity=26 27 58 59
+Nice=15
+MemoryMax=256M
+Restart=on-failure
+RestartSec=10
+StandardOutput=append:/var/tmp/gnss-logs/plots_http.log
+StandardError=inherit
+
+[Install]
+WantedBy=default.target

@@ -8,7 +8,7 @@ Shown at nside 64 (0.9 deg), all satellites added, for pixels with NMIN samples:
 multi-night map in mm of path, and the samples; whole sky above, around the pointing below.
 
 NMIN was 20 until 12-25: a satellite crosses such a pixel near the pointing in 2-3 s, so nearly all of them were hidden."""
-import sys, numpy as np, h5py, healpy as hp
+import os, sys, numpy as np, healpy as hp
 from common import *
 
 NMIN, NS, ZOOM = 5, 64, 15.0
@@ -18,7 +18,9 @@ title = (
     if len(sys.argv) > 3
     else "CHORD array against the standalone receiver, 1202 MHz"
 )
-with h5py.File(path, "r") as f:
+pace = Pace()
+with pace.open(path) as f:
+    pace.add(os.path.getsize(path))
     g = f["gw_1202"]
     h = g["hp"]
     pix = h["pix"][:]

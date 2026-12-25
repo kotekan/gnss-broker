@@ -6,6 +6,8 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
+from cs00 import Pace, read  # noqa: F401  the figure scripts take them from here
+
 # az, el of the pointing, deg: from the driver, which reads them in the day's power files
 BORE = tuple(float(x) for x in os.environ.get("DAYPLOT_BORE", "180.0,62.68").split(","))
 INK, MUTED, GRID = "#1f2933", "#52606d", "#d9dee3"
@@ -30,37 +32,6 @@ def fact(out, text):
     """The day's numbers of a figure, one or two sentences: the page puts them under it (<figure>.txt)."""
     with open(out + ".txt", "w") as f:
         f.write(text + "\n")
-
-
-class Pace:
-    """Sleeps so that the stored bytes read stay under mbps on average (no burst after a hold)."""
-
-    def __init__(self, mbps=None):
-        # DAYPLOT_MBPS: set high where the file is on the host's own disk (cx40); 11 = KV's cap for cs00 on a 1G host
-        mbps = float(os.environ.get("DAYPLOT_MBPS", 11.0)) if mbps is None else mbps
-        self.rate, self.t0, self.n = mbps * 1e6, time.time(), 0
-
-    def add(self, nbytes):
-        self.n += nbytes
-        late = (time.time() - self.t0) - self.n / self.rate
-        if late > 5.0:
-            self.t0 += late - 5.0
-        time.sleep(max(0.0, -late))
-
-
-def read(ds, pace, block=None, sel=None):
-    """A dataset read in row blocks, paced by its stored size."""
-    n = ds.shape[0]
-    if n == 0:
-        return ds[()]
-    per = ds.id.get_storage_size() / n
-    block = block or max(1, int(4e6 / max(per, 1)))
-    out = []
-    for i in range(0, n, block):
-        a = ds[i : i + block]
-        pace.add(per * len(a))
-        out.append(a if sel is None else sel(a))
-    return np.concatenate(out)
 
 
 def sky(

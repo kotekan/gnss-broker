@@ -10,14 +10,14 @@ Per pixel, summed over satellites (entries of the day's most frequent array sum:
   how much the dishes differ from the array over the sky; and single inputs as examples.
 Left out: entries within 8 deg of the pointing (overloaded samples), and, per input, pixels whose rows do not add
 coherently (|SUM| / SUM| | < 0.5). p12 also: the Y array sum against the X array sum (ab)."""
-import sys, numpy as np, h5py
+import sys, numpy as np
 from common import *
 
 path, sig, out, kind = sys.argv[1:5]
 title = sys.argv[5] if len(sys.argv) > 5 else sig
 BORE_MIN, COH_MIN = 8.0, 0.5
 pace = Pace()
-with h5py.File(path, "r") as f:
+with pace.open(path) as f:
     g = f[sig + "/map"]
     pix = g["pix"][:]
     ref = g["ref_id"][:]

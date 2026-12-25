@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """time_error.py FILE SIGNAL OUT.png: the day's time-error series (gnss_rec_phase.py, group time_error) as pictures."""
-import sys, time, numpy as np, h5py
+import sys, time, numpy as np
 from common import *
 
 path, sig, out = sys.argv[1:4]
 pace = Pace()
-with h5py.File(path, "r") as f:
+with pace.open(path) as f:
     g = f[sig + "/time_error"]
     d = {
         k: read(g[k], pace)

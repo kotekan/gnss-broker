@@ -138,12 +138,13 @@ day's plot page, made from the other products' day files by the figure scripts i
 the night's satellite projection, the 10-ms time error, the array's absolute phase against the standalone receiver
 (GuoWang; the MEO satellites of a band together, for the day and for up to seven days), the combined power maps of
 three bands, the signal-over-noise maps per code, and the inputs against the array sum. The page is
-`/var/tmp/gnss-plots/<day>/index.html` on cx40, served on 127.0.0.1:18090; the copy on cs00 is
+`/var/tmp/gnss-plots/<day>/index.html` on cx40, served on 127.0.0.1:18090 (`gnss-plots-http.service`); the copy on cs00 is
 `plots/all_<day>.tar`. It waits (exit 75) until every day file is there or given up and the night's projection is
-done, at most 12 h after the day's end; then it is made with what there is, and what is missing is named at the end
-of the page. While it waits the runner keeps the day's pieces and day files on the disk (about 170 GB). To make a
+over (its `status.json`: done, refused, stopped or failed; or its process is gone; or it has not started 6 h after
+the day's end), at most 12 h after the day's end; then it is made with what there is, and what is missing is named
+at the end of the page. While it waits the runner keeps the day's pieces and day files on the disk (about 170 GB). To make a
 page again: delete `plots_<day>.tar`'s entry in `days.json` and its copy on cs00 only if the day's files are still
-here; else run the program by hand with `--pieces` as above (it reads the day files on cs00, `--mbps`). Checks:
+here; else run the program by hand with `--pieces` as above (it reads the day files on cs00 at `--mbps`, under the archive lock). Checks:
 `python3 -m unittest test_gnss_day_plots`.
 
 ## Known limits

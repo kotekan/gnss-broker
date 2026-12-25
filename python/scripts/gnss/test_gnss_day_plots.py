@@ -5,6 +5,8 @@ file or a failing script does to the page, the page and the tar. The figure scri
     python3 -m unittest test_gnss_day_plots        (a second)
 """
 import calendar
+import contextlib
+import fcntl
 import json
 import os
 import shutil
@@ -118,6 +120,47 @@ class Case(unittest.TestCase):
         shutil.rmtree(os.path.join(self.proj, DAY))
         self.assertEqual(self.run_(END + 3600), dp.NOT_READY)
 
+    def night(self, **status):
+        self.all_there()
+        shutil.rmtree(os.path.join(self.proj, DAY, "figs"))
+        os.remove(os.path.join(self.proj, DAY, "night.json"))
+        if status:
+            self.put(os.path.join(self.proj, DAY, "status.json"), json.dumps(status))
+
+    def test_a_refused_night_is_not_waited_for(self):
+        self.night(state="refused", rc=1, why="no calibration for <that> start")
+        self.assertEqual(self.run_(END + 5 * 3600), 0)
+        t = self.html()
+        self.assertEqual(t.count("<img "), 17)
+        self.assertEqual(t.count("refused: no calibration for &lt;that&gt; start"), 3)
+
+    def test_a_running_night_is_waited_for_a_dead_one_not(self):
+        host = dp.socket.gethostname()
+        self.night(state="running", host=host, pid=os.getpid())
+        with mock.patch.object(dp, "alive", lambda status: True):
+            self.assertEqual(self.run_(END + 9 * 3600), dp.NOT_READY)
+        self.assertEqual(self.run_(END + 5 * 3600), 0)  # this pid is no proj_night
+        self.assertIn("projection died while it ran", self.html())
+
+    def test_only_its_own_host_can_call_a_night_dead(self):
+        self.assertTrue(dp.alive({"host": "elsewhere", "pid": 1}))
+        self.assertFalse(dp.alive({"host": dp.socket.gethostname(), "pid": 2**22 + 1}))
+        self.assertFalse(dp.alive({"host": dp.socket.gethostname()}))
+
+    def test_a_night_that_never_started(self):
+        self.night()
+        self.assertEqual(self.run_(END + 5 * 3600), dp.NOT_READY)
+        self.assertEqual(self.run_(END + 6 * 3600 + 1), 0)
+        self.assertIn("projection did not start", self.html())
+
+    def test_a_night_that_ended_without_a_figure(self):
+        self.all_there()
+        os.remove(os.path.join(self.proj, DAY, "figs", "s_full_1225a.png"))
+        self.assertEqual(self.run_(END + 5 * 3600), 0)
+        t = self.html()
+        self.assertEqual(t.count("<img "), 19)
+        self.assertIn("it made no such figure", t)
+
     def test_a_file_the_runner_gave_up_is_not_waited_for(self):
         lost = "power_gps_l5_" + DAY
         self.all_there(but=[lost])
@@ -200,6 +243,76 @@ class Case(unittest.TestCase):
             {n for _, _, _, figs in dp.make_html.SECTIONS for n, _ in figs} - names,
             set(),
         )
+
+
+class Cs00(unittest.TestCase):
+    """dayplots/cs00.py: whose reads are paced and locked."""
+
+    def setUp(self):
+        import cs00
+
+        self.m = cs00
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d)
+        self.lock = os.path.join(self.d, "archive.lock")
+        self.path = os.path.join(self.d, "a.h5")
+        self.now, self.slept, self.free = 1000.0, [], []
+        fake = mock.Mock(realpath=os.path.realpath)
+        fake.File = lambda path, mode: contextlib.nullcontext(path)
+        for p in (
+            mock.patch.dict(sys.modules, h5py=fake),
+            mock.patch.object(cs00.time, "time", lambda: self.now),
+            mock.patch.object(cs00.time, "sleep", self.sleep),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def sleep(self, s):
+        self.slept.append(s)
+        self.free.append(self.is_free())
+        self.now += s
+
+    def is_free(self):
+        with open(self.lock, "a") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True
+            except BlockingIOError:
+                return False
+
+    def test_a_local_file_has_neither(self):
+        p = self.m.Pace(25, self.lock)
+        with p.open(self.path):
+            self.assertTrue(self.is_free())
+            p.add(1e12)
+        self.assertEqual(self.slept, [])
+
+    def test_a_file_on_cs00_is_paced_under_the_lock_in_short_holds(self):
+        p = self.m.Pace(25, self.lock)
+        with mock.patch.object(self.m, "FAR", os.path.realpath(self.d)):
+            with p.open(self.path):
+                self.assertFalse(self.is_free())
+                for _ in range(130):  # 13 GB: 520 s at 25 MB/s
+                    p.add(100e6)
+                self.assertFalse(self.is_free())
+        self.assertTrue(self.is_free())
+        self.assertAlmostEqual(sum(self.slept), 520 + 2 * self.m.REST_S, delta=3)
+        rests = [s for s, free in zip(self.slept, self.free) if free]
+        self.assertEqual(rests, [self.m.REST_S] * 2)
+
+    def test_the_lock_is_given_back_when_a_script_fails(self):
+        p = self.m.Pace(25, self.lock)
+        with mock.patch.object(self.m, "FAR", os.path.realpath(self.d)):
+            with self.assertRaises(ValueError):
+                with p.open(self.path):
+                    raise ValueError
+        self.assertTrue(self.is_free())
+
+    def test_no_figure_script_opens_a_file_past_it(self):
+        for n in sorted(os.listdir(os.path.join(HERE, "dayplots"))):
+            if n.endswith(".py") and n != "cs00.py":
+                with open(os.path.join(HERE, "dayplots", n)) as f:
+                    self.assertNotIn("h5py.File(", f.read(), n)
 
 
 if __name__ == "__main__":

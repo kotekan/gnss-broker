@@ -8,7 +8,7 @@ together with those constants and a clock per epoch: tracks cross, and the cross
 map's mean and its tilt over the sky (they trade with the clocks and the baseline): both are taken out here.
 How well a map repeats is measured each time: the odd and the even satellites are solved separately and compared."""
 import os, subprocess, sys
-import numpy as np, h5py, healpy as hp
+import numpy as np, healpy as hp
 from common import *
 
 BANDS = [
@@ -46,7 +46,9 @@ mad = lambda x: 1.4826 * np.median(np.abs(x - np.median(x)))
 
 def to_res(path, chain, out, half=None):
     """A chain's day file as the _res.npz that sd_map_it.py reads (as dtv's h5_to_res.py); half: 0 or 1, by PRN."""
-    with h5py.File(path, "r") as f:
+    pace = Pace()
+    with pace.open(path) as f:
+        pace.add(os.path.getsize(path))
         g = f[chain]
         k = np.ones(len(g["t"]), bool) if half is None else g["prn"][:] % 2 == half
         a = {x: g[x][:][k].astype(float) for x in ("t", "arc", "el", "az", "res_m")}

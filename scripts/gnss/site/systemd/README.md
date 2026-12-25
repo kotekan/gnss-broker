@@ -63,6 +63,15 @@ off `gnss-cubevm.target`, which is enabled. It writes to cx40's own disk, `/var/
 nothing: the staging loop that runs, the one writer of the L0 tree, is `kvand-cube-staging.service`
 on cx40, installed by hand from a pinned copy (docs/CHORD_CUBE_ARCHIVE.md, section 3).
 
+## The daily plot pages on cx40: `gnss-plots-http.service`
+
+Serves `/var/tmp/gnss-plots` on 127.0.0.1:18090, for a tunnel (`ssh -L 18090:127.0.0.1:18090 cx40`). The pages come from
+`gnss_day_plots.py`, the runner's product `plots`; the server only reads. It is on `default.target`, not in the stack:
+
+    systemctl --user enable --now gnss-plots-http.service
+
+A transient unit of the same name ran from 2026-12-25: stop that one first.
+
 ## The record stream on cx40: `gnss-rec-sum.service`, `gnss-rec-dirs.service`
 
 The receiver of the nodes' 10-ms record stream, and the table of satellite directions it steers

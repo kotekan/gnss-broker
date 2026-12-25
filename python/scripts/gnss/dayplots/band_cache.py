@@ -14,7 +14,7 @@ W = wsum summed over the channels [entry, input], and two sums of xsum over the 
        keep Xq = X and are flagged long.
 Kept from the series: t, prn, catnum, el, az per window (no sums), for the times a satellite is near the pointing.
 Also qmax [bin] = median over channels and inputs of pedestal / quiet pedestal, with its bin times."""
-import os, sys, numpy as np, h5py
+import os, sys, numpy as np
 from common import Pace, read
 
 QUIET_BINS, LONG_S, WIN_S = 12, 900.0, 1.0066
@@ -43,7 +43,7 @@ def build(cdir, path, sig, pace):
     out = cache_name(cdir, path)
     if os.path.exists(out):
         return out
-    with h5py.File(path, "r") as f:
+    with pace.open(path) as f:
         g = f[sig + "/map"]
         p = f[sig + "/pedestal"]
         n = g["pix"].shape[0]

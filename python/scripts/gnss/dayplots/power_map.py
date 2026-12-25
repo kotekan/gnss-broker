@@ -7,7 +7,7 @@ With DAYPLOT_BANDCACHE=DIR and the file reduced there by band_cache.py, the sign
 (the stored sums divide by the noise of the row's own 5-min bin, which a satellite in the main beam raises for its
 whole band), and pixels beyond 10 deg from the pointing taken while the noise was more than 3 dB over quiet are
 left out. Without it the map is over the noise of the moment."""
-import sys, numpy as np, h5py
+import sys, numpy as np
 from common import *
 
 path, sig, out = sys.argv[1:4]
@@ -44,7 +44,7 @@ elif os.path.exists(
     ver = int(ver)
     pieces = int(pieces)
 else:
-    with h5py.File(path, "r") as f:
+    with pace.open(path) as f:
         g = f[sig + "/map"]
         pix = g["pix"][:]
         kind = g["kind"][:]

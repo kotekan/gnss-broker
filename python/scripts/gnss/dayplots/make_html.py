@@ -129,7 +129,7 @@ def day_page(site, d, day, pointing, why):
     for sid, title, note, figs in SECTIONS:
         have = [(n, c) for n, c in figs if os.path.exists(os.path.join(d, n + ".png"))]
         absent += [
-            (c, why.get(n, "not there when the page was made"))
+            (c, why.get(n) or "not there when the page was made")
             for n, c in figs
             if (n, c) not in have
         ]
