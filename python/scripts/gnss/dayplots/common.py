@@ -1,6 +1,6 @@
 """Shared by the figure scripts of gnss_day_plots.py: the sky plot, paced reads, the pointing, a figure's numbers."""
 
-import os, sys, numpy as np, healpy as hp
+import calendar, json, os, sys, time, numpy as np, healpy as hp
 import matplotlib
 
 matplotlib.use("Agg")
@@ -54,6 +54,34 @@ class Array:
         )
         self.north = self.row >= 6
         self.order = np.lexsort((self.col, self.row, self.pol))
+
+
+def flagged(day, path=None):
+    """{input: share of the UTC day it was on the site's bad-input list} from the log of gnss_bad_inputs_relay.py, which
+    holds every list it passed on ("<time>  body {...}"); None when the log does not reach back to the day.
+    """
+    day = day.replace("-", "")
+    t0 = calendar.timegm(time.strptime(day, "%Y%m%d"))
+    lists = []
+    try:
+        with open(path or os.environ.get("DAYPLOT_FLAGS", "")) as f:
+            for l in f:
+                when, _, body = l.partition("  body ")
+                if body:
+                    t = calendar.timegm(
+                        time.strptime(when.strip(), "%Y-%m-%dT%H:%M:%SZ")
+                    )
+                    lists.append((t, json.loads(body)["bad_inputs"]))
+    except OSError:
+        pass
+    if not lists or lists[0][0] > t0:
+        return None
+    share = {}
+    for (t, bad), end in zip(lists, [t for t, _ in lists[1:]] + [np.inf]):
+        s = (min(end, t0 + 86400) - max(t, t0)) / 86400
+        for i in bad if s > 0 else []:
+            share[i] = share.get(i, 0.0) + s
+    return share
 
 
 def fact(out, text):

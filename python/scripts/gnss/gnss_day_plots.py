@@ -247,6 +247,7 @@ def run_steps(a, files, work, new, say):
     why = {}
     env = dict(os.environ, MPLCONFIGDIR=os.path.join(work, "mpl"), PYTHONPATH=SCRIPTS)
     env["DAYPLOT_MBPS"] = str(a.mbps)  # for cs00 only, see dayplots/cs00.py
+    env["DAYPLOT_FLAGS"] = a.flags
     where = bore(files)
     if where:
         env["DAYPLOT_BORE"] = where
@@ -323,6 +324,11 @@ def main(argv=None):
         "--obs",
         default="/mnt/gnss-ram/obs/chord",
         help="the trackers' rows (today's and yesterday's are in cx40's RAM)",
+    )
+    ap.add_argument(
+        "--flags",
+        default="/var/tmp/gnss-logs/gnss_bad_inputs_relay.log",
+        help="the log of the site's bad-input lists",
     )
     ap.add_argument(
         "--root", default="/mnt/cs00/data/kvand/gnss_beam/v1", help="'' for none"

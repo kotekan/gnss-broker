@@ -23,6 +23,8 @@ gs = fig.add_gridspec(
 )
 arr = Array(day)
 pol, o = arr.pol, arr.order
+flags = flagged(day)  # on the list for half of the day or more
+listed = {i for i, share in (flags or {}).items() if share >= 0.5}
 bad = {}
 
 
@@ -77,7 +79,7 @@ for r, (lab, pw, cx) in enumerate(rows):
         )
         ax.set_yticks(range(0, len(E), 2), ["%d" % x for x in E[::2]], fontsize=7.5)
         ax.set_ylabel("deg from pointing", fontsize=8)
-        ax.set_title(t % lab, loc="left", fontsize=9.5)
+        ax.set_title(t % lab, loc="left", fontsize=9.5, pad=9)
         for x in range(8, 128, 8):
             ax.axvline(x, color="white", lw=1.6 if x == 64 else 0.5)
         ax.set_xticks(
@@ -86,6 +88,18 @@ for r, (lab, pw, cx) in enumerate(rows):
             fontsize=8,
         )
         ax.tick_params(axis="x", length=0)
+        x = [k + 0.5 for k, i in enumerate(o) if i in listed]
+        ax.plot(
+            x,
+            [1.035] * len(x),
+            ls="",
+            marker="v",
+            ms=4,
+            mew=0,
+            color=INK,
+            transform=ax.get_xaxis_transform(),
+            clip_on=False,
+        )
         b = ax.get_position()
         cb = fig.colorbar(im, cax=fig.add_axes([0.915, b.y0, 0.012, b.height]))
         cb.outline.set_visible(False)
@@ -105,17 +119,21 @@ for r, (lab, pw, cx) in enumerate(rows):
             if p_[i] > 1.6 * np.nanmedian(p_[like]):
                 bad.setdefault(i, []).append("phase rms %.0f° (%s)" % (p_[i], w))
 name = lambda i: "%s (input %d)" % (arr.name[i], i)
-dead = [name(i) for i in o if bad.get(i, [""])[0] == "no signal"]
-odd = [
-    "%s: %s" % (name(i), ", ".join(bad[i]))
-    for i in o
-    if i in bad and bad[i][0] != "no signal"
-]
-txt = "No signal: %s. " % (", ".join(dead) or "none")
-txt += (
-    "Between 15° and 70° more than 3 dB low, or 1.6 times the phase scatter usual in its rows (A–F or G–H): %s."
-    % ("; ".join(odd) or "none")
-)
+what = lambda i: "%s: %s" % (name(i), ", ".join(dict.fromkeys(bad[i])))
+new = [what(i) for i in o if i in bad and i not in listed]
+known = [what(i) for i in o if i in bad and i in listed]
+fine = [name(i) for i in o if i in listed and i not in bad and arr.there[i]]
+if flags is None:
+    txt = "The site's bad-input list of the day is not at hand. Stands out: %s." % (
+        "; ".join(new) or "none"
+    )
+else:
+    txt = "Stands out and is not on the site's bad-input list: %s. " % (
+        "; ".join(new) or "none"
+    )
+    txt += "On the list and seen here: %s. " % ("; ".join(known) or "none")
+    txt += "On the list, but like the others here: %s." % (", ".join(fine) or "none")
+txt += " (Stands out: no signal, or between 15° and 70° more than 3 dB low or 1.6 times the phase scatter usual in its rows, A–F or G–H.)"
 fig.suptitle(
     "Every input against the others of its polarisation, %s" % day,
     x=0.06,
@@ -128,7 +146,7 @@ fig.suptitle(
 fig.text(
     0.06,
     1 - 0.48 / H,
-    "Eight dishes to a row, rows A (south) to H, west to east. Grey = no signal, not a dish, or too few pixels at that distance.",
+    "Eight dishes to a row, rows A (south) to H, west to east. Grey = no signal, not a dish, or too few pixels at that distance. Triangle: on the site's bad-input list for half of the day or more.",
     fontsize=8,
     color=MUTED,
     va="top",

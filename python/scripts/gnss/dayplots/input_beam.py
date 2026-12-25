@@ -11,6 +11,7 @@ lab = sys.argv[4] if len(sys.argv) > 4 else "GuoWang, 1202 MHz"
 R, NMIN = 2.6, 60
 z = np.load(src)
 arr = Array(day)
+listed = flagged(day) or {}
 live = z["alive"] & arr.there
 k = z["theta"] < R
 S = z["S"][k].astype(float)
@@ -128,7 +129,18 @@ far = [i for i in sorted(np.flatnonzero(off > 0.4), key=lambda i: -off[i])][:8]
 txt = (
     "; ".join(words)
     + ". More than 0.4° off: "
-    + (", ".join("%s %.1f°" % (arr.name[i], off[i]) for i in far) or "none")
+    + (
+        ", ".join(
+            "%s %.1f°%s"
+            % (
+                arr.name[i],
+                off[i],
+                " (on the site's bad-input list)" if listed.get(i, 0) >= 0.5 else "",
+            )
+            for i in far
+        )
+        or "none"
+    )
 )
 txt += ". Median width %.2f° east–west, %.2f° toward zenith." % tuple(
     np.nanmedian(C[:, 2:], 0)

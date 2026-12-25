@@ -256,6 +256,28 @@ class Case(unittest.TestCase):
         )
 
 
+class Flagged(unittest.TestCase):
+    """The site's bad-input list of a day, from the relay's log."""
+
+    def test_share_of_the_day(self):
+        sys.path.insert(0, os.path.join(HERE, "dayplots"))
+        from common import flagged
+
+        with tempfile.NamedTemporaryFile("w", suffix=".log") as f:
+            for t, bad in (
+                ("2026-12-24T10:00:00Z", [4, 15]),
+                ("2026-12-25T06:00:00Z", [4, 87]),
+                ("2026-12-25T18:00:00Z", [4]),
+            ):
+                f.write("%s CHANGE: x\n" % t)
+                f.write('%s   body {"bad_inputs": %s, "start_time": 1.5}\n' % (t, bad))
+            f.flush()
+            self.assertEqual(flagged(DAY, f.name), {4: 1.0, 15: 0.25, 87: 0.5})
+            self.assertEqual(flagged("2026-12-26", f.name), {4: 1.0})
+            self.assertIsNone(flagged("20261224", f.name))  # not from its start
+        self.assertIsNone(flagged(DAY, "/nonexistent"))
+
+
 class Cs00(unittest.TestCase):
     """dayplots/cs00.py: whose reads are paced and locked."""
 
