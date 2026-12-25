@@ -45,31 +45,29 @@ PROJ = "/home/kvand/gnss/fixtures/proj_nightly/day"
 PROJ_FIGS = (  # figs_night.py's name, the page's name
     ("w_all_%s.png", "projection_waterfall.png"),
     ("s_full_%s.png", "projection_spectrum.png"),
-    ("w_nodes_%s.png", "projection_nodes.png"),
 )
-# the signals of the combined maps. QZSS and SBAS stand still in the sky, so no level can be found
-# for them against another satellite: they are left out
+# the power maps, one per band. QZSS and SBAS stand still in the sky, so no level can be found for
+# them against another satellite: they are left out
 BANDS = {
-    "1176": ("1176.45 MHz", ("gps_l5", "gal_e5a", "bds_b2a")),
-    "1279": ("Galileo E6 and BeiDou B3I", ("gal_e6", "bds_b3i")),
-    "1575": ("1575.42 MHz", ("gps_l1ca", "gps_l1c", "gal_e1c", "bds_b1c")),
+    "1176": ("All systems, 1176.45 MHz", ("gps_l5", "gal_e5a", "bds_b2a")),
+    "1202": ("GuoWang, 1202.025 MHz", ("gw_1202",)),
+    "1279": (
+        "Galileo E6 and BeiDou B3I, 1279 and 1269 MHz",
+        ("gal_e6", "bds_b3i"),
+    ),
+    "1575": (
+        "All systems, 1575.42 MHz",
+        ("gps_l1ca", "gps_l1c", "gal_e1c", "bds_b1c"),
+    ),
+    "cs": ("CentiSpace, 1176.45 MHz", ("cs_1176",)),
 }
-SINGLE = {
-    "gal_e5a": "Galileo E5a, 1176 MHz",
-    "gps_l5": "GPS L5, 1176 MHz",
-    "gal_e6": "Galileo E6, 1278.75 MHz",
-    "gal_e1c": "Galileo E1C, 1575 MHz",
-    "gw_1202": "GuoWang, 1202 MHz",
-    "cs_1176": "CentiSpace, 1176 MHz",
+CPLX = {  # the inputs against the array: label, cplx_solve.py's kind, product, signals
+    "1202": ("GuoWang 1202 MHz", "stream", "cplx", ("gw_1202",)),
+    "1176": ("1176 MHz", "p12", "p12cplx", ("gps_l5", "gal_e5a", "bds_b2a")),
+    "1279": ("1279 and 1269 MHz", "p12", "p12cplx", ("gal_e6", "bds_b3i")),
 }
-CPLX = (  # signal, product, cplx_quick.py's kind
-    ("gal_e5a", "p12cplx", "p12"),
-    ("gps_l5", "p12cplx", "p12"),
-    ("gal_e6", "p12cplx", "p12"),
-    ("cs_1176", "cplx", "stream"),
-    ("gw_1202", "cplx", "stream"),
-)
 CHAINS = "gps_l5 gal_e5a bds_b2a gal_e5b bds_b2b glo_l3oc gal_e6 bds_b3i".split()
+CLOCK = "gal_e5a gps_l5 bds_b2a glo_l3oc gw_1202".split()  # the first also at 1 s
 
 
 def read_json(path):
@@ -82,10 +80,9 @@ def read_json(path):
 
 def wanted(day):
     """The day files the figures read, by their stem (<name>_<signal>_<day>)."""
-    power = [s for _, ss in BANDS.values() for s in ss] + list(SINGLE)
     return (
-        ["power_%s_%s" % (s, day) for s in dict.fromkeys(power)]
-        + ["%s_%s_%s" % (p, s, day) for s, p, _ in CPLX]
+        ["power_%s_%s" % (s, day) for _, ss in BANDS.values() for s in ss]
+        + ["%s_%s_%s" % (p, s, day) for _, _, p, ss in CPLX.values() for s in ss]
         + ["abs_%s_%s" % (s, day) for s in ["gw_1202"] + CHAINS]
         + ["phase_gw_1202_%s" % day]
     )
@@ -138,68 +135,62 @@ def projection(a, now):
     return got, now < a.end + 6 * 3600, "the night's projection did not start"
 
 
-def steps(a, files, work, new):
-    """[(name, argv, the stems it cannot do without)] in the order they run."""
-    py, day = [sys.executable, "-B"], a.day
+def steps(a, files, work, new, why):
+    """Yields (name, argv, "") or (name, None, why not) in the order they run. A generator: a step is
+    put together after the steps before it have run, from what they have left behind (and why, what
+    kept them from it). First the
+    reductions (work/solve/*.npz), then the figures, whose steps have the figure's name.
+    """
+    day = a.day
     iso = "%s-%s-%s" % (day[:4], day[4:6], day[6:])
-    script = lambda n: py + [os.path.join(SCRIPTS, n + ".py")]
+    script = lambda n: [sys.executable, "-B", os.path.join(SCRIPTS, n + ".py")]
     fig = lambda n: os.path.join(new, n + ".png")
-    power = lambda s: "power_%s_%s" % (s, day)
-    cache = os.path.join(work, "cache")
-    out = []
-    for s in dict.fromkeys([s for _, ss in BANDS.values() for s in ss] + list(SINGLE)):
-        f = files.get(power(s))
-        out.append(
-            (
-                "reduce_" + s,
-                script("band_cache") + [cache, "%s:%s" % (f, s)],
-                [power(s)],
-            )
-        )
-    for b, (label, ss) in BANDS.items():
-        have = ["%s:%s" % (files[power(s)], s) for s in ss if files.get(power(s))]
-        out.append(
-            (
-                "band_" + b,
-                script("band_map")
-                + [
-                    cache,
-                    fig("band_" + b),
-                    "All systems, %s: signal over quiet noise, %s" % (label, iso),
-                ]
-                + have,
-                [power(ss[0])] if not have else [],
-            )
-        )
-    for s, label in SINGLE.items():
+    cache, solve = os.path.join(work, "cache"), os.path.join(work, "solve")
+    os.makedirs(solve, exist_ok=True)
+    at = lambda n: os.path.join(solve, n + ".npz")
+    made = lambda n: at(n) if os.path.exists(at(n)) else None
+    lost = lambda stems: "no day file " + ", ".join(stems)
+    because = lambda *names: "; ".join(why[n] for n in names if n in why)
+
+    for b, (_, ss) in BANDS.items():
+        have = []
+        for x in ss:
+            stem = "power_%s_%s" % (x, day)
+            f = "%s:%s" % (files.get(stem), x)
+            if not files.get(stem):
+                yield "reduce_" + x, None, lost([stem])
+                continue
+            yield "reduce_" + x, script("band_cache") + [cache, f], ""
+            if glob.glob(os.path.join(cache, "*%s_%s*.npz" % (x, day))):
+                have.append(f)
+        if have:
+            yield "power_" + b, script("band_solve") + [cache, at("p" + b)] + have, ""
+        else:
+            yield "power_" + b, None, because(*["reduce_" + x for x in ss])
+    for b, (_, kind, p, ss) in CPLX.items():
+        stems = ["%s_%s_%s" % (p, x, day) for x in ss]
+        have = ["%s:%s" % (files[t], x) for t, x in zip(stems, ss) if files.get(t)]
+        if have:
+            yield "cplx_" + b, script("cplx_solve") + [at("c" + b), kind] + have, ""
+        else:
+            yield "cplx_" + b, None, lost(stems)
+
+    P, C = {b: made("p" + b) for b in BANDS}, {b: made("c" + b) for b in CPLX}
+    for b, (label, _) in BANDS.items():
         title = "%s: signal over quiet noise, %s" % (label, iso)
-        out.append(
-            (
-                "cn0_" + s,
-                script("power_map") + [files.get(power(s)), s, fig("cn0_" + s), title],
-                [power(s)],
-            )
-        )
-    for s, p, kind in CPLX:
-        stem = "%s_%s_%s" % (p, s, day)
-        title = "%s: inputs against the array sum, %s" % (SINGLE[s], iso)
-        out.append(
-            (
-                "cplx_" + s,
-                script("cplx_quick")
-                + [files.get(stem), s, fig("cplx_" + s), kind, title],
-                [stem],
-            )
-        )
-    stem = "abs_gw_1202_" + day
-    title = "CHORD array against the standalone receiver, GuoWang 1202 MHz, " + iso
-    out.append(
-        (
-            "abs_gw_1202",
-            script("abs_hp") + [files.get(stem), fig("abs_gw_1202"), title],
-            [stem],
-        )
-    )
+        argv = script("power_maps") + [P[b], fig("maps_" + b), title, iso]
+        if (
+            b == "cs"
+        ):  # few satellites: larger pixels, and the difference to the other systems' map
+            argv += ["32"] + ([P["1176"]] if P["1176"] else [])
+        yield "maps_" + b, argv if P[b] else None, because("power_" + b)
+    have = [P[b] for b in BANDS if P[b] and b != "cs"]
+    argv = script("power_health") + [fig("power_health"), iso] + have
+    yield "power_health", argv if have else None, because("power_1176")
+
+    gw = files.get("abs_gw_1202_" + day)
+    argv = script("abs_gw") + [gw, C["1202"] or "-", fig("abs_gw"), iso]
+    yield "abs_gw", argv if gw else None, "" if gw else lost(["abs_gw_1202_" + day])
     # the chain files under the names abs_band.py looks for; the days before come from cs00
     links = os.path.join(work, "abs")
     os.makedirs(links, exist_ok=True)
@@ -208,30 +199,32 @@ def steps(a, files, work, new):
         link = os.path.join(links, "%s_%s.h5" % (c, day))
         if not os.path.lexists(link):
             os.symlink(files["abs_%s_%s" % (c, day)], link)
-    out.append(
-        (
-            "abs_band",
-            script("abs_band")
-            + [
-                os.path.join(work, "band"),
-                day,
-                fig("abs_band"),
-                os.path.join(new, "abs_band.npz"),
-                links,
-            ]
-            + ([os.path.join(a.root, a.pointing, "abs")] if a.root else []),
-            [] if chains else ["abs_gps_l5_" + day],
-        )
-    )
-    stem = "phase_gw_1202_" + day
-    out.append(
-        (
-            "time_error",
-            script("time_error") + [files.get(stem), "gw_1202", fig("time_error")],
-            [stem],
-        )
-    )
-    return out
+    band = os.path.join(new, "abs_band.npz")
+    argv = script("abs_band") + [os.path.join(work, "band"), day, fig("abs_band"), band]
+    argv += [links] + ([os.path.join(a.root, a.pointing, "abs")] if a.root else [])
+    reason = lost(["abs_%s_%s" % (c, day) for c in CHAINS])
+    yield "abs_band", argv if chains else None, reason
+    band = band if os.path.exists(band) else None
+    argv = script("phase_health") + [gw or "-", band or "-", fig("phase_health"), iso]
+    yield "phase_health", argv if gw or band else None, because("abs_gw", "abs_band")
+
+    have = ["%s=%s" % (CPLX[b][0], C[b]) for b in CPLX if C[b]]
+    argv = script("inputs") + [fig("inputs"), iso] + have
+    yield "inputs", argv if have else None, because(*["cplx_" + b for b in CPLX])
+    have = [
+        "%s=%s=%s" % (CPLX[b][0], P[b], C[b]) for b in ("1202", "1176") if P[b] and C[b]
+    ]
+    argv = script("input_health") + [fig("input_health"), iso] + have
+    reason = because("power_1202", "cplx_1202", "power_1176", "cplx_1176")
+    yield "input_health", argv if have else None, reason
+    argv = script("input_beam") + [P["1202"], fig("input_beam"), iso]
+    yield "input_beam", argv if P["1202"] else None, because("power_1202")
+
+    argv = script("clock_rows") + [at("clock"), day, a.obs] + CLOCK
+    yield "clock_rows", argv, ""
+    phase = files.get("phase_gw_1202_" + day) or "-"
+    argv = script("clock_fig") + [made("clock"), phase, fig("clock")]
+    yield "clock", argv if made("clock") else None, because("clock_rows")
 
 
 def bore(files):
@@ -253,28 +246,16 @@ def run_steps(a, files, work, new, say):
     """Run the figure scripts. {figure or step: why it is not there}."""
     why = {}
     env = dict(os.environ, MPLCONFIGDIR=os.path.join(work, "mpl"), PYTHONPATH=SCRIPTS)
-    env["DAYPLOT_BANDCACHE"] = os.path.join(work, "cache")
     env["DAYPLOT_MBPS"] = str(a.mbps)  # for cs00 only, see dayplots/cs00.py
     where = bore(files)
     if where:
         env["DAYPLOT_BORE"] = where
-    for name, argv, need in steps(a, files, work, new):
+    for name, argv, reason in steps(a, files, work, new, why):
         if a.only and not any(name.startswith(o) for o in a.only.split(",")):
             continue
-        lost = ["no day file " + n for n in need if not files.get(n)]
-        # a power file that could not be reduced: its map would silently be over the noise of the
-        # moment, and a combined map would stop at it
-        bad = {k[7:] for k in why if k.startswith("reduce_")}
-        if name.startswith("cn0_") and name[4:] in bad:
-            lost.append(why["reduce_" + name[4:]])
-        if name.startswith("band_") and bad:
-            left = [x for x in argv if str(x).rsplit(":", 1)[-1] not in bad]
-            if len(left) < len(argv) and not any(".h5:" in str(x) for x in left):
-                lost.append("no power file of the band could be reduced")
-            argv = left
-        if lost:
-            why[name] = "; ".join(lost)
-            say("%s: %s" % (name, why[name]))
+        if not argv:
+            why[name] = reason
+            say("%s: %s" % (name, reason))
             continue
         t0 = time.time()
         try:
@@ -338,6 +319,11 @@ def main(argv=None):
         "--work", default="", help="scratch (default <pieces>/../plots-work)"
     )
     ap.add_argument("--proj", default=PROJ)
+    ap.add_argument(
+        "--obs",
+        default="/mnt/gnss-ram/obs/chord",
+        help="the trackers' rows (today's and yesterday's are in cx40's RAM)",
+    )
     ap.add_argument(
         "--root", default="/mnt/cs00/data/kvand/gnss_beam/v1", help="'' for none"
     )

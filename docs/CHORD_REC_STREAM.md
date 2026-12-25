@@ -135,9 +135,12 @@ two tracks. The carrier is the trackers' sum of both polarisations; it is not th
 differ by more than the solve's error (12-23 + 12-24), so do not join them. About 6.5 min for two days on two cpus.
 **The `plots` product** (`gnss_day_plots.py --day D --pieces DIR --out F.tar`; the last of the list, kind "day") is the
 day's plot page, made from the other products' day files by the figure scripts in `python/scripts/gnss/dayplots/`:
-the night's satellite projection, the 10-ms time error, the array's absolute phase against the standalone receiver
-(GuoWang; the MEO satellites of a band together, for the day and for up to seven days), the combined power maps of
-three bands, the signal-over-noise maps per code, and the inputs against the array sum. The page is
+the night's satellite projection; CHORD's clock against each constellation's time (from the trackers' rows, `--obs`, by
+default the copy in cx40's RAM, which holds today and yesterday; below 1 s from the phase day file); one signal-over-noise
+map per band, X and Y, all dishes and rows G-H against A-F; the array's absolute phase against the standalone receiver
+(GuoWang in X and Y; the MEO satellites of a band together, for the day and for up to seven days); the inputs against
+the array; and for each of the maps a health figure: the rms of single satellites, or single inputs, by distance from the
+pointing. The steps reduce first (`band_cache`, `band_solve`, `cplx_solve`, `clock_rows`), then draw. The page is
 `/var/tmp/gnss-plots/<day>/index.html` on cx40, served on 127.0.0.1:18090 (`gnss-plots-http.service`); the copy on cs00 is
 `plots/all_<day>.tar`. It waits (exit 75) until every day file is there or given up and the night's projection is
 over (its `status.json`: done, refused, stopped or failed; or its process is gone; or it has not started 6 h after

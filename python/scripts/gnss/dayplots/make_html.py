@@ -26,77 +26,88 @@ SECTIONS = [
                 "projection_spectrum",
                 "Residual against frequency: median and 90th percentile of the projected channels, with the reference bands.",
             ),
-            ("projection_nodes", "The same waterfall for each GPU node."),
         ],
     ),
     (
         "clock",
-        "Clock",
-        "CHORD's time base from the carrier phase common to all GuoWang satellites in each 10.5-ms record: changes only, no absolute offset.",
+        "CHORD's clock against GNSS time",
+        "Each satellite's broadcast time against CHORD's own, from the trackers' code and carrier; orbit, satellite clock, troposphere and ionosphere are taken out, "
+        "and so is the IRIG time code's pull on the sampling clock. The zero holds CHORD's own receive delay, so read the changes, not the level.",
         [
             (
-                "time_error",
-                "Time error of each 10.5-ms record, the time-code model and what is left after it.",
+                "clock",
+                "Top: the day as each constellation shows it by itself. Second row: each constellation (line) and its single satellites (dots, 5-minute means) from the common clock of the navigation systems. "
+                "Third row: every satellite's mean and scatter over the day. Bottom: how much the clock changes between two readings a given time apart; "
+                "below 1 s from the GuoWang carriers, with one straight line per second taken out.",
             )
         ],
     ),
     (
+        "cn0",
+        "Signal over noise on the sky (C/N0 maps)",
+        "All satellites of a band on one sky, X and Y apart. Each satellite's own level is taken out before the codes are added, so what remains is the beam. "
+        "A map of one code is the same data with every satellite at its own power: it shows what was received, and is sparser. "
+        "Noise is the quiet noise of each channel and input, because a satellite in the main beam raises the noise of its whole band. "
+        "Range and the satellites' transmit patterns are not taken out, and within a few degrees of the pointing the levels are lower bounds (the 4-bit samples clip).",
+        [
+            (
+                "maps_1176",
+                "1176.45 MHz: GPS L5, Galileo E5a, BeiDou B2a. Left the whole sky, middle around the pointing, right the dishes of rows G and H (the other LNA) against rows A to F.",
+            ),
+            ("maps_1202", "GuoWang, 1202 MHz. The low orbits fill the sky in one day."),
+            ("maps_1279", "Galileo E6 at 1278.75 MHz with BeiDou B3I at 1268.52 MHz."),
+            ("maps_1575", "1575.42 MHz: GPS L1 C/A and L1C, Galileo E1C, BeiDou B1C."),
+            (
+                "maps_cs",
+                "CentiSpace, 1176 MHz: few satellites, so on larger pixels and compared with the navigation satellites' map of the same band.",
+            ),
+            (
+                "power_health",
+                "Health check: how far single satellites are from the map made without them, by distance from the pointing. "
+                "Around 1 dB is usual over most of the sky; a code or a day that stands out needs a look.",
+            ),
+        ],
+    ),
+    (
         "abs",
-        "Array against the standalone receiver (absolute phase)",
-        "The carrier phase of the array sum minus the standalone receiver's, so the standalone antenna's own pattern is in it. "
-        "GuoWang and the MEO satellites are kept on separate maps, because the MEO maps are not levelled well enough yet (see below them). "
+        "Phase against the standalone receiver (absolute phase)",
+        "The carrier phase of the whole array minus the standalone receiver's, so the standalone antenna's own pattern is in it. "
         "There is no map near 1575 MHz, where the standalone receiver has no code.",
         [
             (
-                "abs_gw_1202",
-                "GuoWang, 1202 MHz: the phase, the day's departure from the multi-night map of 12-16 to 12-20, and the samples per pixel; whole sky above, around the pointing below.",
+                "abs_gw",
+                "GuoWang, 1202 MHz, X above and Y below. Right: X minus the multi-night map of 12-16 to 12-20, and Y minus X.",
             ),
             (
                 "abs_band",
-                "All MEO satellites of a band on one map, for this day and for up to seven days together. The tracks are levelled where they cross, "
-                "and that works poorly: in a test on a known sky the shape along each track came back to about 5 mm, the level between tracks only to about 34 mm. "
+                "The navigation satellites, one map per band, X and Y together as the tracker adds them; this day and up to seven days together. The tracks are levelled where they cross, "
+                "and that works poorly so far: in a test on a known sky the shape along each track came back to about 5 mm, the level between tracks only to about 34 mm. "
                 "So the pattern along a track is real, steps between neighbouring tracks may not be. "
                 "The map's mean and its tilt over the sky cannot be measured this way and are taken out.",
+            ),
+            (
+                "phase_health",
+                "Health check: single satellites against the map, by distance from the pointing, all bands together.",
             ),
         ],
     ),
     (
-        "band",
-        "All systems in a band (combined power maps)",
-        "Every MEO satellite of a band on one sky, for the median X and the median Y input. One level per satellite and signal is solved together with a coarse beam, "
-        "so the map reads as the band's median satellite. The noise is the quiet noise of each channel and input (the running median over one hour each side), "
-        "because a satellite in the main beam raises the noise of its whole band. Faint pixels taken while the noise was more than 3 dB over quiet are left out. "
-        "Not applied: range and the satellites' transmit patterns. Levels within a few degrees of the pointing are lower bounds: at close passes the F-engine's 4-bit samples clip.",
+        "inputs",
+        "Single inputs against the array",
+        "Each input's phase and amplitude against the others of its polarisation. What all inputs share is not in it: that part is in the two sections above.",
         [
-            ("band_1176", "1176.45 MHz: GPS L5, Galileo E5a, BeiDou B2a."),
-            ("band_1279", "Galileo E6 at 1278.75 MHz with BeiDou B3I at 1268.52 MHz."),
-            ("band_1575", "1575.42 MHz: GPS L1 C/A and L1C, Galileo E1C, BeiDou B1C."),
-        ],
-    ),
-    (
-        "cn0",
-        "Signal over noise (C/N0 maps)",
-        "Signal over quiet noise per channel and input, per 0.23° pixel, all satellites of a code added.",
-        [
-            ("cn0_gal_e5a", "1176 MHz: Galileo E5a."),
-            ("cn0_gps_l5", "1176 MHz: GPS L5."),
-            ("cn0_gal_e6", "1278.75 MHz: Galileo E6."),
-            ("cn0_gal_e1c", "1575 MHz: Galileo E1C."),
-            ("cn0_gw_1202", "GuoWang, 1202 MHz."),
-            ("cn0_cs_1176", "CentiSpace, 1176 MHz."),
-        ],
-    ),
-    (
-        "cplx",
-        "Inputs against the array sum (element complex maps)",
-        "Each input's amplitude and phase against the array's X sum. The phase all inputs share is not in these maps: that part is the section “Array against the standalone receiver”. "
-        "The MEO maps are summed over each code's channels.",
-        [
-            ("cplx_gal_e5a", "1176 MHz: Galileo E5a."),
-            ("cplx_gps_l5", "1176 MHz: GPS L5."),
-            ("cplx_gal_e6", "1278.75 MHz: Galileo E6."),
-            ("cplx_gw_1202", "GuoWang, 1202 MHz."),
-            ("cplx_cs_1176", "CentiSpace, 1176 MHz."),
+            (
+                "inputs",
+                "How much the inputs scatter in phase about the pattern they share, on the sky and by distance from the pointing.",
+            ),
+            (
+                "input_health",
+                "Every input by distance from the pointing: amplitude against the median input, and phase about the shared pattern.",
+            ),
+            (
+                "input_beam",
+                "Where the main beam of every input points and how wide it is, from the GuoWang satellites that crossed it.",
+            ),
         ],
     ),
 ]
@@ -163,10 +174,15 @@ def day_page(site, d, day, pointing, why):
                 )
             )
         secs.append("\n".join(out + ["</section>"]))
+    absent += [
+        ("Power of %s, so it is in no map" % n[7:], r)
+        for n, r in why.items()
+        if n.startswith("reduce_")
+    ]
     miss = "".join(
         "<li><b>%s</b> %s.</li>" % (E_(c), E_(r.rstrip("."))) for c, r in absent
     )
-    miss += "<li><b>Clock against GPS and Galileo time, per second:</b> not made daily yet.</li>"
+    miss = miss or "<li>Nothing is missing.</li>"
     nav.append('<li><a href="#missing">Not on this page</a></li>')
     body = "\n".join(
         [

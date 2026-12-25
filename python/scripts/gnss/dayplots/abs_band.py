@@ -148,7 +148,7 @@ def main():
         (p for p in ("%s/%s_%s.h5" % (r, c, d) for r in dirs) if os.path.exists(p)),
         None,
     )
-    save, marks, notes, errs = {}, [], [], []
+    save, shown, notes, errs = {}, None, [], []
     fig = plt.figure(figsize=(11.5, 11.4))
     gs = fig.add_gridspec(
         3, 3, hspace=0.2, wspace=0.16, top=0.855, bottom=0.1, left=0.07, right=0.97
@@ -185,6 +185,9 @@ def main():
                 float(np.corrcoef(flat(a[0], k), flat(b[0], k))[0, 1]),
                 mad(flat(a[0] - b[0], k)) / 2,
             )
+            x = np.full(len(TH), np.nan)
+            x[k] = flat(a[0] - b[0], k)
+            save["halfdiff_%s_%s" % (band, lab)] = x.astype("f4")
         notes.append("%s: r = %.2f" % (blab, rep["all"][1]))
         errs.append(
             "%s %.0f mm this day alone, %.0f mm together"
@@ -213,7 +216,7 @@ def main():
                 vmax=LIM,
                 zoom=zoom,
             )
-            marks.append((s, ax, NS, zoom is None))
+            shown = s
             ax.set_title(ttl, fontsize=10, loc="left", pad=15)
             r = rep["day" if row == 0 else "all"]
             sub = (
@@ -247,11 +250,10 @@ def main():
             save["n_%s_%s" % (band, lab)] = m_[1].astype("i4")
         save["halves_%s" % band] = np.array([rep["day"], rep["all"]])
         save["days_%s" % band] = used
-    if not marks:
+    if shown is None:
         raise SystemExit("no day file of the nine MEO chains for %s" % day)
-    pixel_size(fig, *marks)
     cb = fig.colorbar(
-        marks[0][0], cax=fig.add_axes([0.3, 0.05, 0.4, 0.011]), orientation="horizontal"
+        shown, cax=fig.add_axes([0.3, 0.05, 0.4, 0.011]), orientation="horizontal"
     )
     cb.outline.set_visible(False)
     cb.set_label(

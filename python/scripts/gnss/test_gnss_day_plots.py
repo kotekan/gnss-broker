@@ -26,15 +26,23 @@ END = calendar.timegm((2026, 12, 26, 0, 0, 0))
 # writes a PNG header and its numbers at every .png argument; fails when the file FAIL names a part of them
 FIG = r"""
 import os, sys
+fail = [x for x in os.environ.get("FAIL", "").split(",") if x]
+bad = os.environ.get("FAIL_REDUCE")
+if bad and bad in sys.argv[-1] and "band_cache" in sys.argv[0]:
+    sys.exit("bad file")
+if "clock_rows" in sys.argv[0] and not os.path.isdir(sys.argv[3]):
+    sys.exit("no rows")
+if "band_cache" in sys.argv[0]:
+    path = os.path.basename(sys.argv[2].rsplit(":", 1)[0])[:-3]
+    open(sys.argv[1] + "/band_" + path + ".npz", "w")
 for p in sys.argv[1:]:
+    if p.endswith(".npz") and "=" not in p and not os.path.exists(p):
+        open(p, "w")
     if p.endswith(".png"):
-        if any(x and x in p for x in os.environ.get("FAIL", "").split(",")):
+        if any(x in os.path.basename(p) for x in fail):
             sys.exit("no pixels")
         open(p, "wb").write(b"\x89PNG\r\n\x1a\n" + b"\0" * 8 + (640).to_bytes(4, "big") + (480).to_bytes(4, "big"))
         open(p + ".txt", "w").write("7 satellites & more")
-if "FAIL_REDUCE" in os.environ and os.environ["FAIL_REDUCE"] in sys.argv[-1] and "cache" in sys.argv[1]:
-    if not any(p.endswith(".png") for p in sys.argv):
-        sys.exit("bad file")
 """
 
 
@@ -58,7 +66,7 @@ class Case(unittest.TestCase):
             os.makedirs(p)
         for (
             n
-        ) in "band_cache band_map power_map cplx_quick abs_hp abs_band time_error".split():
+        ) in "band_cache band_solve cplx_solve clock_rows power_maps power_health abs_gw abs_band phase_health inputs input_health input_beam clock_fig".split():
             self.put(os.path.join(self.scripts, n + ".py"), FIG)
         self.out = os.path.join(self.d, "plots.tar")
         for p in (
@@ -73,6 +81,7 @@ class Case(unittest.TestCase):
             f.write(text)
 
     def all_there(self, but=()):
+        os.makedirs(self.d + "/obs", exist_ok=True)
         for s in dp.wanted(DAY):
             if s not in but:
                 self.put(os.path.join(self.base, "days", s + ".h5"))
@@ -99,6 +108,8 @@ class Case(unittest.TestCase):
                     self.pages,
                     "--proj",
                     self.proj,
+                    "--obs",
+                    self.d + "/obs",
                     "--root",
                     "",
                 ]
@@ -131,8 +142,8 @@ class Case(unittest.TestCase):
         self.night(state="refused", rc=1, why="no calibration for <that> start")
         self.assertEqual(self.run_(END + 5 * 3600), 0)
         t = self.html()
-        self.assertEqual(t.count("<img "), 17)
-        self.assertEqual(t.count("refused: no calibration for &lt;that&gt; start"), 3)
+        self.assertEqual(t.count("<img "), 13)
+        self.assertEqual(t.count("refused: no calibration for &lt;that&gt; start"), 2)
 
     def test_a_running_night_is_waited_for_a_dead_one_not(self):
         host = dp.socket.gethostname()
@@ -158,7 +169,7 @@ class Case(unittest.TestCase):
         os.remove(os.path.join(self.proj, DAY, "figs", "s_full_1225a.png"))
         self.assertEqual(self.run_(END + 5 * 3600), 0)
         t = self.html()
-        self.assertEqual(t.count("<img "), 19)
+        self.assertEqual(t.count("<img "), 14)
         self.assertIn("it made no such figure", t)
 
     def test_a_file_the_runner_gave_up_is_not_waited_for(self):
@@ -170,14 +181,13 @@ class Case(unittest.TestCase):
         self.put(path, json.dumps({"n": 3}))
         self.assertEqual(self.run_(END + 3600), 0)
         t = self.html()
-        self.assertNotIn('src="cn0_gps_l5.png"', t)
         self.assertIn("no day file " + lost, t)
-        self.assertIn('src="band_1176.png"', t)  # the band's other signals are there
+        self.assertIn('src="maps_1176.png"', t)  # the band's other signals are there
 
     def test_after_the_wait_the_page_is_made_with_what_there_is(self):
         self.all_there(but=["phase_gw_1202_" + DAY])
         self.assertEqual(self.run_(END + 13 * 3600), 0)
-        self.assertIn("no day file phase_gw_1202_" + DAY, self.html())
+        self.assertIn('src="clock.png"', self.html())  # without its part below 1 s
 
     def test_nothing_at_all_is_an_error(self):
         self.assertEqual(self.run_(END + 13 * 3600), 1)
@@ -194,19 +204,19 @@ class Case(unittest.TestCase):
             json.dumps({stem + ".h5": {"root": far}}),
         )
         self.assertEqual(self.run_(END + 3600), 0)
-        self.assertIn('src="abs_gw_1202.png"', self.html())
+        self.assertIn('src="abs_gw.png"', self.html())
 
     def test_page_and_tar(self):
         self.all_there()
         self.assertEqual(self.run_(END + 3600), 0)
         t = self.html()
-        self.assertEqual(t.count("<img "), 20)
+        self.assertEqual(t.count("<img "), 15)
         self.assertIn("7 satellites &amp; more", t)
         self.assertIn('width="640" height="480"', t)
         with tarfile.open(self.out) as tar:
             names = tar.getnames()
         self.assertIn(DAY + "/index.html", names)
-        self.assertEqual(sum(n.endswith(".png") for n in names), 20)
+        self.assertEqual(sum(n.endswith(".png") for n in names), 15)
         with open(os.path.join(self.pages, "index.html")) as f:
             self.assertIn(DAY + "/index.html", f.read())
         self.assertFalse(os.path.exists(os.path.join(self.base, "plots-work")))
@@ -214,29 +224,30 @@ class Case(unittest.TestCase):
 
     def test_a_failing_script_leaves_the_rest(self):
         self.all_there()
-        self.assertEqual(self.run_(END + 3600, FAIL="time_error,band_1279"), 0)
+        self.assertEqual(self.run_(END + 3600, FAIL="clock,maps_1279"), 0)
         t = self.html()
-        self.assertEqual(t.count("<img "), 18)
+        self.assertEqual(t.count("<img "), 13)
         self.assertIn("the script failed: no pixels", t)
 
-    def test_no_map_over_the_noise_of_the_moment(self):
+    def test_a_band_map_without_a_code_that_could_not_be_reduced(self):
         self.all_there()
         self.assertEqual(self.run_(END + 3600, FAIL_REDUCE="gal_e6"), 0)
         t = self.html()
-        self.assertNotIn('src="cn0_gal_e6.png"', t)
-        self.assertIn('src="band_1279.png"', t)  # from BeiDou B3I alone
+        self.assertIn('src="maps_1279.png"', t)  # from BeiDou B3I alone
+        self.assertIn("Power of gal_e6, so it is in no map", t)
+        self.assertIn("bad file", t)
 
     def test_a_second_run_replaces_the_page(self):
         self.all_there()
-        self.run_(END + 3600, FAIL="time_error")
+        self.run_(END + 3600, FAIL="clock")
         self.assertEqual(self.run_(END + 7200), 0)
-        self.assertEqual(self.html().count("<img "), 20)
+        self.assertEqual(self.html().count("<img "), 15)
 
     def test_every_figure_of_the_page_has_a_step(self):
         self.all_there()
         a = mock.Mock(day=DAY, root="", pointing="p", days_dir=self.base)
         files = {s: "/x/%s.h5" % s for s in dp.wanted(DAY)}
-        names = {n for n, _, _ in dp.steps(a, files, self.d + "/w", "/new")} | {
+        names = {n for n, _, _ in dp.steps(a, files, self.d + "/w", "/new", {})} | {
             n[:-4] for _, n in dp.PROJ_FIGS
         }
         self.assertEqual(
