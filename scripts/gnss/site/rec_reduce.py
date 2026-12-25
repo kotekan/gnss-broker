@@ -90,6 +90,7 @@ P12 = [sys.executable, "-B", os.path.join(GNSS, "gnss_p12_cplx.py")]
 ABS = [sys.executable, "-B", os.path.join(GNSS, "gnss_abs_day.py")]
 ABSROWS = [sys.executable, "-B", os.path.join(GNSS, "gnss_absrows_day.py")]
 ABSMAP = [sys.executable, "-B", os.path.join(GNSS, "gnss_absmap_day.py")]
+PLOTS = [sys.executable, "-B", os.path.join(GNSS, "gnss_day_plots.py")]
 # the chains gnss_absrows_day.py solves (its SIGNALS); gw_1202 is gnss_abs_day.py's
 ABSROWS_SIGNALS = (
     "gps_l5", "gps_l2c", "gal_e5a", "gal_e5b", "gal_e6", "bds_b2a", "bds_b2b", "bds_b3i", "glo_l3oc",
@@ -201,6 +202,10 @@ PRODUCTS = [
         "lanes": True,
     }
     for sg in SPOOL_SIGNALS
+] + [
+    # the day's plot page, from the day files of all the others: the last, and it says itself
+    # (exit 75) while one of them, or the night's projection, is still to come (KV 12-25)
+    {"name": "plots", "ext": "tar", "argv": PLOTS, "kind": "day"},
 ]
 # Products marked "lanes" run side by side, one per lane, each pinned to its cpus: the offline
 # cpus 26, 27, 58, 59 are two physical cores (26/58 and 27/59), so two lanes (KV 12-24).

@@ -133,6 +133,18 @@ phasors. Its mean and tilt are not determined and are taken out. Each run also s
 writes what it finds as `level_err_mm`, `level_wild` and `levels_trusted` per band: read them before using a level between
 two tracks. The carrier is the trackers' sum of both polarisations; it is not the X sum of `gw_1202`, and the two maps
 differ by more than the solve's error (12-23 + 12-24), so do not join them. About 6.5 min for two days on two cpus.
+**The `plots` product** (`gnss_day_plots.py --day D --pieces DIR --out F.tar`; the last of the list, kind "day") is the
+day's plot page, made from the other products' day files by the figure scripts in `python/scripts/gnss/dayplots/`:
+the night's satellite projection, the 10-ms time error, the array's absolute phase against the standalone receiver
+(GuoWang; the MEO satellites of a band together, for the day and for up to seven days), the combined power maps of
+three bands, the signal-over-noise maps per code, and the inputs against the array sum. The page is
+`/var/tmp/gnss-plots/<day>/index.html` on cx40, served on 127.0.0.1:18090; the copy on cs00 is
+`plots/all_<day>.tar`. It waits (exit 75) until every day file is there or given up and the night's projection is
+done, at most 12 h after the day's end; then it is made with what there is, and what is missing is named at the end
+of the page. While it waits the runner keeps the day's pieces and day files on the disk (about 170 GB). To make a
+page again: delete `plots_<day>.tar`'s entry in `days.json` and its copy on cs00 only if the day's files are still
+here; else run the program by hand with `--pieces` as above (it reads the day files on cs00, `--mbps`). Checks:
+`python3 -m unittest test_gnss_day_plots`.
 
 ## Known limits
 
