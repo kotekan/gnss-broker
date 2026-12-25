@@ -483,6 +483,15 @@ class PhaseStage:
                 self.log("phase stage: close failed for %s (%r)" % (fk[1], e))
 
     def summary(self):
+        """One line on how the pass went; a second, "phase stage NO DIRECTIONS: ...", when windows came and not one
+        of them had a direction (12-25: the geometry's horizon ended before the frames; nothing was written)."""
+        s = self.stats
+        none = ""
+        if s["windows"] == 0 and s["nodir"] > 0:
+            none = "\nphase stage NO DIRECTIONS: 0 of %d windows had a direction, no rows written" % s["nodir"]
+        return self._summary_line() + none
+
+    def _summary_line(self):
         s = self.stats
         return (
             "phase stage: %d frames in %.1f s (%.1f s of it geometry) + %.1f s of "

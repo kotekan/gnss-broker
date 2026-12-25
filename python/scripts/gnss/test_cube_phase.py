@@ -437,6 +437,21 @@ class TestLeftOut(StageCase):
         self.assertEqual(sorted(rows), [(2, 3)])
         self.assertEqual(st.stats["nodir"], 24)
 
+    def test_a_pass_without_one_direction_says_so_on_a_line_of_its_own(self):
+        st = self.stage()
+        self.feed(st, range(24, 36), prns=(3, 9, 11))
+        st.flush()
+        self.assertNotIn("NO DIRECTIONS", st.summary())  # some windows were added: the one line only
+        self.assertEqual(len(st.summary().splitlines()), 1)
+        st = self.stage()
+        self.feed(st, range(24, 36), prns=(9, 11))
+        st.flush()
+        lines = st.summary().splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertRegex(lines[0], r"^phase stage: \d+ frames .* errors$")  # the line fleet_health reads, unchanged
+        self.assertEqual(lines[1], "phase stage NO DIRECTIONS: 0 of 24 windows had a direction, no rows written")
+        self.assertEqual(len(self.stage().summary().splitlines()), 1)  # no frames at all: nothing to say
+
     def test_elevation_floor(self):
         st = self.stage(el_min_deg=30.0)
         self.feed(st, range(24, 36))  # prn 7 is at 25 deg
