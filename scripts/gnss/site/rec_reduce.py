@@ -23,7 +23,12 @@ DAYS, for a product with "add". When a day is over and none of its hours waits:
 
     PROGRAM... --add --out DAYFILE.tmp PIECE...
 
-makes <out>/days/<name>[_<signal>]_<day>.<ext>, again when a piece is newer than it. The day file
+makes <out>/days/<name>[_<signal>]_<day>.<ext>, again when a piece is newer than it. A product of
+kind "day" is made from the whole day at once instead (--day YYYYMMDD --pieces <out>/<day>), and
+the day's pieces are kept until it is finished. The order within a day is the cheapest first:
+the day files that are made and not yet on cs00 are copied, the smallest first; then the "add"
+day files are made, each copied as it is made; the "day" products, which take minutes each, come
+last (12-25: made files waited hours behind them). The day file
 is copied once to <root>/<pointing>/<name>/<signal or "all">_<day>.<ext>, at --mbps, and read back
 (rec_archive.archive); <pointing> is the declared pointing at the day's end
 (config/pointings.yaml). The copy holds rec_archive.py's lock, so that the two write to cs00 one
@@ -36,7 +41,9 @@ is given those paths instead of the stream's files and says itself whether the h
 exit status NOT_READY (75) leaves the hour waiting without counting a try. "since" (unix s): no
 piece of an earlier hour. "spent" ("{hour}" = YYYYmmddTHH, "{signal}"): a directory of the hour's input
 that is removed once the hour's piece is in place. This program knows nothing
-of what a piece holds. A run ends after --budget-s; cron starts the next. <out>/reduce.json has the
+of what a piece holds. No work on the hours is started --budget-s after the run began, and none on
+the days --day-budget-s after the days' part began: neither can use up the other's time. What is
+started is finished; cron starts the next run. <out>/reduce.json has the
 last run, for fleet_health.py."""
 import argparse
 import calendar
@@ -70,6 +77,7 @@ POINTINGS = os.path.join(K, "config", "pointings.yaml")
 HOURS = 46  # rec_archive.py keeps the files 48 h on this host
 MAX_TRIES = 3
 BUDGET_S = 3000.0
+DAY_BUDGET_S = 3000.0  # the days' part has its own, from when it starts
 LOCK_WAIT_S = 900.0  # the other holders keep the lock at most ~12 min at a time
 TIMEOUT_S = 3000.0
 DAY_TIMEOUT_S = 14400.0
@@ -271,7 +279,7 @@ def attempt(cmd, path, files, timeout, a, res, clock):
     if tries >= MAX_TRIES:
         res["given_up"].append(os.path.basename(path))
         return False
-    if clock() - res["at"] > a.budget_s:
+    if clock() > a.until:
         return False
     if free_bytes(a.out) < a.floor_gb * 1e9:
         res["disk"] = True
@@ -393,7 +401,7 @@ def to_root(a, product, day, path, done, res, clock):
     name = os.path.basename(path)
     if done.get(name, {}).get("key") == rec_archive.key(st):
         return True
-    if clock() - res["at"] > a.budget_s:
+    if clock() > a.until:
         return False
     if not os.path.isdir(os.path.dirname(a.root)):
         res["failed"].append(
@@ -430,6 +438,31 @@ def to_root(a, product, day, path, done, res, clock):
     return True
 
 
+def newer(path, have):
+    """The pieces the day file at `path` lacks: all of `have` when it is not there."""
+    if not os.path.exists(path):
+        return have
+    return [p for p in have if os.path.getmtime(p) > os.path.getmtime(path)]
+
+
+def copy_made(a, products, day, done, res, clock):
+    """Copy the day files that are made and not recorded on cs00, the smallest first: one of
+    39 GB must not hold back forty small ones. An "add" file that a newer piece waits for is
+    made again first."""
+    made = []
+    for product in products:
+        if not (product.get("add") or product.get("kind") == "day"):
+            continue
+        path = day_file(a.out, product, day)
+        if os.path.basename(path) in done or not os.path.exists(path):
+            continue
+        if product.get("add") and newer(path, pieces(a.out, product, day)):
+            continue
+        made.append((os.path.getsize(path), path, product))
+    for _, path, product in sorted(made, key=lambda m: m[:2]):
+        to_root(a, product, day, path, done, res, clock)
+
+
 def day_product(a, product, day, done, res, clock):
     """A product made from the whole day at once (kind "day": argv --day YYYYMMDD --pieces
     <out>/<day> --out <file>), then copied to cs00. True when it is finished with the day:
@@ -443,58 +476,60 @@ def day_product(a, product, day, done, res, clock):
     if read_json(path + ".failed").get("n", 0) >= MAX_TRIES:
         res["given_up"].append(name)
         return True
-    if not os.path.exists(path):
-        cmd = list(product["argv"]) + ["--day", day, "--pieces", os.path.join(a.out, day)]
-        if product.get("pass_signal"):
-            cmd += ["--signal", product["signal"]]
-        if not attempt(cmd, path, [], DAY_TIMEOUT_S, a, res, clock):
-            return False
-    if not a.root:
-        return True
-    return to_root(a, product, day, path, done, res, clock)
+    if os.path.exists(path):  # made in an earlier run: copy_made() had this run's try
+        return not a.root
+    cmd = list(product["argv"]) + ["--day", day, "--pieces", os.path.join(a.out, day)]
+    if product.get("pass_signal"):
+        cmd += ["--signal", product["signal"]]
+    if not attempt(cmd, path, [], DAY_TIMEOUT_S, a, res, clock):
+        return False
+    return not a.root or to_root(a, product, day, path, done, res, clock)
 
 
 def days(a, products, waiting, res, clock):
     """Make the day files that are due, copy them to cs00, and delete what is proven there."""
     busy = {time.strftime("%Y%m%d", time.gmtime(t)) for t in waiting}
     done = read_json(os.path.join(a.out, "days.json"))
+    # the days' own time: the hours may have used all of theirs (12-25: day files waited for it)
+    a.until = clock() + getattr(a, "day_budget_s", DAY_BUDGET_S)
     for day in sorted(d for d in os.listdir(a.out) if re.fullmatch(r"\d{8}", d)):
         over = calendar.timegm(time.strptime(day, "%Y%m%d")) + 86400
         if res["at"] < over + gnss_rec_read.LATE_S or day in busy:
             continue
-        held = False  # a day product not finished with the day keeps the day's pieces
-        for product in products:
-            if product.get("kind") == "day":
-                held |= not day_product(a, product, day, done, res, clock)
+        # The cheapest first (12-25: 39 GB of made files waited 4-7 h behind the solves). Each
+        # file has one try at its copy per run: here, or just after it is made below.
+        if a.root:
+            copy_made(a, products, day, done, res, clock)
         for product in products:
             if not product.get("add"):
                 continue
             path, have = day_file(a.out, product, day), pieces(a.out, product, day)
-            name = os.path.basename(path)
-            if name in done:  # copied: never made again, only its leftovers deleted here
-                if not held and clock() - done[name]["at"] >= a.keep_h * 3600:
-                    for p in have + ([path] if os.path.exists(path) else []):
-                        os.unlink(p)
+            # copied: never made again
+            if os.path.basename(path) in done or not newer(path, have):
                 continue
-            new = [
-                p
-                for p in have
-                if not os.path.exists(path)
-                or os.path.getmtime(p) > os.path.getmtime(path)
-            ]
             # "add_argv": the program that adds the pieces, where the one that makes them cannot
             # (gnss_l0_power.py has no --add; its pieces are gnss_rec_power.py's kind)
             cmd = list(product.get("add_argv", product["argv"])) + ["--add"]
-            if new and not attempt(cmd, path, have, DAY_TIMEOUT_S, a, res, clock):
+            if attempt(cmd, path, have, DAY_TIMEOUT_S, a, res, clock) and a.root:
+                to_root(a, product, day, path, done, res, clock)
+        held = False  # a day product not finished with the day keeps the day's pieces
+        for product in products:
+            if product.get("kind") == "day":
+                held |= not day_product(a, product, day, done, res, clock)
+        for product in products:  # what is proven on cs00 --keep-h ago is deleted here
+            if not product.get("add"):
                 continue
-            if not os.path.exists(path):
+            path, have = day_file(a.out, product, day), pieces(a.out, product, day)
+            name = os.path.basename(path)
+            if name in done:  # also the leftovers of a day made again after its copy
+                since, gone = done[name]["at"], have + ([path] if os.path.exists(path) else [])
+            elif a.root or not os.path.exists(path) or newer(path, have):
                 continue
-            if a.root and not to_root(a, product, day, path, done, res, clock):
-                continue
-            since = done[name]["at"] if a.root else os.path.getmtime(path)
+            else:  # no cs00: the day file stays, its pieces go
+                since, gone = os.path.getmtime(path), have
             if held or clock() - since < a.keep_h * 3600:
                 continue
-            for p in have + ([path] if a.root else []):
+            for p in gone:
                 os.unlink(p)
         if not os.listdir(os.path.join(a.out, day)):
             os.rmdir(os.path.join(a.out, day))
@@ -510,6 +545,7 @@ def run(a, now=None, clock=time.time):
     res = {"at": now, "made": 0, "copied": 0, "failed": [], "given_up": []}
     os.makedirs(a.out, exist_ok=True)
     a.done = read_json(os.path.join(a.out, "days.json"))
+    a.until = now + a.budget_s  # no work is started after it; days() sets its own
     waiting = hours(a, products, res, clock)
     days(a, products, waiting, res, clock)
     res["waiting"] = len(waiting)
@@ -550,7 +586,10 @@ def main():
         default=rec_archive.MBPS,
         help="pace of the copy to cs00, MB/s",
     )
-    ap.add_argument("--budget-s", type=float, default=BUDGET_S)
+    ap.add_argument("--budget-s", type=float, default=BUDGET_S,
+                    help="no work on the hours is started this long after the run began")
+    ap.add_argument("--day-budget-s", type=float, default=DAY_BUDGET_S,
+                    help="none on the days this long after their part began")
     ap.add_argument(
         "--timeout-s", type=float, default=TIMEOUT_S, help="per program run"
     )

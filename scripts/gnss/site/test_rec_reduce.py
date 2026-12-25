@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Tests for rec_reduce.py: which hours are ready and which files they get, the order, a piece
 made once, a program that fails or writes nothing, giving up and trying again, the run's budget,
-a low disk; the day file, its copy to cs00 and what is deleted then.
+a low disk; the day file, its copy to cs00 and what is deleted then; the order of a day's work
+(copies, then the added files, then the day products) and the days' own budget.
 
     python3 test_rec_reduce.py        (a few seconds)
 """
@@ -97,8 +98,9 @@ class TestReduce(unittest.TestCase):
             floor_gb=0.0,
             mbps=0.0,
         )
+        clock = kw.pop("clock", lambda: unix(when))
         vars(a).update(kw)
-        return rd.run(a, now=unix(when), clock=lambda: unix(when))
+        return rd.run(a, now=unix(when), clock=clock)
 
     def called(self):
         try:
@@ -438,6 +440,119 @@ class TestReduce(unittest.TestCase):
         self.assertIn("d_20261223.json", r["given_up"])
         self.run_at("2026-12-24T03:08:00", root=self.root)
         self.assertFalse(os.path.exists(os.path.join(self.out, "20261223")))
+
+    def slow_days(self, when, cost_s):
+        """A clock for run_at that starts at `when` and goes on by cost_s with every day
+        product's program."""
+        t = [unix(when)]
+        make = rd.make
+        self.addCleanup(setattr, rd, "make", make)
+
+        def slow(cmd, *more):
+            t[0] += cost_s if "--day" in cmd else 0.0
+            return make(cmd, *more)
+
+        rd.make = slow
+        return lambda: t[0]
+
+    def copies(self):
+        """The names of the day files as they go to cs00, in order."""
+        order, archive = [], rd.rec_archive.archive
+        self.addCleanup(setattr, rd.rec_archive, "archive", archive)
+
+        def noting(path, *more):
+            order.append(os.path.basename(path))
+            return archive(path, *more)
+
+        rd.rec_archive.archive = noting
+        return order
+
+    def test_made_files_are_copied_before_the_day_products_run(self):
+        """12-25: day files made hours before waited behind solves that used the run's time. A
+        made file is copied first, whether the solve takes the whole budget or fails."""
+        for how in ("ok", "dayfail"):
+            self.setUp()
+            there = os.path.join(self.root, "p9_test", "p", "all_20261223.json")
+            self.two()
+            self.run_at("2026-12-23T17:10:00")
+            shutil.rmtree(self.dir)
+            with open(self.products) as fh:
+                both = json.load(fh)
+            with open(self.products, "w") as fh:  # the add product alone: its day file is made
+                json.dump(both[:1], fh)
+            self.assertEqual(self.run_at("2026-12-24T00:18:00", keep_h=1e6)["made"], 1)
+            with open(self.products, "w") as fh:
+                json.dump(both, fh)
+            self.how(how)
+            order = self.copies()
+            r = self.run_at("2026-12-24T00:28:00", root=self.root, day_budget_s=3000.0,
+                            clock=self.slow_days("2026-12-24T00:28:00", 4000.0))
+            self.assertEqual(order, ["p_20261223.json"])
+            self.assertTrue(os.path.exists(there))
+            # the solve that was started is finished, its copy is the next run's first work
+            self.assertEqual(os.path.exists(self.day_file("d")), how == "ok")
+            self.assertEqual((r["made"], r["copied"]), (int(how == "ok"), 1))
+            if how == "ok":
+                r = self.run_at("2026-12-24T01:40:00", root=self.root)
+                self.assertEqual((r["made"], r["copied"], order[1:]), (0, 1, ["d_20261223.json"]))
+
+    def test_small_files_are_copied_first(self):
+        """One huge day file does not hold back the small ones, whatever the products' order."""
+        with open(self.products, "w") as fh:
+            json.dump([{"name": "p", "signal": sg, "ext": "json", "add": True,
+                        "argv": [sys.executable, self.prog]} for sg in ("big", "mid", "small")]
+                      + [{"name": "d", "ext": "json", "kind": "day",
+                          "argv": [sys.executable, self.prog]}], fh)
+        self.run_at("2026-12-23T17:10:00")
+        shutil.rmtree(self.dir)
+        self.run_at("2026-12-24T00:08:00", keep_h=1e6)  # all made, cs00 away
+        for stem, n in (("p_big", 5000), ("p_mid", 500), ("d", 50000)):
+            with open(self.day_file(stem), "a") as fh:
+                fh.write(" " * n)
+        order = self.copies()
+        r = self.run_at("2026-12-24T00:18:00", root=self.root, keep_h=1e6)
+        self.assertEqual((r["made"], r["copied"], r["failed"]), (0, 4, []))
+        self.assertEqual(order, ["p_%s_20261223.json" % sg for sg in ("small", "mid", "big")]
+                         + ["d_20261223.json"])
+
+    def test_the_days_have_their_own_budget(self):
+        """A run whose hours used the run's budget still makes and copies the day files; with
+        the days' budget used too, nothing is started."""
+        self.two()
+        self.run_at("2026-12-23T17:10:00")
+        os.unlink(self.piece("13"))  # an hour that waits for its piece would hold the day back:
+        shutil.rmtree(self.dir)      # no files, so none waits
+        n = len(self.called())
+        r = self.run_at("2026-12-24T00:08:00", root=self.root, budget_s=-1.0, day_budget_s=-1.0)
+        self.assertEqual((r["made"], r["copied"], len(self.called())), (0, 0, n))
+        r = self.run_at("2026-12-24T00:18:00", root=self.root, budget_s=-1.0)
+        self.assertEqual((r["made"], r["copied"], r["failed"]), (2, 2, []))
+        # and the other way: the days' budget does not stop the hours
+        self.setUp()
+        r = self.run_at("2026-12-23T17:10:00", day_budget_s=-1.0)
+        self.assertEqual(r["made"], 4)
+
+    def test_copied_day_keeps_its_pieces_while_a_day_product_is_not_done(self):
+        """The add file is copied at once, but the pieces (the day product's input) and the day
+        file stay past --keep-h until the day product is finished, and nothing is made again."""
+        self.two()
+        self.run_at("2026-12-23T17:10:00")
+        shutil.rmtree(self.dir)
+        have = sorted(os.listdir(os.path.join(self.out, "20261223")))
+        self.how("dayfail")
+        r = self.run_at("2026-12-24T00:08:00", root=self.root)
+        self.assertEqual((r["made"], r["copied"], len(r["failed"])), (1, 1, 1))
+        n = len(self.called())
+        r = self.run_at("2026-12-24T03:08:00", root=self.root)  # past --keep-h, the solve fails
+        self.assertEqual((r["made"], r["copied"], len(self.called())), (0, 0, n + 1))
+        self.assertEqual(sorted(os.listdir(os.path.join(self.out, "20261223"))), have)
+        self.assertTrue(os.path.exists(self.day_file()))
+        self.how("ok")
+        r = self.run_at("2026-12-24T03:18:00", root=self.root)  # solved and copied: free now
+        self.assertEqual((r["made"], r["copied"]), (1, 1))
+        self.assertFalse(os.path.exists(os.path.join(self.out, "20261223")))
+        self.assertFalse(os.path.exists(self.day_file()))
+        self.assertTrue(os.path.exists(self.day_file("d")))  # its own --keep-h runs from its copy
 
     def test_signal_goes_to_the_program(self):
         self.set_products(signal="gw_1202")
