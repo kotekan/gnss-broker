@@ -323,6 +323,27 @@ def rec():
         shutil.rmtree(d)
 
 
+def phase_lines():
+    """The fold's last word on its phase stage: a pass without one direction says so on a line of
+    its own after the usual one, and that line is what the check must see (12-25: 27 min of
+    phase12 not written after midnight, every pass "0 errors")."""
+    d = tempfile.mkdtemp()
+    try:
+        log = os.path.join(d, "loop.log")
+        ok = "phase stage: 100 frames in 1.0 s, 5 windows added, 3 rows written, 0 errors"
+        no = "phase stage NO DIRECTIONS: 0 of 812 windows had a direction, no rows written"
+        with open(log, "w") as fh:
+            fh.write("x\n%s\n%s\ny\n" % (ok, no))
+        last = fleet_health.last_phase_stage(log)
+        check(last == no, "a pass without directions is the last word (got %r)" % last)
+        check(not last.endswith(", 0 errors"), "and it is bad")
+        with open(log, "a") as fh:
+            fh.write(ok + "\n")
+        check(fleet_health.last_phase_stage(log) == ok, "a later good pass clears it")
+    finally:
+        shutil.rmtree(d)
+
+
 def main():
     archive()
     site_archive()
@@ -406,6 +427,7 @@ def main():
         check(r["bad"] is True, "so is one without a status")
     finally:
         shutil.rmtree(d)
+    phase_lines()
     print("FAILED: %s" % ", ".join(_fails) if _fails else "all passed")
     return 1 if _fails else 0
 

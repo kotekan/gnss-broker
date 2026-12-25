@@ -272,14 +272,15 @@ def check_choco(skip):
 
 
 def last_phase_stage(loop_log):
-    """The last line in which a fold says how its phase stage went, or None."""
+    """The last line in which a fold says how its phase stage went, or None. A pass that had windows
+    and not one direction says so on a second line (NO DIRECTIONS), which is then the last."""
     try:
         with open(loop_log, "rb") as f:
             f.seek(max(0, os.path.getsize(loop_log) - 1000000))
             text = f.read().decode(errors="replace")
     except OSError:
         return None
-    said = re.findall(r"^phase stage(?: OFF.*|: \d+ frames .* errors)$", text, re.M)
+    said = re.findall(r"^phase stage(?: OFF.*| NO DIRECTIONS.*|: \d+ frames .* errors)$", text, re.M)
     return said[-1] if said else None
 
 
