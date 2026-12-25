@@ -85,6 +85,19 @@ def t_mod_code(t_s, lc_seg, code_len, chip_rate_hz):
     return float(Fraction(t_s) % period)
 
 
+def anchor_gpst(ctx):
+    """GPST of sample 0, for t_mod_code. A double holds a 2026 time to 238 ns only, so where
+    the anchor carries the F-engine's integer nanoseconds (transport.Time0) the result is an
+    exact Fraction of them; the whole seconds between the two scales are gpst_of_utc's."""
+    g = ctx.dr_eph_mod.gpst_of_utc(ctx.utc0_sample0)
+    ns = getattr(ctx.utc0_sample0, "ns", None)
+    if ns is None:
+        return g
+    from fractions import Fraction
+
+    return Fraction(ns, 10 ** 9) + round(g - float(ctx.utc0_sample0))
+
+
 def _transit_pd(ctx):
     """The geometry-only sky (sky.transit_sky) the transit freeze reads: the last one the
     dead-reckon predict built, else the cycle context's, else the strict sky ctx.drp.pd."""
@@ -3155,7 +3168,7 @@ def _dr_apply_reload(ctx, res):
     # nanoseconds, and differs between code periods (t_mod_code). Set whether or not the reload
     # succeeded: the decoded-orbit fallback models from it too.
     ctx.dr_state["t0m"] = t_mod_code(
-        ctx.dr_eph_mod.gpst_of_utc(ctx.utc0_sample0),
+        anchor_gpst(ctx),
         ctx.lc_seg,
         ctx.code_len,
         ctx.args.chip_rate_hz,

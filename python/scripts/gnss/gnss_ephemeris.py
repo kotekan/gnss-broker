@@ -49,6 +49,7 @@ PREDICTED_CLK_SIGMA_S = 0.5e-6
 # records keep clk_sigma_s and the broker still seeds the sub-period phase from elsewhere.
 RELAYED_CLOCK_MARK = "SV CLOCK RELAYED, SIGMA S"
 GPS_EPOCH = datetime(1980, 1, 6, tzinfo=timezone.utc)
+GPS_EPOCH_UNIX = 315964800  # GPS_EPOCH in Unix seconds
 
 # Gravitational parameter / earth rotation per constellation ICD (S: WGS84, the MT9 frame;
 # J: IS-QZSS-PNT gives the GPS values).
@@ -1210,9 +1211,12 @@ def _azel(rx, sat, lat, lon):
 
 
 def gpst_of_utc(t_utc):
-    """datetime UTC (or unix seconds) -> continuous GPST seconds since the GPS epoch."""
+    """datetime UTC (or unix seconds) -> continuous GPST seconds since the GPS epoch.
+
+    Unix seconds are converted by arithmetic, so the result keeps what the double holds below
+    a microsecond; a datetime keeps whole microseconds only."""
     if isinstance(t_utc, (int, float)):
-        t_utc = datetime.fromtimestamp(t_utc, tz=timezone.utc)
+        return t_utc - GPS_EPOCH_UNIX + GPS_UTC_LEAP
     return (t_utc - GPS_EPOCH).total_seconds() + GPS_UTC_LEAP
 
 

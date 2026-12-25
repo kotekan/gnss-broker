@@ -169,7 +169,7 @@ class TestT0mExact(unittest.TestCase):
     period: the double `% t_code` on a 1.48e9-s epoch was 82 ns short on the 100-ms codes and
     31 ns on the 20-ms ones, half a 10.23-Mcps chip between the two families (buglist #191)."""
 
-    GPST0 = 1476826616.000004053  # the 2026-10-23 frame 0 (utc0 1792791398.000003815)
+    GPST0 = 1476826616.000004053  # a GPST near the 2026-10-23 frame 0
 
     def test_exact_for_every_code_period(self):
         from fractions import Fraction
@@ -216,6 +216,58 @@ class TestT0mExact(unittest.TestCase):
             abs(c.dr_state["t0m"] - dr.t_mod_code(self.GPST0, 100, 10230, 10.23e6)),
             1e-12,
         )
+
+
+class TestAnchorNanoseconds(unittest.TestCase):
+    """The F-engine's frame 0 is a whole second + 3890 ns. t0m must carry those nanoseconds: a
+    conversion through a datetime rounds them to 4 us, which as a double is 4053 ns, and every
+    chain's clock then reads 163 ns small."""
+
+    NS = 1797796781000003890  # the 2026-12-20T19:59:41Z frame 0
+
+    def _t0m(self, anchor):
+        import gnss_ephemeris
+
+        c = _ctx()
+        c.dr_eph_mod.gpst_of_utc = gnss_ephemeris.gpst_of_utc
+        # a 20 ms code: the anchor's whole second is a whole number of periods
+        c.lc_seg, c.code_len = 20, 10230
+        c.utc0_sample0 = anchor
+        dr._dr_apply_reload(
+            c, {"eph": {}, "dcb": None, "has_dcb": False, "error": None, "t0": 0.0}
+        )
+        return c.dr_state["t0m"]
+
+    def setUp(self):
+        self._log = dr._log
+        dr._log = lambda *a, **k: None
+
+    def tearDown(self):
+        dr._log = self._log
+
+    def test_an_anchor_with_nanoseconds_is_exact(self):
+        from gnss_broker.transport import Time0
+
+        self.assertLess(abs(self._t0m(Time0(self.NS)) - 3890e-9), 1e-12)
+
+    def test_a_plain_double_keeps_its_own_value(self):
+        # 16 steps of 2**-22 s, the double nearest .000003890; not the microsecond's 17
+        self.assertLess(abs(self._t0m(self.NS / 1e9) - 16 * 2.0**-22), 1e-12)
+
+    def test_gpst_of_utc_of_a_number_is_arithmetic(self):
+        from datetime import datetime, timezone
+        from fractions import Fraction
+
+        import gnss_ephemeris as ge
+
+        t = self.NS / 1e9
+        whole = self.NS // 10**9 - 315964800 + 18
+        self.assertEqual(
+            Fraction(ge.gpst_of_utc(t)) - whole, Fraction(t) - self.NS // 10**9
+        )
+        self.assertEqual(ge.gpst_of_utc(self.NS // 10**9), whole)
+        d = datetime(2026, 12, 20, 19, 59, 41, tzinfo=timezone.utc)
+        self.assertEqual(ge.gpst_of_utc(d), whole)
 
 
 if __name__ == "__main__":
