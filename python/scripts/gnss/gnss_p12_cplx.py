@@ -112,6 +112,20 @@ def sender_rows(path, t0, t1):
     return None
 
 
+def _rolled_over(path, t1, mtime, quiet_s=600.0):
+    """An hour that ends at the end of the file's day never sees "a row after the hour's end" in this file: those rows
+    go to the next day's. -> True when t1 is the day's end, the sender's next day file exists and this one has not
+    been written for quiet_s (a flush comes every few minutes, so the day's last rows are in)."""
+    import calendar
+    day = os.path.basename(path)[:-3]
+    try:
+        end = calendar.timegm(time.strptime(day, "%Y%m%d")) + 86400
+    except ValueError:
+        return False
+    nxt = os.path.join(os.path.dirname(path), time.strftime("%Y%m%d", time.gmtime(end + 43200)) + ".h5")
+    return t1 >= end and os.path.exists(nxt) and time.time() - mtime >= quiet_s
+
+
 def reduce_signal(files, t0, t1, geometry, point, channels):
     """files: the day files of one signal's senders. -> (dict of arrays for the map group or None, refs, notes)"""
     import gnss_rec_cplx as rc
@@ -124,7 +138,7 @@ def reduce_signal(files, t0, t1, geometry, point, channels):
             late.append(os.path.basename(os.path.dirname(p)) + ": unreadable")
             continue
         d, at, rf, fhz, last, mtime = got
-        if last < t1 and time.time() - mtime < 7200.0:
+        if last < t1 and time.time() - mtime < 7200.0 and not _rolled_over(p, t1, mtime):
             late.append("%s: rows only to %s" % (at.get("sender", p), time.strftime("%H:%M:%S", time.gmtime(max(last, 0)))))
         if d is None:
             continue

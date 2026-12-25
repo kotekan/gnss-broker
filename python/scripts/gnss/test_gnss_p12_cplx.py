@@ -176,6 +176,25 @@ class P12(unittest.TestCase):
             os.utime(p, (old, old))
         self.assertEqual(self.run_piece(T0 + 3600, T0 + 7200, self.piece, force=False), 0)
 
+    def test_the_last_hour_of_a_day_is_ready_when_the_next_day_has_begun(self):
+        """Rows after midnight go to the next day's file, so the day's last hour cannot wait for one in its own."""
+        import calendar
+        day_end = calendar.timegm(time.strptime(DAY, "%Y%m%d")) + 86400
+        files = sorted(glob.glob(os.path.join(self.root, "*", DAY + ".h5")))
+        nxt = [os.path.join(os.path.dirname(p), time.strftime("%Y%m%d", time.gmtime(day_end + 43200)) + ".h5") for p in files]
+        now = time.time()
+        late = lambda t1: quiet(pc.reduce_signal, files, t1 - 3600, t1, geometry, pc.pointing_at(T0), False)[3]  # noqa: E731
+        self.assertEqual(len(late(day_end)), 2)                       # written just now, no next day: waits
+        for p in nxt:
+            open(p, "wb").close()
+        self.assertEqual(len(late(day_end)), 2)                       # the next day exists, this one written just now: waits
+        for p in files:
+            os.utime(p, (now - 900, now - 900))
+        self.assertEqual(late(day_end), [])                           # quiet for 15 min and rolled over: ready
+        self.assertEqual(len(late(T0 + 7200)), 2)                     # an hour inside the day still waits for its row
+        os.remove(nxt[0])
+        self.assertEqual(len(late(day_end)), 1)                       # each sender by its own next day
+
     def test_rows_without_energy_are_added_plainly_and_counted(self):
         for p in glob.glob(os.path.join(self.root, "*", "*.h5")):
             with h5py.File(p, "a") as f:
