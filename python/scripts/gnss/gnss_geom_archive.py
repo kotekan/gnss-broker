@@ -91,14 +91,19 @@ def _doy(day_unix, off=0):
 
 
 def daily_horizon(day):
-    """Unix stamp of the newest archived copy of the day's own S or R daily (0.0 if none)."""
+    """Unix stamp of the newest archived copy of the day's own S or R daily. In the day's first minutes none is
+    archived yet (the first copy of a day comes ~00:25Z): then the newest copy of the day BEFORE, whose records
+    reach across midnight as well as any provisional copy's do (0.0 if neither)."""
     d0 = day_unix_of(day)
-    st = [
-        _stamp(c)
-        for k in ("S", "R")
-        for c in _copies("brdc-daily", "BRDC00WRD_%s_%s0000_01D_MN" % (k, _doy(d0)))
-    ]
-    return float(max(st)) if st else 0.0
+    for off in (0, -1):
+        st = [
+            _stamp(c)
+            for k in ("S", "R")
+            for c in _copies("brdc-daily", "BRDC00WRD_%s_%s0000_01D_MN" % (k, _doy(d0, off)))
+        ]
+        if st:
+            return float(max(st))
+    return 0.0
 
 
 def is_final(day):

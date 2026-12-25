@@ -220,6 +220,42 @@ class TestFinalRule(Base):
         self.assertFalse(os.path.exists(os.path.join(self.pin, DAY)))
 
 
+class TestDayJustBegun(Base):
+    """00:10Z: the archive has no copy of the day's own daily yet, only yesterday's (last copy 23:55Z)."""
+
+    def setUp(self):
+        super().setUp()
+        self.now = D0 + 600.0
+        p = mock.patch.object(ga.time, "time", lambda: self.now)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_no_copy_at_all_gives_no_direction(self):
+        g = self.rows("G", 1, [5.5])
+        self.assertTrue(g["provisional"])
+        self.assertTrue(np.isnan(g["el_deg"]).all())
+
+    def test_yesterdays_last_copy_carries_the_first_hours(self):
+        self.daily("S", D0 - 300, day_unix=D0 - 86400)
+        g = self.rows("G", 1, [5.5, 100.0, 114.0, 116.0])
+        self.assertTrue(g["provisional"])
+        self.assertEqual(g["horizon"], D0 - 300)
+        self.assertEqual(np.isfinite(g["el_deg"]).tolist(), [True, True, True, False])  # to 23:55 + 2 h
+        self.assertFalse(os.path.exists(self.pin))
+        # the day's own first copy takes over when it is needed
+        first = ga.table(DAY, BORE)
+        self.daily("S", D0 + 1500)
+        self.now = D0 + 1620.0
+        g = self.rows("G", 1, [5.5, 116.0, 140.0])
+        self.assertIsNot(ga.table(DAY, BORE), first)
+        self.assertEqual(g["horizon"], D0 + 1500)
+        self.assertTrue(np.isfinite(g["el_deg"]).all())
+
+    def test_an_old_copy_of_yesterday_does_not_reach_the_day(self):
+        self.daily("S", D0 - 6 * 3600, day_unix=D0 - 86400)
+        self.assertTrue(np.isnan(self.rows("G", 1, [5.5])["el_deg"]).all())
+
+
 class TestProvisional(Base):
     def setUp(self):
         super().setUp()
