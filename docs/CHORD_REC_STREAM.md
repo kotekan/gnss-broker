@@ -127,6 +127,13 @@ satellites up for a clock per epoch; the standalone's GLONASS L2 phase does not 
 array beam's phase along each track up to one constant per arc: a map needs arcs levelled over days. Check before
 a change: `scripts/gnss/site/absrows_e2e_check.sh` (GPS L5 on two real hours, under a minute).
 
+**The `absmap` product** (`gnss_absmap_day.py --day D --out F.h5`) is one sky map per band (1176, 1207, 1270, 1227 MHz)
+from the nine chain files of the day and the six days before it: one clock for all chains, a constant per arc, the map as
+phasors. Its mean and tilt are not determined and are taken out. Each run also solves a known sky on the same samples and
+writes what it finds as `level_err_mm`, `level_wild` and `levels_trusted` per band: read them before using a level between
+two tracks. The carrier is the trackers' sum of both polarisations; it is not the X sum of `gw_1202`, and the two maps
+differ by more than the solve's error (12-23 + 12-24), so do not join them. About 6.5 min for two days on two cpus.
+
 ## Known limits
 
 - **The stored phase** is the satellite's MINUS the array sum's own, arg(b); and it differs over the channels by
