@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """One sky map per band of CHORD's array beam phase against the standalone receiver, all systems together: day product "absmap".
 
-    gnss_absmap_day.py --day YYYYMMDD --out FILE.h5 [--days 7] [--root DIR] [--pieces IGNORED]
+    gnss_absmap_day.py --day YYYYMMDD --out FILE.h5 [--days 7] [--root DIR] [--pieces OUT/DAY]
 
-Reads the nine chain files of the day and of the days before it that exist (DIR/<chain>_<day>.h5, gnss_absrows_day.py; their
-res_m is good up to one constant per arc) and solves, for all chains and days at once,
+Reads the nine chain files (gnss_absrows_day.py; their res_m is good up to one constant per arc) of the day and of those of the
+days before it that have the same declared pointing: the runner's own copy, OUT/days/abs_<chain>_<day>.h5, where it is still
+there, else DIR/<pointing>/abs/<chain>_<day>.h5 on cs00, copied beside --out in one short hold of the archive lock that every
+reader and writer of cs00 on this host shares. Attr days says which days went in. It solves, for all chains and days at once,
 
     y(sample) = clock(day, t) + line(chain, day) + constant(arc) - E . p + map_band(direction)        (metres, modulo a wavelength)
 
@@ -27,14 +29,17 @@ err_mm (half the rms difference of the maps of odd and even PRNs over the surrou
 missing). /<band>/sat: signal (index into attr signals), prn, pix, n, dsum, dsq: the samples' departure in mm from the map made
 of the OTHER half of the satellites, after each arc's constant. The carrier is the trackers' sum of both polarisations, not X.
 
-Exit 75 = the day's chain files are not all there yet. Exit 2 = none of the bands could be made."""
+Exit 75 = the day's chain files are not all there yet, or the lock was held for LOCK_WAIT_S. Exit 2 = none of the bands could be made."""
 import argparse
 import calendar
+import fcntl
 import os
+import shutil
 import subprocess
 import sys
 import time
 
+import gnss_cube_compact
 import h5py
 import healpy as hp
 import numpy as np
@@ -43,7 +48,9 @@ import scipy.sparse.linalg as spl
 from scipy.optimize import minimize
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = "/mnt/cs00/data/kvand/gnss_beam/v1/p5_taua_20261024/abs"
+ROOT = "/mnt/cs00/data/kvand/gnss_beam/v1"
+LOCK = "/var/tmp/gnss-rec/archive.lock"
+LOCK_WAIT_S = 900.0
 KNOWN_SKY = os.path.normpath(os.path.join(HERE, "..", "..", "..", "config", "abs", "gold_cplx_sky_e5_20261222.npz"))
 C, R = 299792458.0, np.pi / 180
 MHZ = dict(gps_l5=1176.45, gal_e5a=1176.45, bds_b2a=1176.45, gal_e5b=1207.14, bds_b2b=1207.14, glo_l3oc=1202.025, gal_e6=1278.75,
@@ -104,17 +111,56 @@ def common_clock(clocks):
     return lambda t: np.interp(t, np.arange(s0, s1 + 1), total)
 
 
-def load(root, days):
+def same_pointing(epochs, days):
+    """-> (the pointing at the end of the last of the days, those of the days that have it from start to end)"""
+    t0 = {d: calendar.timegm(time.strptime(d, "%Y%m%d")) for d in days}
+    ids = {d: {gnss_cube_compact.pointing_at(epochs, t0[d] + s) for s in (0, 86399)} for d in days}
+    point = gnss_cube_compact.pointing_at(epochs, t0[days[-1]] + 86399)
+    return point, [d for d in days if ids[d] == {point}]
+
+
+def find(days, local, remote):
+    """-> {(chain, day): path}: the runner's copy where there is one, else cs00's"""
+    out = {}
+    for d in days:
+        for c in SIGNALS:
+            for p in ([os.path.join(local, "abs_%s_%s.h5" % (c, d))] if local else []) + [os.path.join(remote, "%s_%s.h5" % (c, d))]:
+                if os.path.isfile(p):
+                    out[c, d] = p
+                    break
+    return out
+
+
+def bring(files, remote, work, lock_path, wait_s):
+    """Copy the files that are on cs00 into work, in one hold of the lock; -> files with the local paths, None when it stays held."""
+    far = {k: p for k, p in files.items() if p.startswith(remote + os.sep)}
+    if not far:
+        return files
+    os.makedirs(work, exist_ok=True)
+    with open(lock_path, "a") as lock:
+        until = time.monotonic() + wait_s
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= until:
+                    return None
+                time.sleep(min(5.0, max(0.05, until - time.monotonic())))
+        near = {k: shutil.copyfile(p, os.path.join(work, os.path.basename(p))) for k, p in far.items()}
+    return {**files, **near}
+
+
+def load(files, days):
     """-> dict of arrays, one entry per arc and KNOT_S: y (m, the day's clock out), t, el, az, arc, line (chain and day), band, sig, lam, prn, day"""
     out = {k: [] for k in "y t el az arc line band sig lam prn day".split()}
     narc = nline = 0
     for nd, day in enumerate(days):
         ref, got = None, []
         for c in SIGNALS:
-            path = os.path.join(root, "%s_%s.h5" % (c, day))
-            if not os.path.isfile(path):
+            if (c, day) not in files:
                 continue
-            with h5py.File(path, "r") as f:
+            with h5py.File(files[c, day], "r") as f:
                 g = f[c]
                 t, prn, el, az, arc, res = (g[k][:].astype(float) for k in ("t", "prn", "el", "az", "arc", "res_m"))
                 ct, cm, p = g["clk_t"][:], g["clk_m"][:], np.asarray(f.attrs["dENU_m"], float)[:3]
@@ -260,14 +306,14 @@ def band_map(m, i):
     return pix, flatten(unit(m["M"][k]), enu(90 - th / R, ph / R) / lam, m["n"][k])[0], m["n"][k], lam
 
 
-def write(path, day, days, d, full, halves, parity, levels):
+def write(path, day, days, point, d, full, halves, parity, levels):
     lens = {}
     with h5py.File(path, "w") as f:
         try:
             sha = subprocess.run(["git", "-C", HERE, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
         except OSError:
             sha = ""
-        f.attrs.update(version=1, day=day, days=",".join(days), product="absmap", program="gnss_absmap_day", source_commit=sha, doc=__doc__,
+        f.attrs.update(version=1, day=day, days=",".join(days), pointing=point, product="absmap", program="gnss_absmap_day", source_commit=sha, doc=__doc__,
                        signals=",".join(SIGNALS), pol="tracker sum, X and Y", known_sky=os.path.basename(KNOWN_SKY), nside=NS, ordering="NESTED")
         for i, name in enumerate(BANDS):
             if not (d["band"] == i).any():
@@ -330,28 +376,47 @@ def main(argv=None):
     ap.add_argument("--day", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--days", type=int, default=7, help="the day and up to this many less one before it")
-    ap.add_argument("--root", default=os.environ.get("GNSS_ABS_ROOT", ROOT))
-    ap.add_argument("--pieces", help="given by the runner; not used")
+    ap.add_argument("--root", default=os.environ.get("GNSS_ABS_ROOT", ROOT), help="the beam products' root on cs00")
+    ap.add_argument("--pieces", help="given by the runner: OUT/DAY; the finished day files are in OUT/days")
+    ap.add_argument("--pointings", default=gnss_cube_compact.DEFAULT_POINTINGS)
+    ap.add_argument("--lock", default=LOCK)
+    ap.add_argument("--lock-wait-s", type=float, default=LOCK_WAIT_S)
     ap.add_argument("--rounds", type=int, default=ROUNDS)
     a = ap.parse_args(argv)
     start = calendar.timegm(time.strptime(a.day, "%Y%m%d"))
     days = [time.strftime("%Y%m%d", time.gmtime(start - 86400 * i)) for i in range(a.days - 1, -1, -1)]
-    have = lambda d: [c for c in SIGNALS if os.path.isfile(os.path.join(a.root, "%s_%s.h5" % (c, d)))]  # noqa: E731
-    missing = [c for c in SIGNALS if c not in have(a.day)]
-    late = time.time() > start + 2 * 86400  # a day after the day's end what there is is taken
+    point, days = same_pointing(gnss_cube_compact.load_pointings(a.pointings), days)
+    if point == "unknown" or a.day not in days:
+        print("CANNOT: no one pointing is declared for the whole of %s" % a.day)
+        return CANNOT
+    remote = os.path.join(a.root, point, "abs")
+    files = find(days, a.pieces and os.path.join(os.path.dirname(os.path.normpath(a.pieces)), "days"), remote)
+    missing = [c for c in SIGNALS if (c, a.day) not in files]
+    late = time.time() > start + 2 * 86400  # from a day after the day's end what there is is taken
     if missing and (not late or len(missing) == len(SIGNALS)):
-        print("NOT READY: no %s of %s in %s" % (" ".join(missing), a.day, a.root))
+        print("NOT READY: no %s of %s in %s" % (" ".join(missing), a.day, remote))
         return CANNOT if late else NOT_READY
-    days = [d for d in days if have(d)]
+    work = a.out + ".work"
+    try:
+        files = bring(files, remote, work, a.lock, a.lock_wait_s)
+        if files is None:
+            print("NOT READY: %s held for %.0f s" % (a.lock, a.lock_wait_s))
+            return NOT_READY
+        return run(a, [d for d in days if any(d == k[1] for k in files)], point, files)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def run(a, days, point, files):
     t0 = time.time()
-    d = load(a.root, days)
+    d = load(files, days)
     print("ABSMAP %s: %d samples, %d arcs, days %s" % (a.day, len(d["y"]), d["arc"].max() + 1, " ".join(days)), flush=True)
     full = solve(d, a.rounds, "all satellites")
     parity = d["prn"] % 2
     halves = [solve(take(d, parity == h), a.rounds, ("even", "odd")[h] + " PRNs") for h in (0, 1)]
     e, truth = known_sky(d, KNOWN_SKY)
     levels = level_errors(solve(e, a.rounds, "known sky"), e, truth)
-    lens = write(a.out, a.day, days, d, full, halves, parity, levels)
+    lens = write(a.out, a.day, days, point, d, full, halves, parity, levels)
     for name, (n, le, ok) in lens.items():
         print("   %s MHz: %d cells; known sky: levels %.1f mm, %.0f %% beyond 60 mm, |mean| %.3f -> %s" % (
             name, n, le[0], 100 * le[1], le[2], "trusted" if ok else "NOT trusted"))
