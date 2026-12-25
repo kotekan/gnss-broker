@@ -679,6 +679,8 @@ class TestFleetHealth(SpoolCase):
             stage = mock.Mock(stats=dict(stats, errors=errors), seconds=1.0, flush_seconds=1.0,
                               el_min_deg=0.0)
             stage.dirs.seconds = 1.0
+            # summary() adds its NO DIRECTIONS line to the stage's own usual line
+            stage._summary_line = lambda: gnss_cube_phase.PhaseStage._summary_line(stage)
             return gnss_cube_phase.PhaseStage.summary(stage) + "\n"
 
         self.live([20, 9, 1])
