@@ -6,7 +6,11 @@ before it; the pattern belongs to the pointing, so days add).
 The day files hold each track up to one constant per arc. sd_map_it.py (dtv, unchanged) solves for one phase per sky pixel
 together with those constants and a clock per epoch: tracks cross, and the crossings level them. What it cannot know is the
 map's mean and its tilt over the sky (they trade with the clocks and the baseline): both are taken out here.
-How well a map repeats is measured each time: the odd and the even satellites are solved separately and compared."""
+How well a map REPEATS is measured each time: the odd and the even satellites are solved separately and compared. That is
+not its error: both halves lose the same in the solve. Checked 2026-12-25 at 1207 MHz with a known sky (the GuoWang
+multi-night map put on the MEO tracks of 12-23 and 12-24, no noise): the halves repeat to 6 mm, but only the shape along
+each track comes back (5 mm); the level from track to track is off by 34 mm (robust), and the map against its own sky
+scatters by 31 mm, where no map at all gives 36. So read the maps along tracks, not across them."""
 import os, subprocess, sys
 import numpy as np, healpy as hp
 from common import *
@@ -214,7 +218,7 @@ def main():
             r = rep["day" if row == 0 else "all"]
             sub = (
                 (
-                    "%d satellites, %d arcs, %s pixels; error about %.0f mm"
+                    "%d satellites, %d arcs, %s pixels; repeats to %.0f mm"
                     % (m_[2], m_[3], format(int(k.sum()), ","), r[2])
                 )
                 if row < 2
@@ -268,7 +272,8 @@ def main():
         0.945,
         "One phase per 0.9° pixel, solved together with one constant per arc and a clock per epoch. The map's mean and its tilt over the sky are not measured and are taken out.\n"
         "Odd and even satellites solved separately agree (days together): %s.\n"
-        "Error = half the scatter of their difference, where both have data. Cross = pointing; grey = fewer than %d samples."
+        "Repeats to: half the scatter of their difference. This is not the error: on a known sky the shape along a track was right to 5 mm,\n"
+        "the level between tracks only to about 34 mm. Cross = pointing; grey = fewer than %d samples."
         % ("; ".join(notes), NMIN),
         color=MUTED,
         fontsize=8,
@@ -277,7 +282,7 @@ def main():
     fig.savefig(png)
     fact(
         png,
-        "Days used: %s. Error of the map, from odd against even satellites: %s."
+        "Days used: %s. How well the map repeats, odd against even satellites: %s."
         % (
             ", ".join(
                 sorted({d for k in save if k.startswith("days_") for d in save[k]})

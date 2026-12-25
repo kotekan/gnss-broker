@@ -44,9 +44,7 @@ SECTIONS = [
         "abs",
         "Array against the standalone receiver (absolute phase)",
         "The carrier phase of the array sum minus the standalone receiver's, so the standalone antenna's own pattern is in it. "
-        "GuoWang and the MEO satellites are kept on separate maps: the two agree only in part (compared on 2026-12-23 and 24). "
-        "One likely reason, not measured yet: the MEO solve takes jumps of half a cycle for slips of the standalone receiver and removes them, "
-        "and with them the beam's own changes of sign across a null, so the sidelobe rings are weaker there. "
+        "GuoWang and the MEO satellites are kept on separate maps, because the MEO maps are not levelled well enough yet (see below them). "
         "There is no map near 1575 MHz, where the standalone receiver has no code.",
         [
             (
@@ -55,7 +53,9 @@ SECTIONS = [
             ),
             (
                 "abs_band",
-                "All MEO satellites of a band on one map, for this day and for up to seven days together. The tracks are levelled where they cross. "
+                "All MEO satellites of a band on one map, for this day and for up to seven days together. The tracks are levelled where they cross, "
+                "and that works poorly: in a test on a known sky the shape along each track came back to about 5 mm, the level between tracks only to about 34 mm. "
+                "So the pattern along a track is real, steps between neighbouring tracks may not be. "
                 "The map's mean and its tilt over the sky cannot be measured this way and are taken out.",
             ),
         ],
