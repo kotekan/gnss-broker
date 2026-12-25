@@ -66,7 +66,6 @@ CPLX = {  # the inputs against the array: label, cplx_solve.py's kind, product, 
     "1176": ("1176 MHz", "p12", "p12cplx", ("gps_l5", "gal_e5a", "bds_b2a")),
     "1279": ("1279 and 1269 MHz", "p12", "p12cplx", ("gal_e6", "bds_b3i")),
 }
-CHAINS = "gps_l5 gal_e5a bds_b2a gal_e5b bds_b2b glo_l3oc gal_e6 bds_b3i".split()
 CLOCK = "gal_e5a gps_l5 bds_b2a glo_l3oc gw_1202".split()  # the first also at 1 s
 
 
@@ -83,8 +82,7 @@ def wanted(day):
     return (
         ["power_%s_%s" % (s, day) for _, ss in BANDS.values() for s in ss]
         + ["%s_%s_%s" % (p, s, day) for _, _, p, ss in CPLX.values() for s in ss]
-        + ["abs_%s_%s" % (s, day) for s in ["gw_1202"] + CHAINS]
-        + ["phase_gw_1202_%s" % day]
+        + ["abs_gw_1202_" + day, "absmap_" + day, "phase_gw_1202_" + day]
     )
 
 
@@ -191,20 +189,9 @@ def steps(a, files, work, new, why):
     gw = files.get("abs_gw_1202_" + day)
     argv = script("abs_gw") + [gw, C["1202"] or "-", fig("abs_gw"), iso]
     yield "abs_gw", argv if gw else None, "" if gw else lost(["abs_gw_1202_" + day])
-    # the chain files under the names abs_band.py looks for; the days before come from cs00
-    links = os.path.join(work, "abs")
-    os.makedirs(links, exist_ok=True)
-    chains = [c for c in CHAINS if files.get("abs_%s_%s" % (c, day))]
-    for c in chains:
-        link = os.path.join(links, "%s_%s.h5" % (c, day))
-        if not os.path.lexists(link):
-            os.symlink(files["abs_%s_%s" % (c, day)], link)
-    band = os.path.join(new, "abs_band.npz")
-    argv = script("abs_band") + [os.path.join(work, "band"), day, fig("abs_band"), band]
-    argv += [links] + ([os.path.join(a.root, a.pointing, "abs")] if a.root else [])
-    reason = lost(["abs_%s_%s" % (c, day) for c in CHAINS])
-    yield "abs_band", argv if chains else None, reason
-    band = band if os.path.exists(band) else None
+    band = files.get("absmap_" + day)
+    argv = script("abs_band") + [band, fig("abs_band"), iso]
+    yield "abs_band", argv if band else None, lost(["absmap_" + day])
     argv = script("phase_health") + [gw or "-", band or "-", fig("phase_health"), iso]
     yield "phase_health", argv if gw or band else None, because("abs_gw", "abs_band")
 
@@ -329,9 +316,6 @@ def main(argv=None):
         "--flags",
         default="/var/tmp/gnss-logs/gnss_bad_inputs_relay.log",
         help="the log of the site's bad-input lists",
-    )
-    ap.add_argument(
-        "--root", default="/mnt/cs00/data/kvand/gnss_beam/v1", help="'' for none"
     )
     ap.add_argument(
         "--pointings",

@@ -110,8 +110,6 @@ class Case(unittest.TestCase):
                     self.proj,
                     "--obs",
                     self.d + "/obs",
-                    "--root",
-                    "",
                 ]
                 + list(more)
             )
@@ -121,7 +119,7 @@ class Case(unittest.TestCase):
             return f.read()
 
     def test_waits_while_a_day_file_may_still_come(self):
-        self.all_there(but=["abs_gal_e6_" + DAY])
+        self.all_there(but=["absmap_" + DAY])
         self.assertEqual(self.run_(END + 3600), dp.NOT_READY)
         self.assertFalse(os.path.exists(self.out))
         self.assertEqual(os.listdir(self.pages), [])

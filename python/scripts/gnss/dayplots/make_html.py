@@ -80,9 +80,9 @@ SECTIONS = [
             ),
             (
                 "abs_band",
-                "The navigation satellites, one map per band, X and Y together as the tracker adds them; this day and up to seven days together. The tracks are levelled where they cross, "
-                "and that works poorly so far: in a test on a known sky the shape along each track came back to about 5 mm, the level between tracks only to about 34 mm. "
-                "So the pattern along a track is real, steps between neighbouring tracks may not be. "
+                "The navigation satellites, one map per band, X and Y together as the trackers add them; the day and up to six days before it. "
+                "The tracks are levelled where they cross. How well that works is tested every day on a known sky, and the numbers are below: "
+                "the pattern along a track is good, and a step between neighbouring tracks may be real only where the level error is small. "
                 "The map's mean and its tilt over the sky cannot be measured this way and are taken out.",
             ),
             (

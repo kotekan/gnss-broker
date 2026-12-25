@@ -138,7 +138,7 @@ day's plot page, made from the other products' day files by the figure scripts i
 the night's satellite projection; CHORD's clock against each constellation's time (from the trackers' rows, `--obs`, by
 default the copy in cx40's RAM, which holds today and yesterday; below 1 s from the phase day file); one signal-over-noise
 map per band, X and Y, all dishes and rows G-H against A-F; the array's absolute phase against the standalone receiver
-(GuoWang in X and Y; the MEO satellites of a band together, for the day and for up to seven days); the inputs against
+(GuoWang in X and Y; the MEO satellites together, one map per band, from the `absmap` day file); the inputs against
 the array; and for each of the maps a health figure: the rms of single satellites, or single inputs, by distance from the
 pointing. The steps reduce first (`band_cache`, `band_solve`, `cplx_solve`, `clock_rows`), then draw. The page is
 `/var/tmp/gnss-plots/<day>/index.html` on cx40, served on 127.0.0.1:18090 (`gnss-plots-http.service`); the copy on cs00 is
