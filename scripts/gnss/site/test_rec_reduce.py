@@ -449,6 +449,20 @@ class TestReduce(unittest.TestCase):
                 json.load(fh)[:4], ["--signal", "gw_1202", "--hour", "2026-12-23T16"]
             )
 
+    def test_the_copy_waits_for_the_lock(self):
+        """Another holder frees the lock within --lock-wait-s: the day file is copied in this run."""
+        import threading
+
+        self.set_products(add=True)
+        self.run_at("2026-12-23T17:10:00")
+        shutil.rmtree(self.dir)
+        lock = open(os.path.join(self.d, "archive.lock"), "w")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        threading.Timer(0.5, lambda: fcntl.flock(lock, fcntl.LOCK_UN)).start()
+        r = self.run_at("2026-12-24T00:08:00", root=self.root, lock_wait_s=10.0)
+        lock.close()
+        self.assertEqual((r["made"], r["copied"], r["failed"]), (1, 1, []))
+
     def test_cs00_busy_or_taken(self):
         """While rec_archive.py copies nothing is copied; another file of the name is kept."""
         self.set_products(add=True)

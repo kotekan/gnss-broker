@@ -70,6 +70,7 @@ POINTINGS = os.path.join(K, "config", "pointings.yaml")
 HOURS = 46  # rec_archive.py keeps the files 48 h on this host
 MAX_TRIES = 3
 BUDGET_S = 3000.0
+LOCK_WAIT_S = 900.0  # the other holders keep the lock at most ~12 min at a time
 TIMEOUT_S = 3000.0
 DAY_TIMEOUT_S = 14400.0
 KEEP_H = 2.0
@@ -402,10 +403,18 @@ def to_root(a, product, day, path, done, res, clock):
     pointing = gnss_cube_compact.pointing_at(a.epochs, end)
     dst = on_root(a.root, pointing, product, day)
     with open(a.lock, "a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            return False  # rec_archive.py is copying: the next run
+        # The lock is shared (rec_archive.py, the site's archive, the projection night, each
+        # holding it for minutes at a time): one try per run lost to them for hours (12-25), so
+        # wait for it, up to --lock-wait-s (real time: a run's clock may be a test's).
+        until = time.monotonic() + getattr(a, "lock_wait_s", 0.0)
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= until:
+                    return False  # still held: the next run
+                time.sleep(min(5.0, max(0.05, until - time.monotonic())))
         try:
             sha = rec_archive.archive(path, dst, st, a.mbps)
         except OSError as e:
@@ -521,6 +530,8 @@ def main():
         "--root", default=ROOT, help="where the day files go on cs00 ('' for nowhere)"
     )
     ap.add_argument("--lock", default=LOCK, help="rec_archive.py's lock")
+    ap.add_argument("--lock-wait-s", type=float, default=LOCK_WAIT_S,
+                    help="a day file's copy waits this long for the lock, then leaves it to the next run")
     ap.add_argument("--pointings", default=POINTINGS)
     ap.add_argument(
         "--products", help="JSON list of products, in place of the built-in ones"
