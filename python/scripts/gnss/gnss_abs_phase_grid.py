@@ -4,7 +4,7 @@ gwsite_1222/grid_xc.py, so that gw_chord_model.py and gw_fine_c.py (the patch ma
 took the tracking rows' carrier. hop = n_mid / 16384 (whole); dop = the windows joined (rec_phase.connect, modulo half
 a cycle) less the nominal 1202.025 MHz, which is 48081/128000 cycle per sample exactly; da = 0 (the stream's sum is the
 X sum itself); hop0 = the first hop of the joined arc. Left out: windows without a fit, from the squares, with a slope
-over 200 ns (the code loop off), within 8 deg of the pointing."""
+over 200 ns (the code loop off). The main beam is kept."""
 import sys
 import numpy as np
 import h5py
@@ -18,10 +18,10 @@ for p in sys.argv[2:]:
         if "gw_1202" not in h or "series" not in h["gw_1202"]:
             continue
         s = h["gw_1202"]["series"]
-        for x in ("catnum", "prn", "n_mid", "fs", "phi", "freq", "rate", "tau", "mode", "u", "nhalf", "bore_deg", "t", "snr", "fe_utc0", "ref_id"):
+        for x in ("catnum", "prn", "n_mid", "fs", "phi", "freq", "rate", "tau", "mode", "u", "nhalf", "t", "snr", "fe_utc0", "ref_id"):
             C.setdefault(x, []).append(s[x][:])
 c = {x: np.concatenate(v) for x, v in C.items()}
-ok = ((c["mode"] & 5) == 0) & (np.abs(c["tau"]) < 2e-7) & (c["bore_deg"] > 8)
+ok = ((c["mode"] & 5) == 0) & (np.abs(c["tau"]) < 2e-7)
 print("%d windows, %d kept" % (len(ok), ok.sum()))
 out = {x: [] for x in ("prn", "cat", "hop0", "hop", "dop", "t", "el", "az", "cn0", "ninst", "nav", "da")}
 narc = 0
