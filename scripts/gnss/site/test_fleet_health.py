@@ -92,6 +92,32 @@ def site_archive():
         shutil.rmtree(d)
 
 
+def site_rows():
+    """check_site_rows: no file says nothing; fresh and quiet is good; an alarm, a stop or 25 min
+    of silence is bad."""
+    d, now = tempfile.mkdtemp(), time.time()
+    path = os.path.join(d, "rows_guard.json")
+
+    def look(age=60.0, **more):
+        with open(path, "w") as fh:
+            json.dump({"at": now - age, "free_gb": 2600, "alarm": False, "stopped": False, **more},
+                      fh)
+        os.utime(path, (now - age,) * 2)
+        return fleet_health.check_site_rows(path, now)
+
+    try:
+        check(not fleet_health.check_site_rows(path, now)["bad"], "site rows: no file is not bad")
+        check(not look()["bad"], "a fresh quiet guard is good")
+        check(look(age=1500.0)["bad"], "one 25 min old is bad")
+        check(look(alarm=True)["bad"], "an alarm is bad")
+        check(look(stopped=True)["bad"], "a stopped writer is bad")
+        with open(path, "w") as fh:
+            fh.write("{torn")
+        check(fleet_health.check_site_rows(path, now)["bad"], "an unreadable file is bad")
+    finally:
+        shutil.rmtree(d)
+
+
 def reduce():
     """check_reduce: silent without finished files, then it wants recent runs, no long wait and
     no piece given up."""
@@ -347,6 +373,7 @@ def phase_lines():
 def main():
     archive()
     site_archive()
+    site_rows()
     reduce()
     rec()
     d = tempfile.mkdtemp()

@@ -436,6 +436,27 @@ def check_site_archive(path, now, max_age_s=26 * 3600.0):
             "waiting": last.get("waiting")}
 
 
+def check_site_rows(path, now, max_age_s=1200.0):
+    """The verdict on the guard of the standalone's rows on cx40's disk (guowang's, every 5 min:
+    {at, free_gb, alarm, stopped}): bad when it says alarm (little disk left) or stopped (it
+    stopped the row writer), or has not written for max_age_s. No file: the rows are not on the
+    disk yet, and there is nothing to say."""
+    if not os.path.exists(path):
+        return {"bad": False, "issue": "no guard file (rows not moved yet)"}
+    try:
+        age = now - os.path.getmtime(path)
+        with open(path) as fh:
+            last = json.load(fh)
+    except (OSError, ValueError) as e:
+        return {"bad": True, "issues": ["the rows guard's file cannot be read: %r" % e]}
+    issues = [text for bad, text in (
+        (age > max_age_s, "the rows guard has not written for %.0f min" % (age / 60)),
+        (last.get("alarm"), "the rows guard's alarm: %s GB free" % last.get("free_gb")),
+        (last.get("stopped"), "THE ROWS GUARD STOPPED THE STANDALONE'S ROW WRITER"),
+    ) if bad]
+    return {"bad": bool(issues), "issues": issues, "free_gb": last.get("free_gb")}
+
+
 def check_reduce(out, rec_dir, now, max_run_s=7200.0, max_wait_h=6.0):
     """The verdict on rec_reduce.py, which reduces every hour of the sums to pieces: its last run
     is recent, no hour has waited long and no piece was given up. None while there is no finished
@@ -684,6 +705,9 @@ def main():
     ap.add_argument("--site-archive-status",
                     default=os.path.expanduser("~/gnss/standalone/run/obs_archive_status.json"),
                     help="the standalone's archive status (guowang's job)")
+    ap.add_argument("--site-rows-guard",
+                    default=os.path.expanduser("~/gnss/standalone/run/rows_guard.json"),
+                    help="the guard of the standalone's rows on the local disk (guowang's job)")
     ap.add_argument("--status", default="/var/tmp/gnss-logs/fleet_health.json")
     ap.add_argument("--log", default="/var/tmp/gnss-logs/fleet_health.log")
     ap.add_argument("--print", action="store_true", help="also print the state")
@@ -716,6 +740,7 @@ def main():
         ("inst_phase", lambda: check_inst_phase(a.relay_status, a.max_no_table_s,
                                                 a.max_table_age_s)),
         ("site_archive", lambda: check_site_archive(a.site_archive_status, time.time())),
+        ("site_rows", lambda: check_site_rows(a.site_rows_guard, time.time())),
     ):
         try:
             st[name] = fn()
@@ -745,7 +770,7 @@ def main():
             r["warm"]))
     for n, r in (st.get("nodes") or {}).items():
         bad_now["node " + n] = (r.get("bad"), "running %s advancing %s" % (r.get("running"), r.get("advancing")))
-    for k in ("clock", "broker_start", "choco", "recv1", "inst_phase", "site_archive"):
+    for k in ("clock", "broker_start", "choco", "recv1", "inst_phase", "site_archive", "site_rows"):
         r = st.get(k) or {}
         bad_now[k] = (r.get("bad"), json.dumps({x: y for x, y in r.items() if x != "bad"})[:200])
     for name in ("cube", "rec"):
