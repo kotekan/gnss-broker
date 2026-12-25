@@ -181,6 +181,7 @@ PRODUCTS = [
         "ext": "h5",
         "argv": SPOOL_POWER,
         "add": True,
+        "add_argv": POWER,
         "inputs": SPOOL_INPUTS,
         "since": SPOOL_SINCE,
         "spent": SPOOL + "/{hour}/{signal}",
@@ -481,7 +482,9 @@ def days(a, products, waiting, res, clock):
                 if not os.path.exists(path)
                 or os.path.getmtime(p) > os.path.getmtime(path)
             ]
-            cmd = list(product["argv"]) + ["--add"]
+            # "add_argv": the program that adds the pieces, where the one that makes them cannot
+            # (gnss_l0_power.py has no --add; its pieces are gnss_rec_power.py's kind)
+            cmd = list(product.get("add_argv", product["argv"])) + ["--add"]
             if new and not attempt(cmd, path, have, DAY_TIMEOUT_S, a, res, clock):
                 continue
             if not os.path.exists(path):

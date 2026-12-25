@@ -449,6 +449,25 @@ class TestReduce(unittest.TestCase):
                 json.load(fh)[:4], ["--signal", "gw_1202", "--hour", "2026-12-23T16"]
             )
 
+    def test_add_argv_makes_the_day_file(self):
+        """A product whose pieces come from one program and are added by another (12-25: the 25
+        spool power day files failed three times on a program without --add and were given up)."""
+        other = os.path.join(self.d, "adder.py")
+        mark = os.path.join(self.d, "added")
+        with open(self.prog) as fh, open(other, "w") as out:
+            out.write("open(%r, 'w').close()\n" % mark + fh.read())
+        with open(self.products, "w") as fh:
+            json.dump([{"name": "p", "ext": "json", "add": True,
+                        "argv": [sys.executable, self.prog],
+                        "add_argv": [sys.executable, other]}], fh)
+        self.run_at("2026-12-23T17:10:00")
+        self.assertFalse(os.path.exists(mark))  # the pieces are argv's
+        r = self.run_at("2026-12-24T00:08:00")
+        self.assertEqual(r["failed"], [])
+        self.assertTrue(os.path.exists(mark))  # the day file is add_argv's
+        with open(self.day_file()) as fh:
+            self.assertIn("--add", json.load(fh))
+
     def test_the_copy_waits_for_the_lock(self):
         """Another holder frees the lock within --lock-wait-s: the day file is copied in this run."""
         import threading
