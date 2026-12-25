@@ -113,12 +113,17 @@ def link_one(name, link_dir, target_dir, dry=False):
     if dry:
         return "made", ""
     os.makedirs(target_dir, exist_ok=True)
+    new = not os.path.lexists(target)
     open(target, "a").close()  # made when absent; an existing file keeps its rows
     if not os.path.isfile(target):
         raise OSError("%s is not a file" % target)
     try:
         os.symlink(target, link)  # fails when a writer has made the file in the meantime
     except FileExistsError:
+        # the empty target this run made goes again: nothing links to it, and the archive tool
+        # would file it under the name of the real file in the NFS home
+        if new and os.path.getsize(target) == 0:
+            os.unlink(target)
         return "skipped", "appeared while the link was made"
     return "made", ""
 
@@ -253,6 +258,7 @@ def main(argv=None):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
+            lock.close()
             sys.exit("obs_links: another one runs on %s" % parent)
     st = run(a, a.now, say=print if a.dry_run else (lambda m: None))
     if lock:

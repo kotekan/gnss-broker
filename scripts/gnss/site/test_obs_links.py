@@ -124,6 +124,9 @@ class Case(unittest.TestCase):
         self.assertEqual(read(os.path.join(self.link, self.nxt("cs_1176"))), "kept rows\n")  # not truncated
 
     def test_file_that_appears_while_linking_is_kept(self):
+        self.lost_race()
+
+    def lost_race(self):
         real = os.symlink
 
         def symlink(target, link):
@@ -137,6 +140,29 @@ class Case(unittest.TestCase):
         self.assertEqual(st["skipped"], [{"name": self.nxt("cs_1176"), "reason": "appeared while the link was made"}])
         self.assertEqual(read(os.path.join(self.link, self.nxt("cs_1176"))), "first row\n")
         self.assertEqual(st["errors"], [])
+        return st
+
+    def test_lost_race_removes_the_empty_target_it_made(self):
+        st = self.lost_race()
+        self.assertFalse(os.path.lexists(os.path.join(self.target, self.nxt("cs_1176"))))
+        self.assertEqual(sorted(os.listdir(self.target)), sorted(st["made"]))  # the other five stay
+
+    def test_lost_race_keeps_a_target_that_was_there(self):
+        os.makedirs(self.target)
+        self.put(self.nxt("cs_1176"), "", d=self.target)  # empty, but not this run's
+        self.put(self.nxt("elem_gps_l5"), "rows\n", d=self.target)
+        real = os.symlink
+
+        def symlink(target, link):
+            if "cs_1176" in link or "elem_gps_l5" in link:
+                self.put(os.path.basename(link), "first row\n")
+            real(target, link)
+
+        with mock.patch.object(ol.os, "symlink", symlink):
+            st = self.go()
+        self.assertEqual(len(st["skipped"]), 2)
+        self.assertEqual(read(os.path.join(self.target, self.nxt("cs_1176"))), "")
+        self.assertEqual(read(os.path.join(self.target, self.nxt("elem_gps_l5"))), "rows\n")
 
     def test_second_run_is_a_no_op(self):
         first = self.go()
