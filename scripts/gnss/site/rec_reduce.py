@@ -89,6 +89,7 @@ PHASE = [sys.executable, "-B", os.path.join(GNSS, "gnss_rec_phase.py")]
 P12 = [sys.executable, "-B", os.path.join(GNSS, "gnss_p12_cplx.py")]
 ABS = [sys.executable, "-B", os.path.join(GNSS, "gnss_abs_day.py")]
 ABSROWS = [sys.executable, "-B", os.path.join(GNSS, "gnss_absrows_day.py")]
+ABSMAP = [sys.executable, "-B", os.path.join(GNSS, "gnss_absmap_day.py")]
 # the chains gnss_absrows_day.py solves (its SIGNALS); gw_1202 is gnss_abs_day.py's
 ABSROWS_SIGNALS = (
     "gps_l5", "gps_l2c", "gal_e5a", "gal_e5b", "gal_e6", "bds_b2a", "bds_b2b", "bds_b3i", "glo_l3oc",
@@ -132,6 +133,10 @@ PRODUCTS = [
     # the array against the standalone from the tracking rows (the RAM mirror), one file per chain
     {"name": "abs", "signal": sg, "ext": "h5", "argv": ABSROWS, "kind": "day", "pass_signal": True}
     for sg in ABSROWS_SIGNALS
+] + [
+    # the four band maps from the nine chains' files of this day and up to six before, read from
+    # cs00: after the chains, and it waits (exit 75) until all nine of the day are there (dtv)
+    {"name": "absmap", "ext": "h5", "argv": ABSMAP, "kind": "day"},
 ] + [
     {"name": "p12cplx", "signal": sg, "ext": "h5", "argv": P12, "add": True, "inputs": [P12_ROOT],
      "since": P12_MORE_SINCE}
