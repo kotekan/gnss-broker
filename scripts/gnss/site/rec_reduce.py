@@ -88,6 +88,9 @@ P12_ROOT = "/mnt/cs00/data/kvand/gnss_cube/phase12/{pointing}"
 P12_SINCE = calendar.timegm(
     (2026, 12, 24, 0, 0, 0)
 )  # live only: no back hours from cs00
+# four more codes from 12-25 (KV 12-25: the nine of the abs solve; no L1, which has no standalone reference)
+P12_MORE = ("gps_l2c", "gal_e5b", "bds_b2b", "glo_l3oc")
+P12_MORE_SINCE = calendar.timegm((2026, 12, 25, 0, 0, 0))
 # The power maps of the signals the stream does not carry, from the fold's spool (gnss_cube_power.py)
 SPOOL_POWER = [sys.executable, "-B", os.path.join(GNSS, "gnss_l0_power.py")]
 SPOOL = "/var/tmp/gnss-reduce/spool"
@@ -120,6 +123,10 @@ PRODUCTS = [
     # the array against the standalone from the tracking rows (the RAM mirror), one file per chain
     {"name": "abs", "signal": sg, "ext": "h5", "argv": ABSROWS, "kind": "day", "pass_signal": True}
     for sg in ABSROWS_SIGNALS
+] + [
+    {"name": "p12cplx", "signal": sg, "ext": "h5", "argv": P12, "add": True, "inputs": [P12_ROOT],
+     "since": P12_MORE_SINCE}
+    for sg in P12_MORE
 ] + [
     {
         "name": "p12cplx",
