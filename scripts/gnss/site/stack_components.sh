@@ -182,6 +182,7 @@ gnss_component() {
                    --carrier-hz "$3" --chip-rate-hz "$4" --code-length "$5"
                    ${6:+--gw-table "$6"}
                    $GNSS_SITE_LL --frame0-url "$frame0"
+                   --poll-s 1.0
                    --out "$GNSS_OBS_OUT/$1_%Y%m%d.jsonl")
         ;;
 
